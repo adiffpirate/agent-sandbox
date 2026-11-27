@@ -67,6 +67,32 @@ func TestCheckMarkersUsesLastHermesVersion(t *testing.T) {
 	}
 }
 
+func assertNoSerialLog(t *testing.T, err error, path string) {
+	t.Helper()
+	if !errors.Is(err, ErrNoSerialLog) {
+		t.Fatalf("err = %v, want ErrNoSerialLog", err)
+	}
+	if errors.Is(err, ErrBuildTimeout) {
+		t.Error("missing/unreadable serial log must not be misclassified as ErrBuildTimeout")
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("error %q does not name the serial log %q", err, path)
+	}
+}
+
+func TestCheckMarkersNoSerialLog(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "build-serial.log")
+		_, err := CheckMarkers(path)
+		assertNoSerialLog(t, err, path)
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		path := t.TempDir() // a directory cannot be read as a console log
+		_, err := CheckMarkers(path)
+		assertNoSerialLog(t, err, path)
+	})
+}
+
 type goldenCall struct {
 	dir  string
 	name string
@@ -83,6 +109,7 @@ type goldenFixture struct {
 	metaData string
 	iso      string
 	stamp    string
+	pflash   []string
 	logs     []string
 	calls    []goldenCall
 }
@@ -124,6 +151,18 @@ func newGoldenFixture(t *testing.T, qemu func(context.Context, string, string, .
 
 	caDir := t.TempDir()
 	writeSerial(t, filepath.Join(caDir, "test.crt"), "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n")
+
+	// The build validates pflash paths with os.Stat after the clean step, so
+	// the firmware files must live outside stateDir (which the clean empties).
+	firmwareDir := t.TempDir()
+	codePath := filepath.Join(firmwareDir, ovmfCodeName)
+	varsPath := filepath.Join(firmwareDir, ovmfVarsName)
+	writeSerial(t, codePath, "firmware code")
+	writeSerial(t, varsPath, "firmware vars")
+	f.pflash = []string{
+		"-drive", "if=pflash,format=raw,readonly=on,file=" + codePath,
+		"-drive", "if=pflash,format=raw,file=" + varsPath,
+	}
 
 	prevPrereqs, prevSeed, prevExec, prevCA := checkPrereqs, buildSeedISO, Exec, customCADir
 	checkPrereqs = func() []PrereqCheck {
@@ -188,7 +227,7 @@ func TestBuildGoldenTimeoutDeletesImage(t *testing.T) {
 	})
 
 	start := time.Now()
-	err := BuildGolden(ctx, f.cfg, f.stateDir, f.logf, nil, nil)
+	err := BuildGolden(ctx, f.cfg, f.stateDir, f.logf, nil, f.pflash)
 	if !errors.Is(err, ErrBuildTimeout) {
 		t.Fatalf("err = %v, want ErrBuildTimeout", err)
 	}
@@ -206,7 +245,7 @@ func TestBuildGoldenTimeoutDeletesImage(t *testing.T) {
 func TestBuildGoldenNoMarkerDeletesImage(t *testing.T) {
 	f := newGoldenFixture(t, qemuWithSerial("cloud-init: Failed to run module\n"))
 
-	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil)
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash)
 	if !errors.Is(err, ErrNoProvisionMarker) {
 		t.Fatalf("err = %v, want ErrNoProvisionMarker", err)
 	}
@@ -218,10 +257,27 @@ func TestBuildGoldenNoMarkerDeletesImage(t *testing.T) {
 	}
 }
 
+func TestBuildGoldenNoSerialLogDeletesImage(t *testing.T) {
+	// qemu exits cleanly but leaves no console log behind. That is a failed
+	// provision, not a boot timeout.
+	f := newGoldenFixture(t, func(context.Context, string, string, ...string) (string, error) {
+		return "", nil
+	})
+
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash)
+	assertNoSerialLog(t, err, f.serial)
+	if _, statErr := os.Stat(f.golden); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("golden image survived a build with no serial log: %v", statErr)
+	}
+	if _, statErr := os.Stat(f.stamp); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("stamp written after a build with no serial log: %v", statErr)
+	}
+}
+
 func TestBuildGoldenWritesStamp(t *testing.T) {
 	f := newGoldenFixture(t, qemuWithSerial(goodSerial))
 
-	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil); err != nil {
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash); err != nil {
 		t.Fatalf("BuildGolden: %v", err)
 	}
 	stamp, err := ReadStamp(f.stateDir)
@@ -282,7 +338,7 @@ func TestBuildGoldenCleanStopsFirstAndKeepsBase(t *testing.T) {
 		return nil
 	}
 
-	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, stopAll, nil); err != nil {
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, stopAll, f.pflash); err != nil {
 		t.Fatalf("BuildGolden: %v", err)
 	}
 	if !stoppedWithGolden {
@@ -306,14 +362,10 @@ func TestBuildGoldenCleanStopsFirstAndKeepsBase(t *testing.T) {
 }
 
 func TestBuildGoldenQEMUArgs(t *testing.T) {
-	pflash := []string{
-		"-drive", "if=pflash,format=raw,readonly=on,file=/firmware/OVMF_CODE.fd",
-		"-drive", "if=pflash,format=raw,file=/firmware/OVMF_VARS.fd",
-	}
 	f := newGoldenFixture(t, qemuWithSerial(goodSerial))
 	f.cfg.Accel = "tcg" // TCG must use -cpu max, like the bash script.
 
-	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, pflash); err != nil {
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash); err != nil {
 		t.Fatalf("BuildGolden: %v", err)
 	}
 	call, ok := f.command("qemu-system-x86_64")
@@ -342,7 +394,7 @@ func TestBuildGoldenQEMUArgs(t *testing.T) {
 		}
 	}
 	noReboot := indexOf(call.args, "-no-reboot")
-	for i, arg := range pflash {
+	for i, arg := range f.pflash {
 		if call.args[noReboot+1+i] != arg {
 			t.Errorf("pflash args not attached after -no-reboot: %v", call.args)
 		}
@@ -363,9 +415,54 @@ func TestBuildGoldenQEMUArgs(t *testing.T) {
 	}
 }
 
+func TestBuildGoldenRejectsEmptyPflashBeforeBoot(t *testing.T) {
+	f := newGoldenFixture(t, func(context.Context, string, string, ...string) (string, error) {
+		return "", nil
+	})
+
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "no UEFI firmware") {
+		t.Fatalf("err = %v, want a no-UEFI-firmware error", err)
+	}
+	if _, ok := f.command("qemu-system-x86_64"); ok {
+		t.Error("qemu was booted with an empty pflash argv")
+	}
+}
+
+func TestBuildGoldenRejectsFirmwareDeletedByClean(t *testing.T) {
+	f := newGoldenFixture(t, func(context.Context, string, string, ...string) (string, error) {
+		return "", nil
+	})
+	// These are the exact copies the clean step deletes in stateDir; a caller
+	// that builds pflash before calling BuildGolden hands us these dead paths.
+	code := filepath.Join(f.stateDir, ovmfCodeName)
+	vars := filepath.Join(f.stateDir, ovmfVarsName)
+	pflash := []string{
+		"-drive", "if=pflash,format=raw,readonly=on,file=" + code,
+		"-drive", "if=pflash,format=raw,file=" + vars,
+	}
+
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, pflash)
+	if err == nil {
+		t.Fatal("build succeeded with firmware paths deleted by the clean step")
+	}
+	if !strings.Contains(err.Error(), "UEFI firmware copy "+code+" is missing") {
+		t.Errorf("error %q does not name the missing firmware copy %q", err, code)
+	}
+	if !strings.Contains(err.Error(), "rebuild aborted before boot") {
+		t.Errorf("error %q does not say the rebuild was aborted before boot", err)
+	}
+	if _, ok := f.command("qemu-system-x86_64"); ok {
+		t.Error("qemu was booted with missing firmware")
+	}
+	if _, statErr := os.Stat(f.golden); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("golden image survived the aborted build: %v", statErr)
+	}
+}
+
 func TestBuildGoldenRendersSSHKeyAndCustomCA(t *testing.T) {
 	f := newGoldenFixture(t, qemuWithSerial(goodSerial))
-	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil); err != nil {
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash); err != nil {
 		t.Fatalf("BuildGolden: %v", err)
 	}
 	data, err := os.ReadFile(f.userData)
@@ -393,13 +490,35 @@ func TestBuildGoldenPrereqsFatalAndKVMFilter(t *testing.T) {
 			}
 		}
 		t.Cleanup(func() { checkPrereqs = prev })
-		return BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil)
+		return BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash)
 	}
 	if err := check("tcg"); err != nil {
 		t.Errorf("tcg build with no /dev/kvm should succeed: %v", err)
 	}
 	if err := check("kvm"); err == nil {
 		t.Error("kvm build with no /dev/kvm should be fatal")
+	}
+}
+
+func TestBuildGoldenLogsGoldenRemovalFailure(t *testing.T) {
+	f := newGoldenFixture(t, func(_ context.Context, dir, _ string, _ ...string) (string, error) {
+		// A non-empty directory cannot be removed by os.Remove, so the
+		// deferred cleanup must report the surviving half-built image.
+		golden := filepath.Join(dir, goldenImageName)
+		if err := os.Remove(golden); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(golden, 0700); err != nil {
+			return "", err
+		}
+		return "", os.WriteFile(filepath.Join(golden, "survivor"), []byte("partial"), 0600)
+	})
+
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash)
+	assertNoSerialLog(t, err, f.serial)
+	want := "Could not remove half-built golden image " + f.golden
+	if !strings.Contains(strings.Join(f.logs, "\n"), want) {
+		t.Errorf("log does not report the failed golden removal %q: %v", want, f.logs)
 	}
 }
 

@@ -30,10 +30,13 @@ const (
 
 // Public build failures. Errors from a killed or incomplete boot are mapped
 // onto these so callers can distinguish a timeout from a failed provision.
+// A missing or unreadable serial console log is ErrNoSerialLog: a clean qemu
+// exit with no log is a provisioning failure, not a boot timeout.
 var (
 	ErrNoProvisionMarker = errors.New("cloud-init did not finish provisioning the golden image")
 	ErrNoHermesVersion   = errors.New("the Hermes install inside the build VM did not report a version")
 	ErrBuildTimeout      = errors.New("golden image build timed out")
+	ErrNoSerialLog       = errors.New("no serial console log from the golden build boot")
 )
 
 // Exec runs a host command in dir and returns its combined output. It is a
@@ -65,8 +68,7 @@ var (
 func CheckMarkers(serialPath string) (string, error) {
 	data, err := os.ReadFile(serialPath)
 	if err != nil {
-		// A boot killed by the timeout can leave no console log behind.
-		return "", fmt.Errorf("%w: cannot read %s: %v", ErrBuildTimeout, serialPath, err)
+		return "", fmt.Errorf("%w: cannot read %s: %v", ErrNoSerialLog, serialPath, err)
 	}
 	if !provisionMarkerRE.Match(data) {
 		return "", ErrNoProvisionMarker
@@ -80,6 +82,22 @@ func CheckMarkers(serialPath string) (string, error) {
 		return "", ErrNoHermesVersion
 	}
 	return version, nil
+}
+
+// pflashFiles extracts firmware image paths from the qemu pflash argv pair
+// (for example "if=pflash,format=raw,readonly=on,file=/path/OVMF_CODE.fd").
+// BuildGolden stats these after the clean step to catch paths that pointed at
+// the stateDir OVMF copies that clean just deleted.
+func pflashFiles(pflash []string) []string {
+	var files []string
+	for _, arg := range pflash {
+		for _, opt := range strings.Split(arg, ",") {
+			if path, ok := strings.CutPrefix(opt, "file="); ok && path != "" {
+				files = append(files, path)
+			}
+		}
+	}
+	return files
 }
 
 // BuildGolden rebuilds the golden image against cfg. It stops every running
@@ -121,7 +139,9 @@ func BuildGolden(ctx context.Context, cfg *config.ServerConfig, stateDir string,
 	success := false
 	defer func() {
 		if !success {
-			_ = os.Remove(goldenImage)
+			if err := os.Remove(goldenImage); err != nil && !errors.Is(err, os.ErrNotExist) {
+				emit("Could not remove half-built golden image " + goldenImage + ": " + err.Error())
+			}
 		}
 	}()
 
@@ -136,6 +156,19 @@ func BuildGolden(ctx context.Context, cfg *config.ServerConfig, stateDir string,
 	}
 	// TODO(T12): clean_session_files equivalent (session overlays and
 	// per-instance OVMF vars copies) once rebuild owns the instance list.
+
+	// The pflash argv is assembled by the caller, often before this clean step
+	// removed the stateDir OVMF copies it points at. Validate it now, before
+	// boot, rather than starting qemu with missing firmware (bash refuses to
+	// attach a VM with no UEFI firmware either).
+	if len(pflash) == 0 {
+		return errors.New("no UEFI firmware available: empty pflash argv")
+	}
+	for _, path := range pflashFiles(pflash) {
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("UEFI firmware copy %s is missing — rebuild aborted before boot: %w", path, err)
+		}
+	}
 
 	accel := cfg.Accel
 	if accel == "" {
