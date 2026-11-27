@@ -4,6 +4,8 @@
 package build
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -23,6 +25,41 @@ type CloudInitInput struct {
 	RootPassword     string
 	ExtraCmd         string
 	RegistryEndpoint string
+	CustomCAConfig   string
+}
+
+// customCADir is the host directory the bash script scans for extra CA certs.
+// It is a variable so tests can point the scan at a temporary directory.
+var customCADir = "/usr/local/share/ca-certificates"
+
+// CollectCustomCA mirrors the bash create_cloud_init custom_ca_config block:
+// it scans the host's trusted CA directory and returns the ready-to-render
+// bootcmd/ca_certs block (with no trailing newline, like bash's
+// $(echo -e "$custom_ca_config")), or "" when there are no *.crt files.
+func CollectCustomCA() string {
+	certs, err := filepath.Glob(filepath.Join(customCADir, "*.crt"))
+	if err != nil || len(certs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("bootcmd:\n  - [ cloud-init-per, instance, setup-ca, sh, -c, \"update-ca-certificates\" ]\n\n")
+	b.WriteString("ca_certs:\n  trusted:")
+	for _, cert := range certs {
+		b.WriteString("\n    - |\n")
+		data, err := os.ReadFile(cert)
+		if err != nil {
+			// bash's sed emits nothing (and warns) when a cert is unreadable.
+			continue
+		}
+		// sed 's/^/      /' prefixes every line; $(...) strips the trailing
+		// newlines of the sed output.
+		content := strings.TrimRight(string(data), "\n")
+		if content == "" {
+			continue
+		}
+		b.WriteString("      " + strings.ReplaceAll(content, "\n", "\n      "))
+	}
+	return b.String()
 }
 
 const (
@@ -48,8 +85,9 @@ func CloudInitUserData(in CloudInitInput) string {
 		extra.WriteString("  - " + pkg + "\n")
 	}
 	pairs := []string{
-		"{{EXTRA_PACKAGES}}", extra.String(),
-		"{{SSH_PUB}}", in.SSHPub,
+		"{{CUSTOM_CA_CONFIG}}", in.CustomCAConfig,
+		"{{EXTRA_PACKAGES}}", strings.TrimSuffix(extra.String(), "\n"),
+		"{{SSH_PUB}}", strings.TrimRight(in.SSHPub, "\r\n"),
 		"{{USER}}", in.AgentUser,
 		"{{UID}}", strconv.Itoa(in.AgentUID),
 		"{{GID}}", strconv.Itoa(in.AgentGID),
@@ -68,7 +106,7 @@ func CloudInitUserData(in CloudInitInput) string {
 
 const cloudInitTemplate = `#cloud-config
 
-
+{{CUSTOM_CA_CONFIG}}
 
 package_update: true
 package_upgrade: false

@@ -46,6 +46,36 @@ func TestCloudInitMatchesFixture(t *testing.T) {
 	}
 }
 
+func TestCloudInitExtraPackagesMatchesBash(t *testing.T) {
+	// Captured from the real bash create_cloud_init with EXTRA_PACKAGES="pkg1 pkg2".
+	want := readFixture(t, "cloudinit-user-data-extra-packages")
+	in := fixtureCloudInitInput()
+	in.ExtraPackages = []string{"pkg1", "pkg2"}
+	got := []byte(CloudInitUserData(in))
+	if string(got) != string(want) {
+		n := 0
+		for n < len(got) && n < len(want) && got[n] == want[n] {
+			n++
+		}
+		t.Errorf("CloudInitUserData with extra packages differs from bash at byte %d\ngot:  %q\nwant: %q", n, shorter(got, n), shorter(want, n))
+	}
+}
+
+func TestCloudInitTrimsSSHPub(t *testing.T) {
+	// bash expands $(cat "$SSH_PUB"), which strips trailing newlines.
+	want := CloudInitUserData(fixtureCloudInitInput())
+	in := fixtureCloudInitInput()
+	in.SSHPub = fixtureUserKey + "\r\n\n"
+	got := CloudInitUserData(in)
+	if got != want {
+		n := 0
+		for n < len(got) && n < len(want) && got[n] == want[n] {
+			n++
+		}
+		t.Errorf("trailing newlines in SSHPub changed user-data at byte %d\ngot:  %q\nwant: %q", n, shorter([]byte(got), n), shorter([]byte(want), n))
+	}
+}
+
 func shorter(data []byte, at int) []byte {
 	start := at - 40
 	if start < 0 {
@@ -61,6 +91,59 @@ func shorter(data []byte, at int) []byte {
 func TestCloudInitMetaData(t *testing.T) {
 	if got, want := CloudInitMetaData(), "instance-id: agent-sandbox\nlocal-hostname: agent-sandbox\n"; got != want {
 		t.Errorf("CloudInitMetaData = %q, want %q", got, want)
+	}
+}
+
+func TestCloudInitCustomCABlockPosition(t *testing.T) {
+	// Shape produced by the bash create_cloud_init custom_ca_config block.
+	block := "bootcmd:\n" +
+		"  - [ cloud-init-per, instance, setup-ca, sh, -c, \"update-ca-certificates\" ]\n\n" +
+		"ca_certs:\n  trusted:\n    - |\n" +
+		"      -----BEGIN CERTIFICATE-----\n      Zm9v\n      -----END CERTIFICATE-----"
+	in := fixtureCloudInitInput()
+	in.CustomCAConfig = block
+	out := CloudInitUserData(in)
+	// bash heredoc: '#cloud-config', blank, $(echo -e "$custom_ca_config"),
+	// blank, 'package_update: true'.
+	wantPrefix := "#cloud-config\n\n" + block + "\n\npackage_update: true\n"
+	if !strings.HasPrefix(out, wantPrefix) {
+		t.Errorf("custom CA block is not at the bash position; got prefix %q", shorter([]byte(out), 0))
+	}
+	if !strings.Contains(CloudInitUserData(fixtureCloudInitInput()), "#cloud-config\n\n\n\npackage_update: true\n") {
+		t.Error("empty CustomCAConfig did not keep the fixture's three blank lines")
+	}
+}
+
+func TestCollectCustomCA(t *testing.T) {
+	dir := t.TempDir()
+	previous := customCADir
+	customCADir = dir
+	t.Cleanup(func() { customCADir = previous })
+
+	for name, data := range map[string]string{
+		"a.crt": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+		"b.crt": "BBBB\n\nCCCC",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "bootcmd:\n" +
+		"  - [ cloud-init-per, instance, setup-ca, sh, -c, \"update-ca-certificates\" ]\n\n" +
+		"ca_certs:\n  trusted:" +
+		"\n    - |\n      -----BEGIN CERTIFICATE-----\n      AAAA\n      -----END CERTIFICATE-----" +
+		"\n    - |\n      BBBB\n      \n      CCCC"
+	if got := CollectCustomCA(); got != want {
+		t.Errorf("CollectCustomCA =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestCollectCustomCAEmpty(t *testing.T) {
+	previous := customCADir
+	customCADir = t.TempDir()
+	t.Cleanup(func() { customCADir = previous })
+	if got := CollectCustomCA(); got != "" {
+		t.Errorf("CollectCustomCA with no certs = %q, want empty", got)
 	}
 }
 
