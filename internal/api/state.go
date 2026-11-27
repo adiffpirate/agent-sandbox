@@ -41,6 +41,7 @@ type stateResponse struct {
 	Sandboxes []sandboxState `json:"sandboxes"`
 	Golden    goldenState    `json:"golden"`
 	Server    serverState    `json:"server"`
+	FirstRun  bool           `json:"firstRun"`
 }
 
 // state serves GET /api/state. It deliberately exposes only display data:
@@ -83,9 +84,11 @@ func (h *handler) state(w http.ResponseWriter, _ *http.Request) {
 	if h.deps.Cfg != nil {
 		panelPort = h.deps.Cfg.PanelPort
 	}
+	firstRun := h.deps.Cfg == nil || h.deps.Cfg.PassHash == ""
 	resp := stateResponse{
 		Sandboxes: items,
 		Golden:    golden,
+		FirstRun:  firstRun,
 		Server: serverState{
 			Hostname:       hostname,
 			MemAvailableMB: memMB,

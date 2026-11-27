@@ -265,6 +265,18 @@ func (s *Sessions) Revoke(token string) error {
 	return nil
 }
 
+// Count reports the number of live sessions. It returns only a number: tokens
+// never leave the store, and expired ones are pruned on the way.
+func (s *Sessions) Count() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(s.now())
+	return len(s.tokens)
+}
+
 // loginLimiter tracks sign-in attempts per address in a one-minute window.
 // Attempts are reserved before verification and cleared on success, so the
 // cap applies to failures without a check-then-act race. It receives the
@@ -311,15 +323,21 @@ func (l *loginLimiter) reset(ip string) {
 
 // Auth enforces CSRF protection and the household session cookie. The
 // sign-in and health-check routes are intentionally exempt from the cookie
-// check; mutating requests are never exempt from the CSRF header check.
+// check, as is the first-run passphrase bootstrap while PassHash is unset;
+// mutating requests are never exempt from the CSRF header check.
 type Auth struct {
 	sessions *Sessions
 }
 
 var _ Middleware = (*Auth)(nil)
 
-// NewAuth builds the middleware backed by sessions.
-func NewAuth(sessions *Sessions) *Auth { return &Auth{sessions: sessions} }
+// NewAuth builds the middleware backed by sessions. The optional config is
+// accepted for callers that have one: the first-run bootstrap route is exempt
+// from the cookie check regardless, and the handler itself refuses it once a
+// passphrase exists. CSRF protection still applies to every mutation.
+func NewAuth(sessions *Sessions, _ ...*config.ServerConfig) *Auth {
+	return &Auth{sessions: sessions}
+}
 
 // Wrap implements Middleware.
 func (a *Auth) Wrap(next http.Handler) http.Handler {
@@ -330,6 +348,15 @@ func (a *Auth) Wrap(next http.Handler) http.Handler {
 		}
 		if mutating(r.Method) && r.Header.Get(csrfHeader) != csrfValue {
 			WriteError(w, http.StatusForbidden, "bad_request_origin", "Missing X-Requested-With header.")
+			return
+		}
+		// The one first-run route is exempt from the cookie check so the
+		// browser can bootstrap. Once PassHash is set the handler itself
+		// refuses every further call with 403 "already set", so no cookie is
+		// needed to reach that answer (and no state can be mutated).
+		if a != nil && r.Method == http.MethodPost &&
+			r.URL.Path == "/api/server/passphrase" {
+			next.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == "/api/session" || r.URL.Path == "/api/health" {

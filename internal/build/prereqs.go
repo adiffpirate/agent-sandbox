@@ -171,8 +171,12 @@ func FindVirtiofsd() (string, error) {
 	return "", os.ErrNotExist
 }
 
-// RegistryBinary is the registry executable in PATH, else the user-local copy.
+// RegistryBinary is the registry executable named by REGISTRY_BIN, else the
+// one in PATH, else the user-local copy (bash line 123's lookup order).
 func RegistryBinary() string {
+	if path := os.Getenv("REGISTRY_BIN"); path != "" {
+		return path
+	}
 	if path, err := exec.LookPath("registry"); err == nil {
 		return path
 	}

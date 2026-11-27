@@ -129,6 +129,18 @@ func writeFakeTool(t *testing.T, dir, name string) {
 	}
 }
 
+func TestRegistryBinaryEnvOverride(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", t.TempDir())
+	writeFakeTool(t, dir, "registry")
+	override := filepath.Join(t.TempDir(), "registry-from-env")
+	t.Setenv("REGISTRY_BIN", override)
+	if got := RegistryBinary(); got != override {
+		t.Errorf("RegistryBinary = %q, want REGISTRY_BIN %q", got, override)
+	}
+}
+
 func TestRegistryBinaryFallback(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)

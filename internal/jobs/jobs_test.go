@@ -26,6 +26,41 @@ func waitJob(t *testing.T, m *Manager, id string) Snapshot {
 	return Snapshot{}
 }
 
+// TestManagerLocksEmptySandboxID pins the global lock used by server-wide
+// jobs: sandboxID "" is a real lock key, not a "no lock" sentinel.
+func TestManagerLocksEmptySandboxID(t *testing.T) {
+	m := NewManager()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	first, err := m.Start("build", "", func(*Job) error {
+		close(started)
+		<-release
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start build: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("build job did not start")
+	}
+	if _, err := m.Start("build", "", func(*Job) error { return nil }); !errors.Is(err, ErrJobRunning) {
+		t.Fatalf("second build: err = %v, want ErrJobRunning", err)
+	}
+	close(release)
+	if s := waitJob(t, m, first.ID); s.Status != StatusDone {
+		t.Fatalf("build status = %s, want done", s.Status)
+	}
+	again, err := m.Start("build", "", func(*Job) error { return nil })
+	if err != nil || waitJob(t, m, again.ID).Status != StatusDone {
+		t.Fatalf("build after first finished: job=%v err=%v", again, err)
+	}
+	if n := m.Len(); n != 0 {
+		t.Errorf("running jobs = %d, want 0", n)
+	}
+}
+
 // TestManagerRefusesSameSandbox is Review Focus #3: a second mutation of the
 // same sandbox must never be queued while the first job is still running.
 func TestManagerRefusesSameSandbox(t *testing.T) {

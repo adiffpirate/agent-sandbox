@@ -170,14 +170,15 @@ func NewManager() *Manager {
 	}
 }
 
-// Start registers and runs fn asynchronously. A non-empty sandboxID carries
-// an exclusive lock: any second Start for that sandbox fails with ErrJobRunning
-// until the first job finishes (successfully or not).
+// Start registers and runs fn asynchronously. sandboxID carries an exclusive
+// lock: any second Start for the same key fails with ErrJobRunning until the
+// first job finishes (successfully or not). The empty key is a real lock too:
+// server-wide jobs (the golden rebuild) use it as a global lock.
 func (m *Manager) Start(kind, sandboxID string, fn func(*Job) error) (*Job, error) {
 	m.mu.Lock()
-	// The running map is deleted only after the job has finished and its final
-	// snapshot has been published, so presence here means "still running".
-	if _, busy := m.running[sandboxID]; sandboxID != "" && busy {
+	// The running map is deleted as the job's body finishes, so presence here
+	// means "still running" (the final snapshot may still be publishing).
+	if _, busy := m.running[sandboxID]; busy {
 		m.mu.Unlock()
 		return nil, ErrJobRunning
 	}
@@ -186,9 +187,7 @@ func (m *Manager) Start(kind, sandboxID string, fn func(*Job) error) (*Job, erro
 	j := NewJob(id, kind, sandboxID)
 	j.onUpdate = m.publish
 	m.jobs[id] = j
-	if sandboxID != "" {
-		m.running[sandboxID] = id
-	}
+	m.running[sandboxID] = id
 	m.mu.Unlock()
 
 	go func() {
@@ -196,13 +195,18 @@ func (m *Manager) Start(kind, sandboxID string, fn func(*Job) error) (*Job, erro
 			if recovered := recover(); recovered != nil {
 				j.fail(fmt.Errorf("job panicked: %v", recovered))
 			}
-			j.succeedIfRunning()
-			m.publish(j)
+			// Release the lock before publishing the terminal status: a
+			// caller that observes "done" must be able to start the next
+			// job immediately. fn has already returned, so no two job
+			// bodies can overlap even though the final SSE frame may still
+			// be in flight.
 			m.mu.Lock()
-			if sandboxID != "" && m.running[sandboxID] == id {
+			if m.running[sandboxID] == id {
 				delete(m.running, sandboxID)
 			}
 			m.mu.Unlock()
+			j.succeedIfRunning()
+			m.publish(j)
 		}()
 		if err := fn(j); err != nil {
 			j.fail(err)

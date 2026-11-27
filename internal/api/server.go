@@ -28,6 +28,9 @@ type Deps struct {
 	Jobs *jobs.Manager
 	// service overrides the sandbox service (tests inject hermetic seams).
 	service *sandboxService
+	// server overrides the server-wide service (tests inject build/diagnostic
+	// seams without touching real firmware, SSH or qemu).
+	server *serverService
 }
 
 // APIError is the error payload carried by every API error response.
@@ -53,6 +56,7 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 type handler struct {
 	deps Deps
 	svc  *sandboxService
+	srv  *serverService
 }
 
 // routeBuilder turns the shared dependencies into the handler for one route.
@@ -72,6 +76,12 @@ var routes = map[string]routeBuilder{
 	"POST   /api/sandboxes/{id}/reset":           func(h *handler) http.HandlerFunc { return h.resetSandbox },
 	"POST   /api/sandboxes/{id}/delete":          func(h *handler) http.HandlerFunc { return h.deleteSandbox },
 	"POST   /api/sandboxes/{id}/rotate-password": func(h *handler) http.HandlerFunc { return h.rotatePassword },
+	"POST   /api/server/passphrase":              func(h *handler) http.HandlerFunc { return h.setPassphrase },
+	"POST   /api/server/model":                   func(h *handler) http.HandlerFunc { return h.saveModel },
+	"POST   /api/server/model/test":              func(h *handler) http.HandlerFunc { return h.testModel },
+	"GET    /api/server/model/list":              func(h *handler) http.HandlerFunc { return h.listModels },
+	"POST   /api/server/build":                   func(h *handler) http.HandlerFunc { return h.buildGolden },
+	"GET    /api/server/diagnostics":             func(h *handler) http.HandlerFunc { return h.diagnostics },
 	"PATCH  /api/sandboxes/{id}/settings":        func(h *handler) http.HandlerFunc { return h.patchSettings },
 	"GET    /api/sandboxes/{id}/home-backups":    func(h *handler) http.HandlerFunc { return h.homeBackups },
 	"POST   /api/sandboxes/{id}/restore-home":    func(h *handler) http.HandlerFunc { return h.restoreHome },
@@ -89,6 +99,11 @@ func NewHandler(deps Deps) http.Handler {
 	} else {
 		h.svc = newSandboxService(deps)
 	}
+	if deps.server == nil {
+		deps.server = &serverService{}
+	}
+	deps.server.fillDefaults(deps, h.svc)
+	h.srv = deps.server
 	mux := http.NewServeMux()
 	for pattern, build := range routes {
 		mux.Handle(pattern, build(h))
