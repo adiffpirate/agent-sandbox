@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/adiffpirate/agent-sandbox/internal/fsutil"
 )
 
 const stampFile = "vm-image.stamp"
@@ -72,34 +74,5 @@ func WriteStamp(stateDir string, s Stamp) error {
 		lines = append(lines, "builder="+s.Builder)
 	}
 	content := strings.Join(lines, "\n") + "\n"
-
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(stateDir, ".vm-image.stamp.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := func() {
-		f.Close()
-		os.Remove(tmp)
-	}
-	if err := f.Chmod(0600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := f.WriteString(content); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, filepath.Join(stateDir, stampFile)); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(filepath.Join(stateDir, stampFile), []byte(content), 0600)
 }
