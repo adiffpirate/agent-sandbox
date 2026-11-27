@@ -1,0 +1,26 @@
+[Unit]
+Description=Hermes Agent web UI (agent-sandbox)
+After=network-online.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+WorkingDirectory=/home/agent
+Environment=HOME=/home/agent
+EnvironmentFile=/etc/hermes/webui.env
+ExecStart=/home/agent/.hermes/hermes-agent/venv/bin/python /opt/hermes-webui/server.py
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/agent/.local/state/hermes-webui/webui.log
+StandardError=append:/home/agent/.local/state/hermes-webui/webui.err
+# Same hardening set as opencode.service; see the note there.
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
