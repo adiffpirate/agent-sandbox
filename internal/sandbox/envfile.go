@@ -1,0 +1,142 @@
+package sandbox
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/adiffpirate/agent-sandbox/internal/fsutil"
+)
+
+// Env is the set of secrets kept in a sandbox's host-side settings file.
+type Env struct {
+	LLMAPIKey        string
+	OpenCodePassword string
+	HermesPassword   string
+}
+
+// ErrAPIKeyChars is returned when an API key contains a character that cannot
+// be embedded safely in the in-VM OpenCode JSON configuration.
+var (
+	ErrAPIKeyChars = errors.New("LLM_API_KEY uses unsupported characters: letters, digits and . _ : + / = - only")
+
+	apiKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._:+/=-]+$`)
+	// POSIX [[:space:]], used by the reference awk parser for leading space.
+	leadingSpace = " \t\r\n\v\f"
+)
+
+// RandomSecret returns a fresh 48-character lowercase hex password, the same
+// shape as the bash implementation's 24 bytes from /dev/urandom.
+func RandomSecret() string {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Errorf("generate random secret: %w", err))
+	}
+	return hex.EncodeToString(b)
+}
+
+// ValidateAPIKey checks the deliberately narrow API-key alphabet. A blank key
+// is valid: some local LLMs need no key.
+func ValidateAPIKey(key string) error {
+	if key == "" || apiKeyPattern.MatchString(key) {
+		return nil
+	}
+	return ErrAPIKeyChars
+}
+
+// LoadEnv reads a settings file, generating any missing password, and rewrites
+// the complete file (mode 0600) so later runs reuse the same secrets. A missing
+// file is created, including its parent directories.
+func LoadEnv(envFile string) (*Env, error) {
+	data, err := os.ReadFile(envFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read settings file %s: %w", envFile, err)
+	}
+
+	e := &Env{}
+	if err == nil {
+		e.LLMAPIKey = envValue(data, "LLM_API_KEY")
+		e.OpenCodePassword = envValue(data, "OPENCODE_PASSWORD")
+		e.HermesPassword = envValue(data, "HERMES_PASSWORD")
+	}
+
+	// A blank password means "generate one", never "run without a password".
+	if e.OpenCodePassword == "" {
+		e.OpenCodePassword = RandomSecret()
+	}
+	if e.HermesPassword == "" {
+		e.HermesPassword = RandomSecret()
+	}
+	if err := ValidateAPIKey(e.LLMAPIKey); err != nil {
+		return nil, err
+	}
+	if err := WriteEnv(envFile, e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// WriteEnv writes the complete settings file, preserving the header comments,
+// with permissions 0600.
+func WriteEnv(envFile string, e *Env) error {
+	if e == nil {
+		return errors.New("nil settings")
+	}
+	if err := ValidateAPIKey(e.LLMAPIKey); err != nil {
+		return err
+	}
+	data := fmt.Sprintf(`# agent-sandbox settings for %s - edit these values, then rerun
+# 'agent-sandbox run' in the project directory this instance belongs to.
+# This file stays on the host: the VM cannot see it.
+
+# API key sent to the LLM at --local-llm-host. Leave empty for an LLM that needs no key.
+LLM_API_KEY=%s
+
+# Password for the OpenCode UI and API (Basic auth user 'opencode').
+# Change it here and rerun 'agent-sandbox run' to apply it.
+OPENCODE_PASSWORD=%s
+
+# Password for the Hermes web UI sign-in (username 'admin').
+# Change it here and rerun 'agent-sandbox run --agent hermes' to apply it.
+HERMES_PASSWORD=%s
+`, envID(envFile), e.LLMAPIKey, e.OpenCodePassword, e.HermesPassword)
+	if err := fsutil.WriteFileAtomic(envFile, []byte(data), 0600); err != nil {
+		return fmt.Errorf("write settings file %s: %w", envFile, err)
+	}
+	return nil
+}
+
+// envID recovers the instance id from the settings file's location: PathsFor
+// puts the file at <stateDir>/instances/<id>/.env.
+func envID(envFile string) string {
+	return filepath.Base(filepath.Dir(envFile))
+}
+
+// envValue mirrors the reference awk parser: the last assignment to key wins,
+// leading whitespace before the key and before '=' is ignored, trailing spaces,
+// tabs and carriage returns are trimmed, and matching surrounding single or
+// double quotes are removed. Whitespace immediately after '=' is part of the
+// value, just as in the awk reference. An empty result is reported as absent.
+func envValue(data []byte, key string) string {
+	var value string
+	for _, line := range strings.Split(string(data), "\n") {
+		s := strings.TrimLeft(line, leadingSpace)
+		if !strings.HasPrefix(s, key) {
+			continue
+		}
+		rest := strings.TrimLeft(s[len(key):], leadingSpace)
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		value = strings.TrimRight(rest[1:], " \t\r")
+	}
+	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+		value = value[1 : len(value)-1]
+	}
+	return value
+}
