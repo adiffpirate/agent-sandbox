@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -239,6 +240,28 @@ func TestBuildGoldenTimeoutDeletesImage(t *testing.T) {
 	}
 	if _, statErr := os.Stat(f.stamp); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("stamp written after a timed-out build: %v", statErr)
+	}
+}
+
+// TestBuildGoldenFailureKeepsPreviousImage: a failed rebuild must leave the
+// last good golden image usable for the sandboxes that still point at it.
+func TestBuildGoldenFailureKeepsPreviousImage(t *testing.T) {
+	f := newGoldenFixture(t, qemuWithSerial("cloud-init: Failed to run module\n"))
+	previous := []byte{'Q', 'F', 'I', 0xfb, ' ', 'o', 'l', 'd'}
+	if err := os.WriteFile(f.golden, previous, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash)
+	if !errors.Is(err, ErrNoProvisionMarker) {
+		t.Fatalf("err = %v, want ErrNoProvisionMarker", err)
+	}
+	got, readErr := os.ReadFile(f.golden)
+	if readErr != nil || !bytes.Equal(got, previous) {
+		t.Fatalf("previous golden image was lost: got %q, err %v", got, readErr)
+	}
+	if _, statErr := os.Stat(f.golden + ".previous"); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("stashed previous image survived the failure: %v", statErr)
 	}
 }
 

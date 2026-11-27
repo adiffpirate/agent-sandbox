@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -96,6 +97,18 @@ func TestResolvePinsWin(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Errorf("network was contacted %d times despite pins", hits.Load())
+	}
+}
+
+// TestResolveWebuiRejectsBogusPin: an unresolvable Hermes tag must fail on the
+// host with an error that names Hermes resolution, before a guest is booted.
+func TestResolveWebuiRejectsBogusPin(t *testing.T) {
+	got, err := ResolveHermesWebuiVersion(context.Background(), "definitely-not-a-tag")
+	if err == nil || got != "" {
+		t.Fatalf("ResolveHermesWebuiVersion with bogus pin = (%q, %v), want an error", got, err)
+	}
+	if !strings.Contains(err.Error(), "hermes-webui") || !strings.Contains(err.Error(), "pin") {
+		t.Errorf("error = %q, want it to name the Hermes pin", err)
 	}
 }
 

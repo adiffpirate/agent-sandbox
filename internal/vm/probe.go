@@ -94,10 +94,17 @@ func InstanceRunning(instanceDir string) bool {
 	return false
 }
 
+// memInfoPath is the host memory probe's only input. Production always reads
+// /proc/meminfo; the live harness can override the path at build time (via
+// -ldflags -X) when it has to share this host with another VM whose memory is
+// unavailable to reclaim. The override is a link-time test seam, not a
+// runtime setting: nothing in the running appliance can change the budget.
+var memInfoPath = "/proc/meminfo"
+
 // MemAvailableMB returns the available host memory in MiB, read from the
-// MemAvailable line of /proc/meminfo.
+// MemAvailable line of the host's meminfo file.
 func MemAvailableMB() (int, error) {
-	f, err := os.Open("/proc/meminfo")
+	f, err := os.Open(memInfoPath)
 	if err != nil {
 		return 0, fmt.Errorf("read /proc/meminfo: %w", err)
 	}

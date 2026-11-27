@@ -1,9 +1,11 @@
 package build
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,6 +102,46 @@ func pflashFiles(pflash []string) []string {
 	return files
 }
 
+// preservePreviousGolden sets aside a valid qcow2 golden image before the
+// clean step and returns a single finalizer: on success the old copy is
+// discarded, on failure the half-built image is removed and the old copy is
+// put back. An invalid old image is treated as a stale artefact (the existing
+// unit fixtures write "stale" there) and is left to the clean step.
+func preservePreviousGolden(golden string, emit func(string)) func(bool) {
+	previous := golden + ".previous"
+	_ = os.Remove(previous)
+	preserved := false
+	f, err := os.Open(golden)
+	if err == nil {
+		magic := make([]byte, len(qcow2Magic))
+		_, readErr := io.ReadFull(f, magic)
+		_ = f.Close()
+		if readErr == nil && bytes.Equal(magic, qcow2Magic) {
+			if err := os.Rename(golden, previous); err != nil {
+				emit("Could not preserve previous golden image: " + err.Error())
+			} else {
+				preserved = true
+			}
+		}
+	}
+	return func(success bool) {
+		if success {
+			if preserved {
+				_ = os.Remove(previous)
+			}
+			return
+		}
+		if err := os.Remove(golden); err != nil && !errors.Is(err, os.ErrNotExist) {
+			emit("Could not remove half-built golden image " + golden + ": " + err.Error())
+		}
+		if preserved {
+			if err := os.Rename(previous, golden); err != nil {
+				emit("Could not restore previous golden image " + previous + ": " + err.Error())
+			}
+		}
+	}
+}
+
 // BuildGolden rebuilds the golden image against cfg. It stops every running
 // sandbox first (stopAll), clears only the build artefacts, then runs the full
 // bash build flow. pflash is the ready-to-use qemu firmware argv pair supplied
@@ -135,19 +177,17 @@ func BuildGolden(ctx context.Context, cfg *config.ServerConfig, stateDir string,
 	userData := filepath.Join(stateDir, "user-data")
 	metaData := filepath.Join(stateDir, "meta-data")
 
-	// A failed rebuild must never leave a half-provisioned golden image behind.
+	// A failed rebuild must never leave a half-provisioned golden image behind,
+	// but it must not destroy the last good image either: sandboxes still
+	// running from that image need it until their overlays are wiped by a
+	// successful rebuild. Move a valid image aside, then put it back on failure.
+	finishGolden := preservePreviousGolden(goldenImage, emit)
 	success := false
-	defer func() {
-		if !success {
-			if err := os.Remove(goldenImage); err != nil && !errors.Is(err, os.ErrNotExist) {
-				emit("Could not remove half-built golden image " + goldenImage + ": " + err.Error())
-			}
-		}
-	}()
+	defer func() { finishGolden(success) }()
 
 	// _clean_build_artefacts: keep the base image (250 MB), drop everything
 	// else. Session overlays belong to the per-instance rebuild orchestrator.
-	for _, path := range []string{goldenImage, seedISO, userData, metaData,
+	for _, path := range []string{seedISO, userData, metaData,
 		filepath.Join(stateDir, ovmfCodeName), filepath.Join(stateDir, ovmfVarsName),
 		filepath.Join(stateDir, stampFile), serialLog} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

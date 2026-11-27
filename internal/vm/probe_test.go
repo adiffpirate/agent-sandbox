@@ -53,6 +53,28 @@ func startNamedSleeper(t *testing.T, dir, name string) int {
 	return cmd.Process.Pid
 }
 
+// TestMemAvailableMBUsesMemInfoPath pins the link-time probe seam used by the
+// live harness: a daemon built with -X ...vm.memInfoPath=<file> must read that
+// file instead of the host's /proc/meminfo.
+func TestMemAvailableMBUsesMemInfoPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "meminfo")
+	data := "MemTotal:        8000000 kB\nMemFree:         2000000 kB\nMemAvailable:    6000123 kB\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := memInfoPath
+	t.Cleanup(func() { memInfoPath = old })
+	memInfoPath = path
+
+	got, err := MemAvailableMB()
+	if err != nil {
+		t.Fatalf("MemAvailableMB: %v", err)
+	}
+	if got != 5859 { // 6000123 / 1024, matching production's integer conversion
+		t.Fatalf("MemAvailableMB = %d, want 5859", got)
+	}
+}
+
 func TestRunningFalseForStalePidfile(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "qemu.pid")
 	writePidfile(t, pidFile, 2147483646)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -339,6 +340,14 @@ func newBuildHarness(t *testing.T, cfg *config.ServerConfig, stateDir string,
 ) (*buildHarness, http.Handler, *jobs.Manager) {
 	t.Helper()
 	b := &buildHarness{}
+	// Leak guard: this harness must never fall through to the real build Exec
+	// seam (which would boot qemu on slot 0's port 2222 and outlive the test).
+	// A test that forgets to inject buildGoldenFn now fails loudly instead.
+	prevExec := build.Exec
+	build.Exec = func(_ context.Context, _ string, name string, args ...string) (string, error) {
+		return "", fmt.Errorf("api unit test attempted real build Exec(%q %v)", name, args)
+	}
+	t.Cleanup(func() { build.Exec = prevExec })
 	firmware := filepath.Join(stateDir, "firmware-argv.fd")
 	if err := os.WriteFile(firmware, []byte("firmware"), 0600); err != nil {
 		t.Fatal(err)

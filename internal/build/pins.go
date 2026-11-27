@@ -44,8 +44,13 @@ var releaseTagPattern = regexp.MustCompile(`^v[0-9]`)
 
 // ResolveHermesWebuiVersion honors pin, otherwise picks the first release tag
 // (v<digits>) from the newest 30 GitHub tags, skipping experimental exp-* tags.
+// A malformed pin is rejected on the host: passing it into the guest would
+// spend a whole provisioning boot before failing on a git clone.
 func ResolveHermesWebuiVersion(ctx context.Context, pin string) (string, error) {
 	if pin != "" {
+		if !releaseTagPattern.MatchString(pin) {
+			return "", fmt.Errorf("resolve hermes-webui version: pin %q is not a Hermes release tag (expected v<digits>)", pin)
+		}
 		return pin, nil
 	}
 	body, err := fetchText(ctx, hermesWebuiTagsURL)
