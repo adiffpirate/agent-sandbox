@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -221,6 +223,81 @@ func TestLoginRateLimit(t *testing.T) {
 
 	now = now.Add(time.Minute + time.Second)
 	responseCode(t, loginRequest(t, h, "household", true), http.StatusOK)
+}
+
+// TestLoginRateLimitConcurrent covers the check-then-act gap: all requests
+// arrive with the same clock, so only the first loginLimit may pass the
+// atomic reservation. The remaining ones must be refused before PBKDF2 runs.
+func TestLoginRateLimitConcurrent(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	if err := SetPassphrase(cfg, stateDir, "household"); err != nil {
+		t.Fatalf("SetPassphrase: %v", err)
+	}
+	sessions := NewSessions(stateDir)
+	now := time.Date(2026, 11, 27, 13, 0, 0, 0, time.UTC)
+	sessions.now = func() time.Time { return now }
+	h := authTestHandler(t, cfg, sessions)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	const attempts = 20
+	results := make(chan int, attempts)
+	var wg sync.WaitGroup
+	for i := 0; i < attempts; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/session",
+				strings.NewReader(`{"passphrase":"wrong"}`))
+			if err != nil {
+				results <- -1
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Requested-With", "fetch")
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				results <- -2
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			results <- resp.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	allowed, limited, unexpected := 0, 0, 0
+	for code := range results {
+		switch code {
+		case http.StatusUnauthorized:
+			allowed++
+		case http.StatusTooManyRequests:
+			limited++
+		default:
+			unexpected++
+		}
+	}
+	if allowed != loginLimit || limited != attempts-loginLimit || unexpected != 0 {
+		t.Fatalf("concurrent statuses: 401=%d 429=%d other=%d; want 401=%d 429=%d",
+			allowed, limited, unexpected, loginLimit, attempts-loginLimit)
+	}
+
+	sessions.limiter.mu.Lock()
+	reserved := 0
+	for _, at := range sessions.limiter.attempts {
+		reserved += len(at)
+	}
+	sessions.limiter.mu.Unlock()
+	if reserved != loginLimit {
+		t.Errorf("reserved attempts = %d, want %d", reserved, loginLimit)
+	}
+
+	// One-minute window arithmetic: a new window admits another attempt.
+	now = now.Add(time.Minute + time.Second)
+	responseCode(t, loginRequest(t, h, "wrong", true), http.StatusUnauthorized)
 }
 
 func TestSessionsPersistAcrossRestart(t *testing.T) {

@@ -265,9 +265,10 @@ func (s *Sessions) Revoke(token string) error {
 	return nil
 }
 
-// loginLimiter tracks failed sign-in attempts per address in a fixed
-// one-minute window. It receives the current time so callers can inject a
-// clock; time.Now is never read here.
+// loginLimiter tracks sign-in attempts per address in a one-minute window.
+// Attempts are reserved before verification and cleared on success, so the
+// cap applies to failures without a check-then-act race. It receives the
+// current time so callers can inject a clock; time.Now is never read here.
 type loginLimiter struct {
 	mu       sync.Mutex
 	attempts map[string][]time.Time
@@ -288,16 +289,18 @@ func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
 	return kept
 }
 
-func (l *loginLimiter) blocked(ip string, now time.Time) bool {
+// allow atomically prunes the window, checks the cap and reserves a slot for
+// this attempt. It must run before the expensive passphrase verification so
+// concurrent requests cannot all observe a free slot and bypass the cap.
+func (l *loginLimiter) allow(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.recent(ip, now)) >= loginLimit
-}
-
-func (l *loginLimiter) record(ip string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.attempts[ip] = append(l.recent(ip, now), now)
+	recent := l.recent(ip, now)
+	if len(recent) >= loginLimit {
+		return false
+	}
+	l.attempts[ip] = append(recent, now)
+	return true
 }
 
 func (l *loginLimiter) reset(ip string) {
@@ -384,7 +387,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	now := sessions.now()
 	ip := clientIP(r)
-	if sessions.limiter.blocked(ip, now) {
+	if !sessions.limiter.allow(ip, now) {
 		WriteError(w, http.StatusTooManyRequests, "rate_limited", "Too many attempts. Wait a minute.")
 		return
 	}
@@ -392,12 +395,10 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		Passphrase string `json:"passphrase"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&request); err != nil {
-		sessions.limiter.record(ip, now)
 		WriteError(w, http.StatusBadRequest, "bad_request", "Expected a passphrase.")
 		return
 	}
 	if !VerifyPassphrase(h.deps.Cfg, request.Passphrase) {
-		sessions.limiter.record(ip, now)
 		WriteError(w, http.StatusUnauthorized, "invalid_passphrase", "Incorrect passphrase.")
 		return
 	}
