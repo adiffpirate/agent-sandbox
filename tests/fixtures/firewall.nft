@@ -1,0 +1,35 @@
+table ip sandbox_proxy {
+  chain out {
+    type nat hook output priority -1; policy accept;
+    ip daddr 10.0.2.0/24 return
+    ip daddr 127.0.0.1 return
+    tcp dport 80 dnat to 10.0.2.100:14000
+    tcp dport 443 dnat to 10.0.2.100:14000
+  }
+}
+
+# Default-deny for anything arriving at the VM. Outbound connections (LLM proxy,
+# registry, host proxy, Docker pulls through the local registry) are covered by
+# "ct state established" replies, and container traffic leaving through
+# FORWARD is untouched.
+table ip sandbox_filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+
+    iif lo accept
+    ct state established,related accept
+    ct state invalid drop
+
+    # DHCP renew on the slirp interface (nft needs 'udp' twice here).
+    udp sport 67 udp dport 68 accept
+
+    # Docker bridge DNS helper only.
+    ip saddr 172.16.0.0/12 udp dport 53 accept
+    ip saddr 172.16.0.0/12 tcp dport 53 accept
+
+    # QEMU user-mode forwarding arrives from the slirp gateway (10.0.2.2):
+    # SSH, plus the OpenCode port that HAProxy on the host connects to.
+    ip saddr 10.0.2.2 tcp dport 22 accept
+    ip saddr 10.0.2.2 tcp dport 19090 accept
+  }
+}

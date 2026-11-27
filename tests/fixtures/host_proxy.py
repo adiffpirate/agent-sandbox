@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Host-side whitelist proxy.
+Handles:
+  - HTTP/HTTPS: DNAT'd connections from VM. Reads SNI or Host header,
+    checks whitelist, tunnels to real server.
+  - DNS: connections prefixed with b"DNS" + length + query.
+    Forwards to upstream DNS, returns response.
+"""
+import socket, struct, threading, sys
+
+BIND_ADDR = "127.0.0.1"
+BIND_PORT = int(sys.argv[1])
+WHITELIST_FILE = sys.argv[2]
+UPSTREAM_DNS = "8.8.8.8"
+
+def load_whitelist():
+    domains = set()
+    try:
+        with open(WHITELIST_FILE) as f:
+            for line in f:
+                line = line.strip().lower().rstrip('.')
+                if line and not line.startswith('#'):
+                    domains.add(line)
+    except FileNotFoundError:
+        pass
+    return domains
+
+def is_allowed(hostname):
+    hostname = hostname.lower().rstrip('.')
+    if not hostname:
+        return False
+    domains = load_whitelist()
+    if hostname in domains:
+        return True
+    parts = hostname.split('.')
+    for i in range(1, len(parts)):
+        if '.'.join(parts[i:]) in domains:
+            return True
+    return False
+
+def parse_sni(data):
+    try:
+        if len(data) < 5 or data[0] != 0x16:
+            return None
+        idx = 5
+        if idx + 4 > len(data): return None
+        idx += 4
+        if idx + 2 > len(data): return None
+        idx += 2
+        if idx + 32 > len(data): return None
+        idx += 32
+        if idx >= len(data): return None
+        sid_len = data[idx]
+        idx += 1 + sid_len
+        if idx + 2 > len(data): return None
+        cs_len = struct.unpack('>H', data[idx:idx+2])[0]
+        idx += 2 + cs_len
+        if idx >= len(data): return None
+        comp_len = data[idx]
+        idx += 1 + comp_len
+        if idx + 2 > len(data): return None
+        ext_total = struct.unpack('>H', data[idx:idx+2])[0]
+        idx += 2
+        ext_end = idx + ext_total
+        while idx + 4 <= ext_end:
+            ext_type = struct.unpack('>H', data[idx:idx+2])[0]
+            ext_len = struct.unpack('>H', data[idx+2:idx+4])[0]
+            idx += 4
+            if ext_type == 0x0000 and ext_len >= 5:
+                entry_idx = idx + 2
+                if entry_idx + 3 > idx + ext_len:
+                    return None
+                if data[entry_idx] != 0:
+                    return None
+                name_len = struct.unpack('>H', data[entry_idx+1:entry_idx+3])[0]
+                return data[entry_idx+3:entry_idx+3+name_len].decode('ascii', errors='ignore')
+            idx += ext_len
+        return None
+    except Exception:
+        return None
+
+def parse_host(data):
+    try:
+        text = data.decode('utf-8', errors='ignore')
+        for line in text.split('\r\n'):
+            s = line.strip()
+            if s.lower().startswith('host:'):
+                val = s[5:].strip()
+                if ':' in val:
+                    val = val.rsplit(':', 1)[0]
+                return val
+        return None
+    except Exception:
+        return None
+
+def udp_resolve(query):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(5)
+    try:
+        s.sendto(query, (UPSTREAM_DNS, 53))
+        resp, _ = s.recvfrom(4096)
+        return resp
+    finally:
+        s.close()
+
+def pump(src, dst):
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except (ConnectionResetError, BrokenPipeError, OSError):
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+def qname(data):
+    """Return (name, offset_after_qname) for the first question in a DNS packet."""
+    labels = []
+    i = 12
+    while i < len(data):
+        length = data[i]
+        if length == 0:
+            i += 1
+            break
+        if length & 0xC0:            # compression pointer: not expected in queries
+            return None, None
+        labels.append(data[i + 1:i + 1 + length].decode('ascii', errors='ignore'))
+        i += 1 + length
+    if not labels:
+        return None, None
+    return '.'.join(labels).lower(), i
+
+def nxdomain_response(query):
+    """Echo the question back with rcode 3 (NXDOMAIN) and no answers."""
+    header = query[:2] + b'\x81\x83' + query[4:6] + b'\x00\x00\x00\x00\x00\x00'
+    return header + query[12:]
+
+def nodata_response(query):
+    """Rcode 0 with no answers: the name exists but has no record of that type."""
+    header = query[:2] + b'\x81\x80' + query[4:6] + b'\x00\x00\x00\x00\x00\x00'
+    return header + query[12:]
+
+def handle_dns(conn, data):
+    """DNS: data = b'DNS' + 2-byte-len + query (may need more reads)."""
+    try:
+        payload = data[3:]
+        if len(payload) < 2:
+            return
+        msg_len = struct.unpack('>H', payload[:2])[0]
+        query = payload[2:2+msg_len]
+        while len(query) < msg_len:
+            chunk = conn.recv(msg_len - len(query))
+            if not chunk:
+                break
+            query += chunk
+
+        name, qoff = qname(query) if len(query) >= 12 else (None, None)
+        if name and not is_allowed(name):
+            # Fail fast instead of letting the client dial a connection the
+            # HTTP/HTTPS proxy will drop anyway.
+            conn.sendall(struct.pack('>H', len(nxdomain_response(query))) + nxdomain_response(query))
+            return
+
+        # Only IPv4 gets DNAT'ed to this proxy inside the VM, so an IPv6 address
+        # would be a dead end: answer AAAA with NODATA and let the client use A.
+        if name and qoff is not None and len(query) >= qoff + 2:
+            if struct.unpack('>H', query[qoff:qoff + 2])[0] == 28:  # AAAA
+                nod = nodata_response(query)
+                conn.sendall(struct.pack('>H', len(nod)) + nod)
+                return
+
+        resp = udp_resolve(query)
+        conn.sendall(struct.pack('>H', len(resp)) + resp)
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+def handle_http_https(conn, data):
+    """HTTP/HTTPS: DNAT'd raw connection from VM."""
+    try:
+        # Read only until the first complete request unit is buffered. Reading a
+        # fixed number of bytes would block on the client's reply and drop the
+        # connection (short curl/npm requests are under 512 bytes).
+        while True:
+            if data[0] == 0x16:
+                if len(data) >= 5:
+                    rl = struct.unpack('>H', data[3:5])[0]
+                    if len(data) >= 5 + rl:
+                        break
+            else:
+                if b'\r\n\r\n' in data:
+                    break
+            if len(data) >= 16384:
+                break
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+
+        if data[0] == 0x16:
+            hostname = parse_sni(data)
+            port = 443
+        else:
+            hostname = parse_host(data)
+            port = 80
+
+        if not hostname:
+            conn.close()
+            return
+
+        if not is_allowed(hostname):
+            conn.close()
+            return
+
+        upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        upstream.settimeout(15)
+        upstream.connect((hostname, port))
+        upstream.settimeout(None)
+
+        # Forward original bytes to real server
+        upstream.sendall(data)
+
+        t = threading.Thread(target=pump, args=(conn, upstream), daemon=True)
+        t.start()
+        pump(upstream, conn)
+        t.join()
+        conn.close()
+        upstream.close()
+    except Exception:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+def handle_client(conn, addr):
+    try:
+        conn.settimeout(15)
+        data = conn.recv(4096)
+        if not data:
+            conn.close()
+            return
+        if data.startswith(b"DNS"):
+            handle_dns(conn, data)
+        else:
+            handle_http_https(conn, data)
+    except Exception:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+def main():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((BIND_ADDR, BIND_PORT))
+    sock.listen(128)
+    n = len(load_whitelist())
+    print(f"Host proxy on {BIND_ADDR}:{BIND_PORT} | {n} domains | HTTP/HTTPS+DNS", flush=True)
+    while True:
+        conn, addr = sock.accept()
+        threading.Thread(target=handle_client, args=(conn, addr), daemon=True).start()
+
+if __name__ == '__main__':
+    main()

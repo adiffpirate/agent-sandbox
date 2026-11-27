@@ -1,0 +1,17 @@
+[Unit]
+Description=agent-sandbox DNS forwarder (127.0.0.1:53 -> host proxy)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/dns_proxy.py 14000
+Restart=always
+RestartSec=1
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

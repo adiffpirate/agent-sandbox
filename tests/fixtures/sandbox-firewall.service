@@ -1,0 +1,12 @@
+[Unit]
+Description=agent-sandbox network policy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/agent-sandbox-firewall.sh apply
+
+[Install]
+WantedBy=multi-user.target
