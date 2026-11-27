@@ -144,6 +144,28 @@ func (s *sandboxService) runJob(sb *sandbox.Sandbox, j *jobs.Job, stopFirst bool
 	if err != nil {
 		return err
 	}
+	return s.bootJob(sb, j, st, stopFirst, true)
+}
+
+// runJobForBackup briefly boots a stopped sandbox without an agent so its
+// home can be backed up. It shares runJob's bootMu gate, so the boot cannot
+// race another VM's pidfile or rewrite firmware under a live guest. The
+// memory budget check is skipped on purpose: the golden rebuild calls this
+// only after stopAll has taken every VM down, so memory is provably free and
+// there is no competing demand to measure.
+func (s *sandboxService) runJobForBackup(sb *sandbox.Sandbox, j *jobs.Job) error {
+	j.AppendStep("Preparing VM")
+	st, err := s.runState(sb, j.Log)
+	if err != nil {
+		return err
+	}
+	st.StartAgent = nil
+	return s.bootJob(sb, j, st, false, false)
+}
+
+// bootJob is the shared tail of runJob and runJobForBackup. checkMemory is
+// false only for the post-stopAll agentless boots described above.
+func (s *sandboxService) bootJob(sb *sandbox.Sandbox, j *jobs.Job, st orchestrator.RunState, stopFirst, checkMemory bool) error {
 	if stopFirst {
 		j.AppendStep("Stopping previous instance")
 		if err := s.stop(sb, st.Paths, j.Log); err != nil {
@@ -152,15 +174,18 @@ func (s *sandboxService) runJob(sb *sandbox.Sandbox, j *jobs.Job, stopFirst bool
 	}
 	bootMu.Lock()
 	defer bootMu.Unlock()
-	j.AppendStep("Checking memory budget")
-	avail, err := s.memAvailable()
-	if err != nil {
-		return fmt.Errorf("probe available memory: %w", err)
-	}
-	// The sandbox being (re)started is excluded: its old VM is being stopped
-	// or is about to fail ErrAlreadyRunning, so it adds no new demand.
-	if err := s.canStart(s.runningSandboxesExcept(sb.ID), sb.Settings.Memory, avail); err != nil {
-		return err
+	if checkMemory {
+		j.AppendStep("Checking memory budget")
+		avail, err := s.memAvailable()
+		if err != nil {
+			return fmt.Errorf("probe available memory: %w", err)
+		}
+		// The sandbox being (re)started is excluded: its old VM is being
+		// stopped or is about to fail ErrAlreadyRunning, so it adds no new
+		// demand.
+		if err := s.canStart(s.runningSandboxesExcept(sb.ID), sb.Settings.Memory, avail); err != nil {
+			return err
+		}
 	}
 	j.AppendStep("Starting VM")
 	if err := s.run(sb, st); err != nil {

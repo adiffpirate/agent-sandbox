@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,7 +78,7 @@ func TestPassphraseFirstRunOnly(t *testing.T) {
 	sessions := NewSessions(stateDir)
 	h := NewHandler(Deps{
 		Cfg: cfg, StateDir: stateDir, Sessions: sessions,
-		Auth: NewAuth(sessions, cfg),
+		Auth: NewAuth(sessions),
 	})
 
 	// The bootstrap route is reachable without a cookie while PassHash is
@@ -447,11 +448,15 @@ func TestBuildBackupFirstOrder(t *testing.T) {
 	}
 
 	events := harness.snapshot()
+	// Live homes are backed up before stopAll; the temporary agentless boot
+	// happens only after every VM is down, so it can never rewrite firmware
+	// under a live guest.
 	wantOrder := []string{
 		"backup:" + live.ID,
+		"stopAll",
 		"temp-boot:" + withImage.Name,
 		"temp-stop:" + withImage.Name,
-		"stopAll", "ensureUEFI", "buildGolden",
+		"ensureUEFI", "buildGolden",
 	}
 	cursor := 0
 	for _, want := range wantOrder {
@@ -471,6 +476,18 @@ func TestBuildBackupFirstOrder(t *testing.T) {
 		if strings.HasPrefix(event, "agent-boot") {
 			t.Errorf("temporary boot installed an agent: %v", events)
 		}
+		if event == "temp-boot:"+live.Name {
+			t.Errorf("a running sandbox was temporarily re-booted after stopAll: %v", events)
+		}
+	}
+	liveBackups := 0
+	for _, event := range events {
+		if event == "backup:"+live.ID {
+			liveBackups++
+		}
+	}
+	if liveBackups != 1 {
+		t.Errorf("live sandbox backed up %d times, want exactly one: %v", liveBackups, events)
 	}
 	joined := strings.Join(snap.Logs, "\n") + strings.Join(snap.Steps, "\n")
 	for _, name := range []string{live.Name, withImage.Name} {
@@ -620,5 +637,214 @@ func TestBuildGoldenErrorLeavesOldSessionFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(p.SessionImage); err != nil {
 		t.Errorf("old session image was wiped on a failed build: %v", err)
+	}
+}
+
+// TestBuildTempBootHoldsBootMu: the rebuild's temporary agentless boot goes
+// through the same bootMu gate as an ordinary start, so it cannot race a qemu
+// pidfile or rewrite shared firmware while another boot is in flight.
+func TestBuildTempBootHoldsBootMu(t *testing.T) {
+	stateDir := t.TempDir()
+	reg, err := sandbox.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	sb, err := reg.Create("HasOverlay", "", sandbox.Settings{Agent: "opencode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandbox.PathsFor(stateDir, sb.ID)
+	if err := os.MkdirAll(p.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.SessionImage, []byte("overlay"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc := newSandboxService(Deps{Cfg: &config.ServerConfig{}, Reg: reg,
+		StateDir: stateDir, Jobs: jobs.NewManager()})
+	_, h, mgr := newBuildHarness(t, svc.cfg, stateDir, reg, svc, map[string]bool{})
+
+	release := make(chan struct{})
+	booting := make(chan struct{})
+	muHeld := make(chan struct{})
+	svc.run = func(_ *sandbox.Sandbox, st orchestrator.RunState) error {
+		if st.StartAgent != nil {
+			t.Error("temporary boot must not install an agent")
+		}
+		close(booting)
+		go func() {
+			bootMu.Lock()
+			close(muHeld)
+			bootMu.Unlock()
+		}()
+		<-release
+		return nil
+	}
+
+	rec := serverRequest(t, h, http.MethodPost, "/api/server/build",
+		map[string]any{"backupFirst": true, "stopAll": true})
+	responseCode(t, rec, http.StatusOK)
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-booting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("temporary boot never started")
+	}
+	select {
+	case <-muHeld:
+		t.Fatal("bootMu was free during the build's temporary boot")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-muHeld:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bootMu was never released after the temporary boot")
+	}
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("build job = %+v, want done", snap)
+	}
+}
+
+// TestBuildBlocksConcurrentSandboxJob: once the global build is registered,
+// no sandbox lifecycle job may start (the manager-wide barrier, not the
+// handler's Len() pre-check, is the guarantee).
+func TestBuildBlocksConcurrentSandboxJob(t *testing.T) {
+	stateDir := t.TempDir()
+	reg, err := sandbox.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	sb, err := reg.Create("demo", "", sandbox.Settings{Agent: "opencode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newSandboxService(Deps{Cfg: &config.ServerConfig{}, Reg: reg,
+		StateDir: stateDir, Jobs: jobs.NewManager()})
+	// Hold the golden-build step so the job stays running, but note that
+	// Manager.Start registers the global lock synchronously before returning.
+	harness, h, mgr := newBuildHarness(t, svc.cfg, stateDir, reg, svc, map[string]bool{})
+	harness.blockBuild = make(chan struct{})
+
+	first := serverRequest(t, h, http.MethodPost, "/api/server/build", nil)
+	responseCode(t, first, http.StatusOK)
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.Len() != 1 {
+		t.Fatalf("running jobs = %d, want 1 (the global build)", mgr.Len())
+	}
+	start := serverRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/start", nil)
+	responseCode(t, start, http.StatusConflict)
+	if got := responseError(t, start).Code; got != "job_running" {
+		t.Errorf("sandbox start during build: code = %q, want job_running", got)
+	}
+	create := serverRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "late", "agent": "opencode",
+	})
+	responseCode(t, create, http.StatusConflict)
+	if got := responseError(t, create).Code; got != "job_running" {
+		t.Errorf("sandbox create during build: code = %q, want job_running", got)
+	}
+	close(harness.blockBuild)
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("build job = %+v, want done", snap)
+	}
+}
+
+// TestBuildRefusedWhileSandboxJobRuns: a sandbox job in flight blocks the
+// global build even when no pidfile exists (so the sandboxes_running check
+// cannot mask the barrier) and even after the Len() UX pre-check is gone.
+func TestBuildRefusedWhileSandboxJobRuns(t *testing.T) {
+	stateDir := t.TempDir()
+	reg, err := sandbox.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	sb, err := reg.Create("demo", "", sandbox.Settings{Agent: "opencode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newSandboxService(Deps{Cfg: &config.ServerConfig{}, Reg: reg,
+		StateDir: stateDir, Jobs: jobs.NewManager()})
+	block := make(chan struct{})
+	job, err := svc.jobs.Start("start", sb.ID, func(*jobs.Job) error { <-block; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, h, _ := newBuildHarness(t, svc.cfg, stateDir, reg, svc, map[string]bool{})
+
+	rec := serverRequest(t, h, http.MethodPost, "/api/server/build", nil)
+	responseCode(t, rec, http.StatusConflict)
+	if got := responseError(t, rec).Code; got != "job_running" {
+		t.Fatalf("build during sandbox job: code = %q, want job_running", got)
+	}
+	close(block)
+	if snap := waitServerJob(t, svc.jobs, job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("sandbox job = %+v, want done", snap)
+	}
+	if n := svc.jobs.Len(); n != 0 {
+		t.Errorf("running jobs = %d, want 0", n)
+	}
+}
+
+// TestPassphraseConcurrentBootstrap: the first-run check and set must be one
+// atomic critical section. Two simultaneous POSTs yield exactly one success,
+// and the persisted hash belongs to that winner.
+func TestPassphraseConcurrentBootstrap(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	sessions := NewSessions(stateDir)
+	h := NewHandler(Deps{Cfg: cfg, StateDir: stateDir, Sessions: sessions, Auth: NewAuth(sessions)})
+
+	type result struct {
+		pass string
+		code int
+	}
+	out := make(chan result, 2)
+	for _, pass := range []string{"winner", "loser"} {
+		go func(pass string) {
+			rec := httptest.NewRecorder()
+			body, _ := json.Marshal(map[string]any{"passphrase": pass})
+			req := httptest.NewRequest(http.MethodPost, "/api/server/passphrase", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Requested-With", "fetch")
+			h.ServeHTTP(rec, req)
+			out <- result{pass: pass, code: rec.Code}
+		}(pass)
+	}
+	results := []result{<-out, <-out}
+	codes := []int{results[0].code, results[1].code}
+	sort.Ints(codes)
+	if codes[0] != http.StatusOK || codes[1] != http.StatusForbidden {
+		t.Fatalf("concurrent bootstrap codes = %v, want one 200 and one 403", codes)
+	}
+	winner := ""
+	for _, r := range results {
+		if r.code == http.StatusOK {
+			winner = r.pass
+		}
+	}
+	loser := "winner"
+	if winner == "winner" {
+		loser = "loser"
+	}
+	if !VerifyPassphrase(cfg, winner) || VerifyPassphrase(cfg, loser) {
+		t.Errorf("final hash does not belong to the winning passphrase %q", winner)
+	}
+	reloaded, err := config.Load(filepath.Join(stateDir, "config.json"))
+	if err != nil || reloaded.PassHash != cfg.PassHash {
+		t.Fatalf("persisted hash mismatch: saved=%q live=%q err=%v", reloaded.PassHash, cfg.PassHash, err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -162,6 +163,11 @@ func (s *serverService) runningNames() []string {
 	return names
 }
 
+// passphraseMu makes the first-run check-and-set one critical section. The
+// KDF window is long and SetPassphrase mutates the shared config pointer, so
+// two callers must not both observe an empty hash and then race their Saves.
+var passphraseMu sync.Mutex
+
 // setPassphrase handles the one unauthenticated mutation: the first-run
 // bootstrap. Auth exempts only this method+path while PassHash is unset.
 func (h *handler) setPassphrase(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +175,8 @@ func (h *handler) setPassphrase(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "server_error", "Configuration is not available.")
 		return
 	}
+	passphraseMu.Lock()
+	defer passphraseMu.Unlock()
 	if h.srv.cfg.PassHash != "" {
 		WriteError(w, http.StatusForbidden, "passphrase_set", "Passphrase already set.")
 		return
@@ -387,11 +395,10 @@ func (h *handler) buildGolden(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if h.srv.jobs != nil && h.srv.jobs.Len() > 0 {
-		// Builds hold the global job lock; sandbox jobs mutate the same state.
-		WriteError(w, http.StatusConflict, "job_running", "A job is already running. Wait for it to finish.")
-		return
-	}
+	// No Len() probe here: Manager.Start owns a manager-wide barrier that
+	// refuses a global job while any sandbox job is in flight (and vice
+	// versa), atomically with registering the job. queueJob maps its
+	// ErrJobRunning to 409 "job_running".
 	buildCfg := *h.srv.cfg // body pins are per-build only, never persisted
 	body.Pins.apply(&buildCfg)
 	j := queueJob(w, h.srv.jobs, "build", "", func(j *jobs.Job) error {
@@ -406,22 +413,49 @@ func (h *handler) buildGolden(w http.ResponseWriter, r *http.Request) {
 // anything is destroyed), best-effort stop of every instance, firmware
 // staging, BuildGolden, and — only on success — the per-instance session-file
 // wipe. A failure at any earlier step leaves the old overlays untouched.
+//
+// Backups run in two phases around stopAll. A live guest can only be backed
+// up over SSH while it is still running; a stopped guest must be booted
+// temporarily, and that boot must happen only after every VM is down so it
+// cannot rewrite shared firmware under a live guest.
 func (s *serverService) runBuild(j *jobs.Job, cfg *config.ServerConfig, backupFirst bool) error {
 	j.AppendStep("Preparing rebuild")
 	if s.reg == nil {
 		return errors.New("sandbox registry is not available")
 	}
 	sandboxes := s.reg.List()
+
+	// Phase 1: live homes only. ssh cannot reach a guest once it is stopped.
+	liveBacked := make(map[string]bool)
 	if backupFirst {
-		j.AppendStep("Backing up sandbox homes")
+		j.AppendStep("Backing up running sandbox homes")
 		for _, sb := range sandboxes {
 			p := s.paths(sb)
-			if s.instanceRunning(p.Dir) {
-				if err := s.backupGuest(sb, p, j, false); err != nil {
-					return err
-				}
+			if !s.instanceRunning(p.Dir) {
 				continue
 			}
+			if err := s.backupLive(sb, p, j); err != nil {
+				return err
+			}
+			liveBacked[sb.ID] = true
+		}
+	}
+
+	j.AppendStep("Stopping sandboxes")
+	if err := s.stopAllFn(j.Log); err != nil {
+		return fmt.Errorf("stop sandboxes before build: %w", err)
+	}
+
+	// Phase 2: every VM is down now, so temporary boots are safe. Sandboxes
+	// backed up live in phase 1 are skipped; a stopped sandbox with a session
+	// image still has an unbacked-up home.
+	if backupFirst {
+		j.AppendStep("Backing up stopped sandbox homes")
+		for _, sb := range sandboxes {
+			if liveBacked[sb.ID] {
+				continue
+			}
+			p := s.paths(sb)
 			_, err := os.Stat(p.SessionImage)
 			if errors.Is(err, os.ErrNotExist) {
 				j.Log("Skipping home backup for " + sb.Name + ": no session image.")
@@ -430,15 +464,10 @@ func (s *serverService) runBuild(j *jobs.Job, cfg *config.ServerConfig, backupFi
 			if err != nil {
 				return fmt.Errorf("check session image for %s: %w", sb.Name, err)
 			}
-			if err := s.backupGuest(sb, p, j, true); err != nil {
+			if err := s.backupTemporary(sb, p, j); err != nil {
 				return err
 			}
 		}
-	}
-
-	j.AppendStep("Stopping sandboxes")
-	if err := s.stopAllFn(j.Log); err != nil {
-		return fmt.Errorf("stop sandboxes before build: %w", err)
 	}
 
 	j.AppendStep("Preparing UEFI firmware")
@@ -493,41 +522,10 @@ func (s *serverService) runBuild(j *jobs.Job, cfg *config.ServerConfig, backupFi
 	return nil
 }
 
-// backupGuest saves one sandbox's in-VM home. A live guest answers SSH
-// directly; a stopped one is booted temporarily without an agent and left
-// stopped on both success and failure. A failing backup aborts the build.
-func (s *serverService) backupGuest(sb *sandbox.Sandbox, p sandbox.Paths, j *jobs.Job, temporary bool) error {
-	if temporary {
-		st, err := s.runState(sb, j.Log)
-		if err != nil {
-			return fmt.Errorf("prepare temporary boot for %s: %w", sb.Name, err)
-		}
-		st.StartAgent = nil
-		j.Log("Booting " + sb.Name + " temporarily to back up its home")
-		if err := s.run(sb, st); err != nil {
-			return fmt.Errorf("temporary boot of %s: %w", sb.Name, err)
-		}
-		booted := true
-		defer func() {
-			if booted {
-				_ = s.stop(sb, p, j.Log)
-			}
-		}()
-		r, err := s.runner(sb, p, j.Log)
-		if err != nil {
-			return fmt.Errorf("prepare home backup for %s: %w", sb.Name, err)
-		}
-		path, err := s.backup(r, p)
-		if err != nil {
-			return fmt.Errorf("back up sandbox %s: %w", sb.Name, err)
-		}
-		j.Log("Home backup saved for " + sb.Name + ": " + filepath.Base(path))
-		if err := s.stop(sb, p, j.Log); err != nil {
-			return fmt.Errorf("stop temporary VM for %s: %w", sb.Name, err)
-		}
-		booted = false
-		return nil
-	}
+// backupLive saves a running guest's home over SSH. It must run before
+// stopAll, while the guest can still answer. A failing backup aborts the
+// build.
+func (s *serverService) backupLive(sb *sandbox.Sandbox, p sandbox.Paths, j *jobs.Job) error {
 	r, err := s.runner(sb, p, j.Log)
 	if err != nil {
 		return fmt.Errorf("prepare home backup for %s: %w", sb.Name, err)
@@ -537,5 +535,37 @@ func (s *serverService) backupGuest(sb *sandbox.Sandbox, p sandbox.Paths, j *job
 		return fmt.Errorf("back up sandbox %s: %w", sb.Name, err)
 	}
 	j.Log("Home backup saved for " + sb.Name + ": " + filepath.Base(path))
+	return nil
+}
+
+// backupTemporary saves a stopped guest's home by booting it without an
+// agent, backing up, then stopping it again. The boot goes through the sandbox
+// service's job path so bootMu is held (see runJobForBackup); the memory check
+// is skipped there because stopAll has already freed every VM's memory. The
+// guest is left stopped on both success and failure.
+func (s *serverService) backupTemporary(sb *sandbox.Sandbox, p sandbox.Paths, j *jobs.Job) error {
+	j.Log("Booting " + sb.Name + " temporarily to back up its home")
+	if err := s.svc.runJobForBackup(sb, j); err != nil {
+		return fmt.Errorf("temporary boot of %s: %w", sb.Name, err)
+	}
+	booted := true
+	defer func() {
+		if booted {
+			_ = s.stop(sb, p, j.Log)
+		}
+	}()
+	r, err := s.runner(sb, p, j.Log)
+	if err != nil {
+		return fmt.Errorf("prepare home backup for %s: %w", sb.Name, err)
+	}
+	path, err := s.backup(r, p)
+	if err != nil {
+		return fmt.Errorf("back up sandbox %s: %w", sb.Name, err)
+	}
+	j.Log("Home backup saved for " + sb.Name + ": " + filepath.Base(path))
+	if err := s.stop(sb, p, j.Log); err != nil {
+		return fmt.Errorf("stop temporary VM for %s: %w", sb.Name, err)
+	}
+	booted = false
 	return nil
 }

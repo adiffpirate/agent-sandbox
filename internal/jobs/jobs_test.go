@@ -193,6 +193,67 @@ func TestSubscribeSlowConsumerGetsLatest(t *testing.T) {
 	}
 }
 
+// TestManagerGlobalBarrier pins the manager-wide barrier: a running global job
+// (the golden rebuild) blocks every other Start, and a running sandbox job
+// blocks a global Start. Per-sandbox keys alone cannot provide that guarantee.
+func TestManagerGlobalBarrier(t *testing.T) {
+	m := NewManager()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	global, err := m.Start("build", "", func(*Job) error {
+		close(started)
+		<-release
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start global: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("global job did not start")
+	}
+
+	// (a) while a global job runs, no sandbox job and no second global job
+	// may start, regardless of their lock key.
+	for _, tc := range []struct{ kind, id string }{
+		{"start", "s1"}, {"create", "s2"}, {"build", ""},
+	} {
+		if _, err := m.Start(tc.kind, tc.id, func(*Job) error { return nil }); !errors.Is(err, ErrJobRunning) {
+			t.Errorf("Start(%q, %q) during global job: err = %v, want ErrJobRunning", tc.kind, tc.id, err)
+		}
+	}
+	close(release)
+	if s := waitJob(t, m, global.ID); s.Status != StatusDone {
+		t.Fatalf("global job status = %s, want done", s.Status)
+	}
+
+	// (b) while a sandbox job runs, a global Start is refused too.
+	block := make(chan struct{})
+	sandboxJob, err := m.Start("start", "s1", func(*Job) error { <-block; return nil })
+	if err != nil {
+		t.Fatalf("Start sandbox: %v", err)
+	}
+	if _, err := m.Start("build", "", func(*Job) error { return nil }); !errors.Is(err, ErrJobRunning) {
+		t.Errorf("global Start during sandbox job: err = %v, want ErrJobRunning", err)
+	}
+	// Sandbox jobs on different keys remain independent of each other.
+	other, err := m.Start("start", "s2", func(*Job) error { return nil })
+	if err != nil {
+		t.Fatalf("Start on another sandbox: %v", err)
+	}
+	if s := waitJob(t, m, other.ID); s.Status != StatusDone {
+		t.Fatalf("other job status = %s, want done", s.Status)
+	}
+	close(block)
+	if s := waitJob(t, m, sandboxJob.ID); s.Status != StatusDone {
+		t.Fatalf("sandbox job status = %s, want done", s.Status)
+	}
+	if n := m.Len(); n != 0 {
+		t.Errorf("running jobs = %d, want 0", n)
+	}
+}
+
 func TestJobRedactsSecrets(t *testing.T) {
 	secret := strings.Repeat("a1b2c3d4", 6) // 48 lowercase hex
 	m := NewManager()

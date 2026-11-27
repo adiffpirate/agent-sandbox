@@ -19,8 +19,8 @@ const (
 	StatusError   = "error"
 )
 
-// ErrJobRunning is returned when a mutation of a sandbox is attempted while a
-// job for that same sandbox is still running. The request is never queued.
+// ErrJobRunning is returned when a Start would overlap the global job or a
+// job for the same sandbox. The request is never queued.
 var ErrJobRunning = errors.New("a job is already running for this sandbox")
 
 // Snapshot is the JSON shape shared by GET /api/jobs/{id} and SSE frames.
@@ -174,11 +174,28 @@ func NewManager() *Manager {
 // lock: any second Start for the same key fails with ErrJobRunning until the
 // first job finishes (successfully or not). The empty key is a real lock too:
 // server-wide jobs (the golden rebuild) use it as a global lock.
+//
+// The global key is also a manager-wide barrier. A running global job blocks
+// every Start (it owns the whole control plane), and any running sandbox job
+// blocks a global Start (the rebuild stops and wipes every sandbox). Checking
+// this here, under the same lock that registers the job, closes the
+// check-then-act window between a handler's Len() probe and Start.
 func (m *Manager) Start(kind, sandboxID string, fn func(*Job) error) (*Job, error) {
 	m.mu.Lock()
 	// The running map is deleted as the job's body finishes, so presence here
 	// means "still running" (the final snapshot may still be publishing).
-	if _, busy := m.running[sandboxID]; busy {
+	if _, globalBusy := m.running[""]; globalBusy {
+		m.mu.Unlock()
+		return nil, ErrJobRunning
+	}
+	if sandboxID == "" {
+		// The rebuild needs every sandbox idle; any job in flight touches
+		// state it would stop or wipe.
+		if len(m.running) > 0 {
+			m.mu.Unlock()
+			return nil, ErrJobRunning
+		}
+	} else if _, busy := m.running[sandboxID]; busy {
 		m.mu.Unlock()
 		return nil, ErrJobRunning
 	}

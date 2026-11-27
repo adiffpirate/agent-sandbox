@@ -331,11 +331,11 @@ type Auth struct {
 
 var _ Middleware = (*Auth)(nil)
 
-// NewAuth builds the middleware backed by sessions. The optional config is
-// accepted for callers that have one: the first-run bootstrap route is exempt
-// from the cookie check regardless, and the handler itself refuses it once a
-// passphrase exists. CSRF protection still applies to every mutation.
-func NewAuth(sessions *Sessions, _ ...*config.ServerConfig) *Auth {
+// NewAuth builds the middleware backed by sessions. The first-run bootstrap
+// route is exempt from the cookie check regardless of configuration, and the
+// handler itself refuses it once a passphrase exists. CSRF protection still
+// applies to every mutation.
+func NewAuth(sessions *Sessions) *Auth {
 	return &Auth{sessions: sessions}
 }
 

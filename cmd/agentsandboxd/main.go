@@ -75,7 +75,7 @@ func run(args []string) error {
 			Reg:      reg,
 			StateDir: *stateDir,
 			Sessions: sessions,
-			Auth:     api.NewAuth(sessions, cfg),
+			Auth:     api.NewAuth(sessions),
 			Jobs:     jobs.NewManager(),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
