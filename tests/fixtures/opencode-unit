@@ -1,0 +1,27 @@
+[Unit]
+Description=OpenCode V2 server (agent-sandbox)
+After=network-online.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+WorkingDirectory=/home/agent/workdir
+Environment=HOME=/home/agent
+EnvironmentFile=/etc/opencode/server.env
+ExecStart=/usr/local/bin/opencode serve --hostname 0.0.0.0 --port 19090
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/agent/.local/state/opencode/opencode.log
+StandardError=append:/home/agent/.local/state/opencode/opencode.err
+# Hardening knobs. Drop ProtectSystem if a session needs to write outside
+# HOME and the workdir (for example apt-get or npm install -g).
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
