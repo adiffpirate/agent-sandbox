@@ -1,0 +1,290 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/adiffpirate/agent-sandbox/internal/config"
+)
+
+func authTestHandler(t *testing.T, cfg *config.ServerConfig, sessions *Sessions) http.Handler {
+	t.Helper()
+	return NewHandler(Deps{
+		Cfg:      cfg,
+		StateDir: t.TempDir(),
+		Sessions: sessions,
+		Auth:     NewAuth(sessions),
+	})
+}
+
+func loginRequest(t *testing.T, h http.Handler, passphrase string, withHeader bool) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(`{"passphrase":"`+passphrase+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	if withHeader {
+		req.Header.Set("X-Requested-With", "fetch")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func responseCode(t *testing.T, rec *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("status = %d, want %d; body %q", rec.Code, want, rec.Body.String())
+	}
+}
+
+func responseError(t *testing.T, rec *httptest.ResponseRecorder) APIError {
+	t.Helper()
+	var payload struct {
+		Error APIError `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("response is not JSON: %v; body %q", err, rec.Body.String())
+	}
+	return payload.Error
+}
+
+func sessionCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "as_session" {
+			return c
+		}
+	}
+	t.Fatalf("no as_session cookie in response headers: %#v", rec.Header())
+	return nil
+}
+
+func TestPassphraseRoundTrip(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	if err := SetPassphrase(cfg, stateDir, "correct horse battery staple"); err != nil {
+		t.Fatalf("SetPassphrase: %v", err)
+	}
+	if !strings.HasPrefix(cfg.PassHash, "pbkdf2$") {
+		t.Fatalf("hash = %q, want pbkdf2$ prefix", cfg.PassHash)
+	}
+	if parts := strings.Split(cfg.PassHash, "$"); len(parts) != 4 || parts[1] != "200000" {
+		t.Fatalf("hash = %q, want pbkdf2$200000$<salt>$<hash>", cfg.PassHash)
+	}
+	if !VerifyPassphrase(cfg, "correct horse battery staple") {
+		t.Error("VerifyPassphrase rejected the right passphrase")
+	}
+	if VerifyPassphrase(cfg, "wrong") {
+		t.Error("VerifyPassphrase accepted a wrong passphrase")
+	}
+
+	configPath := filepath.Join(stateDir, "config.json")
+	info, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatalf("stat config: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("config mode = %04o, want 0600", got)
+	}
+	reloaded, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("Load config: %v", err)
+	}
+	if !VerifyPassphrase(reloaded, "correct horse battery staple") {
+		t.Error("hash did not survive config reload")
+	}
+	if VerifyPassphrase(&config.ServerConfig{}, "correct horse battery staple") {
+		t.Error("unset passhash verified as correct")
+	}
+}
+
+func TestRequireCookie(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	if err := SetPassphrase(cfg, stateDir, "household"); err != nil {
+		t.Fatalf("SetPassphrase: %v", err)
+	}
+	sessions := NewSessions(stateDir)
+	h := authTestHandler(t, cfg, sessions)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	responseCode(t, rec, http.StatusUnauthorized)
+	if got := responseError(t, rec).Code; got != "sign_in_required" {
+		t.Errorf("error code = %q, want sign_in_required", got)
+	}
+
+	rec = loginRequest(t, h, "household", true)
+	responseCode(t, rec, http.StatusOK)
+	cookie := sessionCookie(t, rec)
+	if !cookie.HttpOnly {
+		t.Error("session cookie is not HttpOnly")
+	}
+	if cookie.SameSite != http.SameSiteLaxMode {
+		t.Errorf("cookie SameSite = %v, want Lax", cookie.SameSite)
+	}
+	if cookie.Path != "/" {
+		t.Errorf("cookie Path = %q, want /", cookie.Path)
+	}
+	if cookie.MaxAge != int((30 * 24 * time.Hour).Seconds()) {
+		t.Errorf("cookie Max-Age = %d, want 30 days", cookie.MaxAge)
+	}
+	if len(cookie.Value) < 32 {
+		t.Errorf("session token = %q, want at least 256 bits of entropy", cookie.Value)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	responseCode(t, rec, http.StatusOK)
+}
+
+func TestMutatingWithoutHeader403(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	if err := SetPassphrase(cfg, stateDir, "household"); err != nil {
+		t.Fatalf("SetPassphrase: %v", err)
+	}
+	sessions := NewSessions(stateDir)
+	h := authTestHandler(t, cfg, sessions)
+
+	rec := loginRequest(t, h, "household", false)
+	responseCode(t, rec, http.StatusForbidden)
+	if got := responseError(t, rec).Code; got != "bad_request_origin" {
+		t.Errorf("error code = %q, want bad_request_origin", got)
+	}
+
+	loggedIn := loginRequest(t, h, "household", true)
+	responseCode(t, loggedIn, http.StatusOK)
+	cookie := sessionCookie(t, loggedIn)
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/session", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	responseCode(t, rec, http.StatusForbidden)
+	if got := responseError(t, rec).Code; got != "bad_request_origin" {
+		t.Errorf("error code = %q, want bad_request_origin", got)
+	}
+
+	// The token is still usable: the CSRF rejection happened before logout.
+	req = httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	responseCode(t, rec, http.StatusOK)
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/session", nil)
+	req.Header.Set("X-Requested-With", "fetch")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	responseCode(t, rec, http.StatusOK)
+
+	req = httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	responseCode(t, rec, http.StatusUnauthorized)
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	if err := SetPassphrase(cfg, stateDir, "household"); err != nil {
+		t.Fatalf("SetPassphrase: %v", err)
+	}
+	sessions := NewSessions(stateDir)
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	sessions.now = func() time.Time { return now }
+	h := authTestHandler(t, cfg, sessions)
+
+	for i := 0; i < 5; i++ {
+		rec := loginRequest(t, h, "wrong", true)
+		responseCode(t, rec, http.StatusUnauthorized)
+	}
+	rec := loginRequest(t, h, "wrong", true)
+	responseCode(t, rec, http.StatusTooManyRequests)
+	errBody := responseError(t, rec)
+	if errBody.Code != "rate_limited" || errBody.Message != "Too many attempts. Wait a minute." {
+		t.Errorf("error = %#v, want rate_limited with verbatim message", errBody)
+	}
+
+	// The correct passphrase is also refused while the window is active.
+	responseCode(t, loginRequest(t, h, "household", true), http.StatusTooManyRequests)
+
+	now = now.Add(time.Minute + time.Second)
+	responseCode(t, loginRequest(t, h, "household", true), http.StatusOK)
+}
+
+func TestSessionsPersistAcrossRestart(t *testing.T) {
+	stateDir := t.TempDir()
+	first := NewSessions(stateDir)
+	token, err := first.Issue()
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if !first.Valid(token) {
+		t.Fatal("issued token is not valid")
+	}
+	path := filepath.Join(stateDir, "sessions.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat sessions.json: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("sessions.json mode = %04o, want 0600", got)
+	}
+
+	restarted := NewSessions(stateDir)
+	if !restarted.Valid(token) {
+		t.Error("token invalid after sessions reloaded from disk")
+	}
+	tampered := []byte(token)
+	if tampered[0] == 'A' {
+		tampered[0] = 'B'
+	} else {
+		tampered[0] = 'A'
+	}
+	if restarted.Valid(string(tampered)) {
+		t.Error("a token differing in one character was accepted")
+	}
+
+	future := time.Now().Add(31 * 24 * time.Hour)
+	restarted.now = func() time.Time { return future }
+	if restarted.Valid(token) {
+		t.Error("token older than 30 days was accepted")
+	}
+	afterExpiry := NewSessions(stateDir)
+	afterExpiry.now = func() time.Time { return future }
+	if afterExpiry.Valid(token) {
+		t.Error("expired token survived another reload")
+	}
+	if len(afterExpiry.tokens) != 0 {
+		t.Errorf("expired tokens were not pruned on load: %#v", afterExpiry.tokens)
+	}
+}
+
+func TestHealthOpen(t *testing.T) {
+	sessions := NewSessions(t.TempDir())
+	h := NewHandler(Deps{Sessions: sessions, Auth: NewAuth(sessions)})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	responseCode(t, rec, http.StatusOK)
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("health response is not JSON: %v; body %q", err, rec.Body.String())
+	}
+	if body["status"] != "ok" || len(body) != 1 {
+		t.Errorf("health body = %#v, want {\"status\":\"ok\"}", body)
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Errorf("health response set cookies: %#v", rec.Result().Cookies())
+	}
+}

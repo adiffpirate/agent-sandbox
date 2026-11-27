@@ -9,8 +9,8 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
-// Middleware wraps routes with cross-cutting behavior. Authentication is
-// added in Task 5; until then the server wires a permissive implementation.
+// Middleware wraps routes with cross-cutting behavior. NewAuth supplies the
+// session/CSRF implementation in auth.go.
 type Middleware interface {
 	Wrap(next http.Handler) http.Handler
 }
@@ -21,6 +21,7 @@ type Deps struct {
 	Reg      *sandbox.Registry
 	StateDir string
 	Auth     Middleware
+	Sessions *Sessions
 }
 
 // APIError is the error payload carried by every API error response.
@@ -52,7 +53,10 @@ type handler struct {
 type routeBuilder func(*handler) http.HandlerFunc
 
 var routes = map[string]routeBuilder{
-	"GET /api/state": func(h *handler) http.HandlerFunc { return h.state },
+	"GET /api/state":      func(h *handler) http.HandlerFunc { return h.state },
+	"GET /api/health":     func(h *handler) http.HandlerFunc { return h.health },
+	"POST /api/session":   func(h *handler) http.HandlerFunc { return h.login },
+	"DELETE /api/session": func(h *handler) http.HandlerFunc { return h.logout },
 }
 
 // NewHandler builds the API router. A nil Auth is treated as a no-op so the

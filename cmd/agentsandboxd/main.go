@@ -18,12 +18,6 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
-// allowAll is the permissive authentication placeholder for this task; Task 5
-// replaces it with the real session middleware.
-type allowAll struct{}
-
-func (allowAll) Wrap(next http.Handler) http.Handler { return next }
-
 func defaultStateDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -72,9 +66,16 @@ func run(args []string) error {
 	}
 	defer reg.Close()
 
+	sessions := api.NewSessions(*stateDir)
 	srv := &http.Server{
-		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort),
-		Handler:           api.NewHandler(api.Deps{Cfg: cfg, Reg: reg, StateDir: *stateDir, Auth: allowAll{}}),
+		Addr: fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort),
+		Handler: api.NewHandler(api.Deps{
+			Cfg:      cfg,
+			Reg:      reg,
+			StateDir: *stateDir,
+			Sessions: sessions,
+			Auth:     api.NewAuth(sessions),
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	serveErr := make(chan error, 1)
