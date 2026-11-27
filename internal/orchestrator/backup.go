@@ -1,0 +1,98 @@
+package orchestrator
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/adiffpirate/agent-sandbox/internal/fsutil"
+	"github.com/adiffpirate/agent-sandbox/internal/guest"
+	"github.com/adiffpirate/agent-sandbox/internal/vm"
+)
+
+const backupKeep = 3
+
+// Test seams: production timestamps are RFC3339-ish with colons replaced so
+// the archive name is safe on every host filesystem and sorts chronologically.
+var (
+	backupStamp = func() string { return time.Now().UTC().Format("2006-01-02T15-04-05Z") }
+	// instanceRunning is shadowed by tests that need a live-pidfile refusal
+	// without spawning a daemon.
+	instanceRunning = vm.InstanceRunning
+)
+
+// BackupHome streams /home/agent (minus the shared workdir) out through the
+// quiet runner and stores it under <instance>/home-backups. The tar bytes
+// never pass through a host shell or a log line.
+func BackupHome(r guest.Runner, p Paths) (string, error) {
+	const cmd = "tar -C /home/agent --exclude=./workdir -czf - ."
+	if r == nil {
+		return "", errors.New("no guest runner configured")
+	}
+	data, err := r.Exec("agent", cmd, true)
+	if err != nil {
+		return "", fmt.Errorf("back up agent home: %w", err)
+	}
+	if err := os.MkdirAll(p.HomeBackups, 0700); err != nil {
+		return "", fmt.Errorf("create backup directory: %w", err)
+	}
+	name := backupStamp()
+	path := filepath.Join(p.HomeBackups, name+".tar.gz")
+	// Two backups in the same second must not overwrite each other.
+	for suffix := 2; ; suffix++ {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		path = filepath.Join(p.HomeBackups, fmt.Sprintf("%s-%d.tar.gz", name, suffix))
+	}
+	if err := fsutil.WriteFileAtomic(path, []byte(data), 0600); err != nil {
+		return "", fmt.Errorf("write home backup: %w", err)
+	}
+	return path, nil
+}
+
+// PruneBackups keeps the newest three archives, matching the panel's promise.
+func PruneBackups(p Paths) error {
+	matches, err := filepath.Glob(filepath.Join(p.HomeBackups, "*.tar.gz"))
+	if err != nil {
+		return err
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+	for _, path := range matches[min(len(matches), backupKeep):] {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("prune backup %s: %w", filepath.Base(path), err)
+		}
+	}
+	return nil
+}
+
+// RestoreHome refuses to write into a live VM: restoring under a running
+// agent would mix two session states. The archive is piped in base64 so a
+// filename can never turn into shell syntax.
+func RestoreHome(r guest.Runner, p Paths, file string) error {
+	if instanceRunning(p.Dir) {
+		return errors.New("Stop the sandbox before restoring.")
+	}
+	if r == nil {
+		return errors.New("no guest runner configured")
+	}
+	if file == "" || file != filepath.Base(file) || strings.HasPrefix(file, ".") {
+		return fmt.Errorf("invalid backup name %q", file)
+	}
+	path := filepath.Join(p.HomeBackups, file)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read backup %s: %w", file, err)
+	}
+	cmd := fmt.Sprintf("printf '%%s' '%s' | base64 -d | tar -C /home/agent -xzf -",
+		base64.StdEncoding.EncodeToString(data))
+	if _, err := r.Exec("root", cmd, true); err != nil {
+		return fmt.Errorf("restore agent home: %w", err)
+	}
+	return nil
+}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/adiffpirate/agent-sandbox/internal/config"
+	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
@@ -22,6 +23,11 @@ type Deps struct {
 	StateDir string
 	Auth     Middleware
 	Sessions *Sessions
+	// Jobs is shared by every route so SSE clients and job creators see the
+	// same store. A nil Manager gets one in NewHandler.
+	Jobs *jobs.Manager
+	// service overrides the sandbox service (tests inject hermetic seams).
+	service *sandboxService
 }
 
 // APIError is the error payload carried by every API error response.
@@ -46,6 +52,7 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 
 type handler struct {
 	deps Deps
+	svc  *sandboxService
 }
 
 // routeBuilder turns the shared dependencies into the handler for one route.
@@ -57,12 +64,31 @@ var routes = map[string]routeBuilder{
 	"GET /api/health":     func(h *handler) http.HandlerFunc { return h.health },
 	"POST /api/session":   func(h *handler) http.HandlerFunc { return h.login },
 	"DELETE /api/session": func(h *handler) http.HandlerFunc { return h.logout },
+
+	"POST   /api/sandboxes":                      func(h *handler) http.HandlerFunc { return h.createSandbox },
+	"POST   /api/sandboxes/{id}/start":           func(h *handler) http.HandlerFunc { return h.startSandbox },
+	"POST   /api/sandboxes/{id}/stop":            func(h *handler) http.HandlerFunc { return h.stopSandbox },
+	"POST   /api/sandboxes/{id}/restart":         func(h *handler) http.HandlerFunc { return h.restartSandbox },
+	"POST   /api/sandboxes/{id}/reset":           func(h *handler) http.HandlerFunc { return h.resetSandbox },
+	"POST   /api/sandboxes/{id}/delete":          func(h *handler) http.HandlerFunc { return h.deleteSandbox },
+	"POST   /api/sandboxes/{id}/rotate-password": func(h *handler) http.HandlerFunc { return h.rotatePassword },
+	"PATCH  /api/sandboxes/{id}/settings":        func(h *handler) http.HandlerFunc { return h.patchSettings },
+	"GET    /api/sandboxes/{id}/home-backups":    func(h *handler) http.HandlerFunc { return h.homeBackups },
+	"POST   /api/sandboxes/{id}/restore-home":    func(h *handler) http.HandlerFunc { return h.restoreHome },
+	"GET    /api/sandboxes/{id}/password":        func(h *handler) http.HandlerFunc { return h.password },
+	"GET    /api/jobs/{id}":                      func(h *handler) http.HandlerFunc { return h.getJob },
+	"GET    /api/jobs/{id}/events":               func(h *handler) http.HandlerFunc { return h.jobEvents },
 }
 
 // NewHandler builds the API router. A nil Auth is treated as a no-op so the
 // router can be used in tests before authentication is wired in.
 func NewHandler(deps Deps) http.Handler {
 	h := &handler{deps: deps}
+	if deps.service != nil {
+		h.svc = deps.service
+	} else {
+		h.svc = newSandboxService(deps)
+	}
 	mux := http.NewServeMux()
 	for pattern, build := range routes {
 		mux.Handle(pattern, build(h))

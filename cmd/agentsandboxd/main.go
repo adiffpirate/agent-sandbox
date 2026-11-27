@@ -15,6 +15,7 @@ import (
 
 	"github.com/adiffpirate/agent-sandbox/internal/api"
 	"github.com/adiffpirate/agent-sandbox/internal/config"
+	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
@@ -75,6 +76,7 @@ func run(args []string) error {
 			StateDir: *stateDir,
 			Sessions: sessions,
 			Auth:     api.NewAuth(sessions),
+			Jobs:     jobs.NewManager(),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

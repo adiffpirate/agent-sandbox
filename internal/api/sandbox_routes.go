@@ -1,0 +1,656 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/adiffpirate/agent-sandbox/internal/build"
+	"github.com/adiffpirate/agent-sandbox/internal/config"
+	"github.com/adiffpirate/agent-sandbox/internal/guest"
+	"github.com/adiffpirate/agent-sandbox/internal/jobs"
+	"github.com/adiffpirate/agent-sandbox/internal/orchestrator"
+	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
+	"github.com/adiffpirate/agent-sandbox/internal/vm"
+)
+
+// sandboxService owns the registry, job store and every injectable seam used
+// by the sandbox routes. Handlers only parse input, call one of these methods
+// and write the response.
+type sandboxService struct {
+	cfg      *config.ServerConfig
+	reg      *sandbox.Registry
+	stateDir string
+	jobs     *jobs.Manager
+
+	run             func(*sandbox.Sandbox, orchestrator.RunState) error
+	stop            func(*sandbox.Sandbox, sandbox.Paths, func(string)) error
+	reset           func(*sandbox.Sandbox, sandbox.Paths, bool, func(string)) error
+	deleteSandbox   func(*sandbox.Sandbox, *sandbox.Registry, bool, sandbox.Paths) error
+	backup          func(guest.Runner, sandbox.Paths) (string, error)
+	prune           func(sandbox.Paths) error
+	restore         func(guest.Runner, sandbox.Paths, string) error
+	canStart        func([]*sandbox.Sandbox, string, int) error
+	instanceRunning func(string) bool
+	memAvailable    func() (int, error)
+	runner          func(*sandbox.Sandbox, sandbox.Paths, func(string)) (guest.Runner, error)
+	loadEnv         func(string) (*sandbox.Env, error)
+	writeEnv        func(string, *sandbox.Env) error
+	randomSecret    func() string
+	networkFor      func(*sandbox.Sandbox) (orchestrator.NetworkSetup, orchestrator.NetworkTeardown)
+	startAgent      func(*sandbox.Sandbox, guest.Runner, sandbox.Ports, *sandbox.Env) error
+}
+
+func newSandboxService(deps Deps) *sandboxService {
+	mgr := deps.Jobs
+	if mgr == nil {
+		mgr = jobs.NewManager()
+	}
+	s := &sandboxService{
+		cfg: deps.Cfg, reg: deps.Reg, stateDir: deps.StateDir, jobs: mgr,
+		run:   orchestrator.Run,
+		stop:  orchestrator.Stop,
+		reset: orchestrator.Reset,
+		deleteSandbox: func(sb *sandbox.Sandbox, reg *sandbox.Registry, keep bool, p sandbox.Paths) error {
+			return orchestrator.Delete(sb, reg, keep, p)
+		},
+		backup:          orchestrator.BackupHome,
+		prune:           orchestrator.PruneBackups,
+		restore:         orchestrator.RestoreHome,
+		canStart:        orchestrator.CanStart,
+		instanceRunning: vm.InstanceRunning,
+		memAvailable:    vm.MemAvailableMB,
+		loadEnv:         sandbox.LoadEnv,
+		writeEnv:        sandbox.WriteEnv,
+		randomSecret:    sandbox.RandomSecret,
+		networkFor:      orchestrator.NetworkFor,
+	}
+	s.runner = func(sb *sandbox.Sandbox, _ sandbox.Paths, logf func(string)) (guest.Runner, error) {
+		key, err := build.EnsureSSHKey(s.stateDir)
+		if err != nil {
+			return nil, err
+		}
+		r := guest.NewSSHRunner(key, sb.Ports.SSH)
+		if ssh, ok := r.(*guest.SSHRunner); ok {
+			ssh.SetLogf(logf)
+		}
+		return r, nil
+	}
+	s.startAgent = func(sb *sandbox.Sandbox, r guest.Runner, ports sandbox.Ports, e *sandbox.Env) error {
+		switch sb.Settings.Agent {
+		case "hermes":
+			return guest.StartHermes(r, ports, sb.Settings.Model, e)
+		default:
+			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e)
+		}
+	}
+	return s
+}
+
+func (s *sandboxService) paths(sb *sandbox.Sandbox) sandbox.Paths {
+	return sandbox.PathsFor(s.stateDir, sb.ID)
+}
+
+func (s *sandboxService) goldenImage() string {
+	return filepath.Join(s.stateDir, "vm-golden-image.qcow2")
+}
+
+// runState composes every Run dependency in one place: create, start, restart
+// and rotate-password all go through it so the firewall hook is never skipped.
+func (s *sandboxService) runState(sb *sandbox.Sandbox, logf func(string)) (orchestrator.RunState, error) {
+	p := s.paths(sb)
+	r, err := s.runner(sb, p, logf)
+	if err != nil {
+		return orchestrator.RunState{}, err
+	}
+	env, err := s.loadEnv(p.EnvFile)
+	if err != nil {
+		return orchestrator.RunState{}, err
+	}
+	setup, teardown := s.networkFor(sb)
+	network := func(g guest.Runner) error { return teardown(g, p, logf) }
+	if sb.Settings.NetworkMode == "sites" && setup != nil {
+		// `sites` is the only mode with a whitelist, host proxy and guest
+		// firewall to install; the other two clear a stale policy instead.
+		network = func(g guest.Runner) error { return setup(g, p, sb.Ports, logf) }
+	}
+	return orchestrator.RunState{
+		Paths: p, Ports: sb.Ports, Env: env, Cfg: s.cfg, Guest: r,
+		GoldenImage: s.goldenImage(), Logf: logf, Network: network,
+		StartAgent: func(g guest.Runner, ports sandbox.Ports, e *sandbox.Env) error {
+			return s.startAgent(sb, g, ports, e)
+		},
+	}, nil
+}
+
+// runJob performs a full Run (optionally stopping first) inside one job.
+func (s *sandboxService) runJob(sb *sandbox.Sandbox, j *jobs.Job, stopFirst bool) error {
+	j.AppendStep("Preparing VM")
+	st, err := s.runState(sb, j.Log)
+	if err != nil {
+		return err
+	}
+	if stopFirst {
+		j.AppendStep("Stopping previous instance")
+		if err := s.stop(sb, st.Paths, j.Log); err != nil {
+			return err
+		}
+	}
+	j.AppendStep("Starting VM")
+	if err := s.run(sb, st); err != nil {
+		return err
+	}
+	j.AppendStep("Sandbox ready")
+	return nil
+}
+
+func (s *sandboxService) runningSandboxes() []*sandbox.Sandbox {
+	var out []*sandbox.Sandbox
+	for _, sb := range s.reg.List() {
+		if s.instanceRunning(s.paths(sb).Dir) {
+			out = append(out, sb)
+		}
+	}
+	return out
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeErr(w http.ResponseWriter, status int, code string, err error) {
+	WriteError(w, status, code, jobs.Redact(err.Error()))
+}
+
+func decodeBody(r *http.Request, dst any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+func (h *handler) sandboxOr404(w http.ResponseWriter, r *http.Request) (*sandbox.Sandbox, bool) {
+	id := r.PathValue("id")
+	sb, err := h.svc.reg.Get(id)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		WriteError(w, http.StatusNotFound, "not_found", "Sandbox not found")
+		return nil, false
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "registry_error", err)
+		return nil, false
+	}
+	return sb, true
+}
+
+func queueJob(w http.ResponseWriter, mgr *jobs.Manager, kind, sandboxID string, fn func(*jobs.Job) error) *jobs.Job {
+	j, err := mgr.Start(kind, sandboxID, fn)
+	if errors.Is(err, jobs.ErrJobRunning) {
+		WriteError(w, http.StatusConflict, "job_running", errJobRunningText)
+		return nil
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "job_error", err)
+		return nil
+	}
+	return j
+}
+
+// errJobRunningText is the operator-facing version of jobs.ErrJobRunning.
+const errJobRunningText = "A job is already running for this sandbox. Wait for it to finish."
+
+func withJob(j *jobs.Job) map[string]any {
+	return map[string]any{"job": j.Snapshot()}
+}
+
+type createSandboxRequest struct {
+	Name        string   `json:"name"`
+	Folder      string   `json:"folder"`
+	Agent       string   `json:"agent"`
+	Model       string   `json:"model"`
+	Context     int      `json:"context"`
+	Memory      string   `json:"memory"`
+	NetworkMode string   `json:"networkMode"`
+	Domains     []string `json:"domains"`
+	WorkdirRO   bool     `json:"workdirRO"`
+}
+
+func orDefault(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func validateSettings(s sandbox.Settings) (string, string) {
+	switch s.Agent {
+	case "opencode", "hermes":
+	default:
+		return "invalid_agent", "Agent must be opencode or hermes."
+	}
+	switch s.NetworkMode {
+	case "model-only", "sites", "all":
+	default:
+		return "invalid_network_mode", "Network mode must be model-only, sites or all."
+	}
+	switch s.Memory {
+	case "4G", "8G":
+	default:
+		return "invalid_memory", "Memory must be 4G or 8G."
+	}
+	if s.ContextSize <= 0 {
+		return "invalid_context", "Context size must be positive."
+	}
+	return "", ""
+}
+
+// createSandbox handles POST /api/sandboxes and returns the sandbox plus a
+// "create" job that runs the VM in the background.
+func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
+	var body createSandboxRequest
+	if err := decodeBody(r, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	contextSize := body.Context
+	if contextSize == 0 {
+		contextSize = 124000
+	}
+	settings := sandbox.Settings{
+		Agent:       orDefault(body.Agent, "opencode"),
+		Model:       orDefault(body.Model, "code"),
+		ContextSize: contextSize,
+		Memory:      orDefault(body.Memory, "4G"),
+		NetworkMode: orDefault(body.NetworkMode, "model-only"),
+		Domains:     body.Domains,
+		WorkdirRO:   body.WorkdirRO,
+	}
+	if code, message := validateSettings(settings); code != "" {
+		WriteError(w, http.StatusBadRequest, code, message)
+		return
+	}
+	sb, err := h.svc.reg.Create(body.Name, "", settings)
+	switch {
+	case errors.Is(err, sandbox.ErrBadName):
+		WriteError(w, http.StatusBadRequest, "bad_name", err.Error())
+		return
+	case errors.Is(err, sandbox.ErrNameTaken):
+		WriteError(w, http.StatusBadRequest, "name_taken", err.Error())
+		return
+	case errors.Is(err, sandbox.ErrNoSlots):
+		WriteError(w, http.StatusConflict, "no_slots", err.Error())
+		return
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "registry_error", err)
+		return
+	}
+	folder := body.Folder
+	if folder == "" {
+		folder = filepath.Join(h.svc.stateDir, "projects", sb.ID)
+	}
+	sb.Folder = folder
+	if err := h.svc.reg.Update(sb); err != nil {
+		writeErr(w, http.StatusInternalServerError, "registry_error", err)
+		return
+	}
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		writeErr(w, http.StatusInternalServerError, "folder_error", err)
+		return
+	}
+	j := queueJob(w, h.svc.jobs, "create", sb.ID, func(j *jobs.Job) error {
+		j.Log("Creating sandbox " + sb.Name)
+		return h.svc.runJob(sb, j, false)
+	})
+	if j == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sandbox": sb, "job": j.Snapshot()})
+}
+
+// startSandbox checks the memory budget before queueing anything (Review
+// Focus: a refused start must leave no job behind).
+func (h *handler) startSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	avail, err := h.svc.memAvailable()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "memory_probe", err)
+		return
+	}
+	if err := h.svc.canStart(h.svc.runningSandboxes(), sb.Settings.Memory, avail); err != nil {
+		WriteError(w, http.StatusConflict, "memory", jobs.Redact(err.Error()))
+		return
+	}
+	j := queueJob(w, h.svc.jobs, "start", sb.ID, func(j *jobs.Job) error {
+		return h.svc.runJob(sb, j, false)
+	})
+	if j != nil {
+		writeJSON(w, http.StatusOK, withJob(j))
+	}
+}
+
+func (h *handler) stopSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	p := h.svc.paths(sb)
+	j := queueJob(w, h.svc.jobs, "stop", sb.ID, func(j *jobs.Job) error {
+		j.AppendStep("Stopping VM")
+		if err := h.svc.stop(sb, p, j.Log); err != nil {
+			return err
+		}
+		j.AppendStep("Stopped")
+		return nil
+	})
+	if j != nil {
+		writeJSON(w, http.StatusOK, withJob(j))
+	}
+}
+
+func (h *handler) restartSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	j := queueJob(w, h.svc.jobs, "restart", sb.ID, func(j *jobs.Job) error {
+		return h.svc.runJob(sb, j, true)
+	})
+	if j != nil {
+		writeJSON(w, http.StatusOK, withJob(j))
+	}
+}
+
+func (h *handler) resetSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		BackupFirst bool `json:"backupFirst"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	p := h.svc.paths(sb)
+	j := queueJob(w, h.svc.jobs, "reset", sb.ID, func(j *jobs.Job) error {
+		j.AppendStep("Stopping VM")
+		if body.BackupFirst {
+			j.AppendStep("Backing up agent home")
+		}
+		if err := h.svc.reset(sb, p, body.BackupFirst, j.Log); err != nil {
+			return err
+		}
+		j.AppendStep("Clean state restored")
+		return nil
+	})
+	if j != nil {
+		writeJSON(w, http.StatusOK, withJob(j))
+	}
+}
+
+func (h *handler) deleteSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Purge bool `json:"purge"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	if err := h.svc.deleteSandbox(sb, h.svc.reg, !body.Purge, h.svc.paths(sb)); err != nil {
+		writeErr(w, http.StatusInternalServerError, "delete_failed", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purgeFolder": body.Purge})
+}
+
+func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Which string `json:"which"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	if body.Which != "" && body.Which != "agent" {
+		WriteError(w, http.StatusBadRequest, "invalid_which", "Only the active agent password can be rotated.")
+		return
+	}
+	p := h.svc.paths(sb)
+	env, err := h.svc.loadEnv(p.EnvFile)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "settings_error", err)
+		return
+	}
+	if sb.Settings.Agent == "hermes" {
+		env.HermesPassword = h.svc.randomSecret()
+	} else {
+		env.OpenCodePassword = h.svc.randomSecret()
+	}
+	if err := h.svc.writeEnv(p.EnvFile, env); err != nil {
+		writeErr(w, http.StatusInternalServerError, "settings_error", err)
+		return
+	}
+	// The restart uses the same Stop+Run job as a settings bounce, so the new
+	// secret is installed by the Start* hook. Nothing here echoes the secret.
+	j := queueJob(w, h.svc.jobs, "rotate-password", sb.ID, func(j *jobs.Job) error {
+		return h.svc.runJob(sb, j, true)
+	})
+	if j != nil {
+		writeJSON(w, http.StatusOK, withJob(j))
+	}
+}
+
+func (h *handler) password(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	env, err := h.svc.loadEnv(h.svc.paths(sb).EnvFile)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "settings_error", err)
+		return
+	}
+	secret := env.OpenCodePassword
+	if sb.Settings.Agent == "hermes" {
+		secret = env.HermesPassword
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"password": secret})
+}
+
+type patchSettingsRequest struct {
+	Agent       *string   `json:"agent"`
+	Model       *string   `json:"model"`
+	Context     *int      `json:"context"`
+	Memory      *string   `json:"memory"`
+	NetworkMode *string   `json:"networkMode"`
+	Domains     *[]string `json:"domains"`
+	WorkdirRO   *bool     `json:"workdirRO"`
+}
+
+// patchSettings persists first, then bounces only if this instance is live.
+func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	var body patchSettingsRequest
+	if err := decodeBody(r, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	bounce := false
+	settings := sb.Settings
+	if body.Agent != nil {
+		settings.Agent = *body.Agent
+		bounce = true
+	}
+	if body.Model != nil {
+		settings.Model = *body.Model
+		bounce = true
+	}
+	if body.Context != nil {
+		settings.ContextSize = *body.Context
+		bounce = true
+	}
+	if body.Memory != nil {
+		settings.Memory = *body.Memory
+		bounce = true
+	}
+	if body.NetworkMode != nil {
+		settings.NetworkMode = *body.NetworkMode
+		bounce = true
+	}
+	if body.Domains != nil {
+		settings.Domains = *body.Domains
+		bounce = true
+	}
+	if body.WorkdirRO != nil {
+		settings.WorkdirRO = *body.WorkdirRO
+		bounce = true
+	}
+	if settings.Model == "" {
+		settings.Model = "code"
+	}
+	if code, message := validateSettings(settings); code != "" {
+		WriteError(w, http.StatusBadRequest, code, message)
+		return
+	}
+	sb.Settings = settings
+	if err := h.svc.reg.Update(sb); err != nil {
+		writeErr(w, http.StatusInternalServerError, "registry_error", err)
+		return
+	}
+	if !bounce || !h.svc.instanceRunning(h.svc.paths(sb).Dir) {
+		writeJSON(w, http.StatusOK, map[string]any{"restart": false})
+		return
+	}
+	j := queueJob(w, h.svc.jobs, "restart", sb.ID, func(j *jobs.Job) error {
+		return h.svc.runJob(sb, j, true)
+	})
+	if j == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"restart": true, "job": j.Snapshot()})
+}
+
+func (h *handler) homeBackups(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	matches, err := filepath.Glob(filepath.Join(h.svc.paths(sb).HomeBackups, "*.tar.gz"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "backup_list", err)
+		return
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+	names := make([]string, 0, len(matches))
+	for _, path := range matches {
+		names = append(names, filepath.Base(path))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": names})
+}
+
+func (h *handler) restoreHome(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		File string `json:"file"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	if body.File == "" {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Choose a backup file to restore.")
+		return
+	}
+	p := h.svc.paths(sb)
+	j := queueJob(w, h.svc.jobs, "restore-home", sb.ID, func(j *jobs.Job) error {
+		j.AppendStep("Restoring agent home")
+		r, err := h.svc.runner(sb, p, j.Log)
+		if err != nil {
+			return err
+		}
+		if err := h.svc.restore(r, p, body.File); err != nil {
+			return err
+		}
+		j.AppendStep("Home restored")
+		return nil
+	})
+	if j != nil {
+		writeJSON(w, http.StatusOK, withJob(j))
+	}
+}
+
+func (h *handler) getJob(w http.ResponseWriter, r *http.Request) {
+	j, ok := h.svc.jobs.Get(r.PathValue("id"))
+	if !ok {
+		WriteError(w, http.StatusNotFound, "not_found", "Job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, j.Snapshot())
+}
+
+// jobEvents streams one `data: <snapshot>` frame per update and a terminal
+// `event: done` frame. It never blocks the manager (Subscribe drops stale
+// frames for slow readers) and stops when the client disconnects.
+func (h *handler) jobEvents(w http.ResponseWriter, r *http.Request) {
+	j, ok := h.svc.jobs.Get(r.PathValue("id"))
+	if !ok {
+		WriteError(w, http.StatusNotFound, "not_found", "Job not found")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		WriteError(w, http.StatusInternalServerError, "sse_unavailable", "Streaming not supported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	ch, cancel := h.svc.jobs.Subscribe(j.ID)
+	defer cancel()
+	for {
+		select {
+		case raw, open := <-ch:
+			if !open {
+				return
+			}
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+			flusher.Flush()
+			var snap jobs.Snapshot
+			if json.Unmarshal([]byte(raw), &snap) == nil && snap.Status != jobs.StatusRunning {
+				_, _ = fmt.Fprintf(w, "event: done\ndata: %s\n\n", raw)
+				flusher.Flush()
+				return
+			}
+		case <-r.Context().Done():
+			return
+		}
+	}
+}

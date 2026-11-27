@@ -21,6 +21,9 @@ import (
 // Paths is the host-side file layout of one instance.
 type Paths = sandbox.Paths
 
+// PathsFor resolves the host-side layout of an instance under stateDir.
+func PathsFor(stateDir, id string) Paths { return sandbox.PathsFor(stateDir, id) }
+
 // ErrAlreadyRunning is returned when the instance's qemu pidfile belongs to a
 // live qemu process; running two VMs on the same ports would be unsafe.
 var ErrAlreadyRunning = errors.New("VM is already running")
