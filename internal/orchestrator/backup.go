@@ -1,7 +1,7 @@
 package orchestrator
 
 import (
-	"encoding/base64"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -15,7 +15,12 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/vm"
 )
 
-const backupKeep = 3
+const (
+	backupKeep = 3
+	// restoreArchiveDest is the fixed in-guest staging path used by RestoreHome
+	// and the temporary-boot restore job. No user input reaches the shell.
+	restoreArchiveDest = "/tmp/agent-home-restore.tar.gz"
+)
 
 // Test seams: production timestamps are RFC3339-ish with colons replaced so
 // the archive name is safe on every host filesystem and sorts chronologically.
@@ -34,8 +39,9 @@ func BackupHome(r guest.Runner, p Paths) (string, error) {
 	if r == nil {
 		return "", errors.New("no guest runner configured")
 	}
-	data, err := r.Exec("agent", cmd, true)
-	if err != nil {
+	var data bytes.Buffer
+	// StreamOut keeps SSH warnings and tar stderr out of the gzip bytes.
+	if err := r.StreamOut("agent", cmd, &data); err != nil {
 		return "", fmt.Errorf("back up agent home: %w", err)
 	}
 	if err := os.MkdirAll(p.HomeBackups, 0700); err != nil {
@@ -50,7 +56,7 @@ func BackupHome(r guest.Runner, p Paths) (string, error) {
 		}
 		path = filepath.Join(p.HomeBackups, fmt.Sprintf("%s-%d.tar.gz", name, suffix))
 	}
-	if err := fsutil.WriteFileAtomic(path, []byte(data), 0600); err != nil {
+	if err := fsutil.WriteFileAtomic(path, data.Bytes(), 0600); err != nil {
 		return "", fmt.Errorf("write home backup: %w", err)
 	}
 	return path, nil
@@ -72,12 +78,22 @@ func PruneBackups(p Paths) error {
 }
 
 // RestoreHome refuses to write into a live VM: restoring under a running
-// agent would mix two session states. The archive is piped in base64 so a
-// filename can never turn into shell syntax.
+// agent would mix two session states. The archive is staged with CopyToVM and
+// extracted by a fixed quiet command, so a filename can never turn into shell
+// syntax and stderr can never corrupt a payload (extraction has no stream
+// back to the host).
 func RestoreHome(r guest.Runner, p Paths, file string) error {
 	if instanceRunning(p.Dir) {
 		return errors.New("Stop the sandbox before restoring.")
 	}
+	return RestoreHomeInto(r, p, file)
+}
+
+// RestoreHomeInto installs a backup into whichever guest the caller has
+// prepared; it deliberately skips RestoreHome's live-VM refusal. The restore
+// route checks that refusal before booting, then uses this helper against its
+// temporary guest.
+func RestoreHomeInto(r guest.Runner, p Paths, file string) error {
 	if r == nil {
 		return errors.New("no guest runner configured")
 	}
@@ -85,12 +101,13 @@ func RestoreHome(r guest.Runner, p Paths, file string) error {
 		return fmt.Errorf("invalid backup name %q", file)
 	}
 	path := filepath.Join(p.HomeBackups, file)
-	data, err := os.ReadFile(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("read backup %s: %w", file, err)
 	}
-	cmd := fmt.Sprintf("printf '%%s' '%s' | base64 -d | tar -C /home/agent -xzf -",
-		base64.StdEncoding.EncodeToString(data))
+	if err := r.CopyToVM(path, restoreArchiveDest, "0600"); err != nil {
+		return fmt.Errorf("stage agent home backup: %w", err)
+	}
+	cmd := fmt.Sprintf("tar -C /home/agent -xzf %s && rm -f %s", restoreArchiveDest, restoreArchiveDest)
 	if _, err := r.Exec("root", cmd, true); err != nil {
 		return fmt.Errorf("restore agent home: %w", err)
 	}

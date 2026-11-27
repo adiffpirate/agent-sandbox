@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +28,22 @@ func (r *routeRunner) Exec(user, cmd string, quiet bool) (string, error) {
 	r.calls = append(r.calls, cmd)
 	return "", nil
 }
-func (r *routeRunner) CopyToVM(_, _, _ string) error { return nil }
+func (r *routeRunner) StreamOut(_, _ string, _ io.Writer) error { return nil }
+func (r *routeRunner) CopyToVM(_, _, _ string) error           { return nil }
+
+// restoreRunner turns in-guest steps into an ordered trace for the restore
+// route test: CopyToVM installs the archive and Exec extracts it.
+type restoreRunner struct{ events *[]string }
+
+func (r *restoreRunner) Exec(_, _ string, _ bool) (string, error) {
+	*r.events = append(*r.events, "extract")
+	return "", nil
+}
+func (r *restoreRunner) StreamOut(_, _ string, _ io.Writer) error { return nil }
+func (r *restoreRunner) CopyToVM(_, _, _ string) error {
+	*r.events = append(*r.events, "install")
+	return nil
+}
 
 type testOps struct {
 	runs, stops, resets, deletes, startAgent int
@@ -37,6 +54,7 @@ type testOps struct {
 	runningDirs                              map[string]bool
 	memMB                                    int
 	secret                                   string
+	events                                   []string
 }
 
 func newTestService(t *testing.T) (*sandboxService, http.Handler, *testOps, string) {
@@ -355,15 +373,24 @@ func TestStartMemoryRefusal(t *testing.T) {
 	}
 	ops.runningDirs[sandbox.PathsFor(dir, small.ID).Dir] = true
 	ops.memMB = 7700
+	// The budget is enforced inside the job, so the HTTP response is a job;
+	// the refusal and its message are on the job snapshot.
 	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+big.ID+"/start", nil)
-	if code != http.StatusConflict || errorCode(t, body) != "memory" {
+	if code != http.StatusOK {
 		t.Fatalf("start refusal = %d %s", code, body)
 	}
-	if !strings.Contains(string(body), "Kitchen Notes") || !strings.Contains(string(body), "Stop") {
-		t.Errorf("refusal did not name the sandbox: %s", body)
+	var refused struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &refused); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitRouteJob(t, svc, refused.Job.ID)
+	if snap.Status != jobs.StatusError || !strings.Contains(snap.Error, "Kitchen Notes") || !strings.Contains(snap.Error, "Stop") {
+		t.Fatalf("memory refusal job = %#v", snap)
 	}
 	if ops.runs != 0 {
-		t.Errorf("refused start queued %d runs", ops.runs)
+		t.Errorf("refused start ran the VM %d times", ops.runs)
 	}
 	ops.memMB = 100000
 	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes/"+big.ID+"/start", nil)
@@ -376,12 +403,14 @@ func TestStartMemoryRefusal(t *testing.T) {
 	if err := json.Unmarshal(body, &resp); err != nil || resp.Job.ID == "" {
 		t.Fatalf("start response = %s", body)
 	}
-	waitRouteJob(t, svc, resp.Job.ID)
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("start job = %#v", snap)
+	}
 }
 
 // Review Focus #3 at the route level: a double start is refused, not queued.
 func TestJobRunningConflict(t *testing.T) {
-	svc, h, _, _ := newTestService(t)
+	svc, h, ops, _ := newTestService(t)
 	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G", NetworkMode: "model-only"})
 	if err != nil {
 		t.Fatal(err)
@@ -405,6 +434,13 @@ func TestJobRunningConflict(t *testing.T) {
 	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/restart", nil)
 	if code != http.StatusConflict || errorCode(t, body) != "job_running" {
 		t.Fatalf("concurrent restart = %d %s", code, body)
+	}
+	// A second start must also lose to the lock, even when the memory probe
+	// would refuse it (job_running wins over memory).
+	ops.memMB = 1
+	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/start", nil)
+	if code != http.StatusConflict || errorCode(t, body) != "job_running" {
+		t.Fatalf("concurrent start = %d %s", code, body)
 	}
 	close(release)
 }
@@ -473,7 +509,7 @@ func TestLifecycleAndJobRoutes(t *testing.T) {
 		}
 		waitRouteJob(t, svc, resp.Job.ID)
 	}
-	if ops.stops < 2 || ops.runs != 1 || ops.resets != 1 || !ops.backupFirst {
+	if ops.stops < 2 || ops.runs != 2 || ops.resets != 1 || !ops.backupFirst {
 		t.Errorf("verb wiring: stops=%d runs=%d resets=%d backupFirst=%v", ops.stops, ops.runs, ops.resets, ops.backupFirst)
 	}
 	code, raw := doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/home-backups", nil)
@@ -507,7 +543,289 @@ func TestLifecycleAndJobRoutes(t *testing.T) {
 	}
 
 	code, raw = doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/delete", map[string]any{"purge": false})
-	if code != http.StatusOK || !ops.keepFolder {
-		t.Errorf("delete = %d keepFolder=%v %s", code, ops.keepFolder, raw)
+	if code != http.StatusOK {
+		t.Fatalf("delete = %d %s", code, raw)
+	}
+	var delResp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &delResp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitRouteJob(t, svc, delResp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("delete job = %#v", snap)
+	}
+	if !ops.keepFolder || ops.deletes != 1 {
+		t.Errorf("delete job did not call Delete: keepFolder=%v deletes=%d", ops.keepFolder, ops.deletes)
+	}
+}
+
+// TestCreateRejectsEscapedFolder: a supplied folder outside projects/ is a
+// 400 bad_folder and consumes neither a name nor a port slot.
+func TestCreateRejectsEscapedFolder(t *testing.T) {
+	svc, h, _, dir := newTestService(t)
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Bad Folder", "folder": "/etc", "agent": "opencode",
+	})
+	if code != http.StatusBadRequest || errorCode(t, body) != "bad_folder" {
+		t.Fatalf("create with /etc = %d %s", code, body)
+	}
+	if !strings.Contains(string(body), "Sandbox folders live under the projects directory.") {
+		t.Errorf("bad_folder message = %s", body)
+	}
+	if got := len(svc.reg.List()); got != 0 {
+		t.Fatalf("refused create left %d sandboxes registered", got)
+	}
+	// A folder inside projects/ is accepted verbatim (cleaned).
+	custom := filepath.Join(dir, "projects", "custom-notes")
+	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Good Folder", "folder": custom, "agent": "opencode",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create with confined folder = %d %s", code, body)
+	}
+	var resp struct {
+		Sandbox sandbox.Sandbox `json:"sandbox"`
+		Job     jobs.Snapshot   `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Sandbox.Folder != custom {
+		t.Errorf("folder = %q, want %q", resp.Sandbox.Folder, custom)
+	}
+	waitRouteJob(t, svc, resp.Job.ID)
+	if info, err := os.Stat(custom); err != nil || !info.IsDir() {
+		t.Errorf("confined folder was not created: %v", err)
+	}
+}
+
+// TestDeleteQueuedUnderJobLock: DELETE is a mutation like every other verb;
+// while a job owns the sandbox lock it is 409 and nothing is deleted.
+func TestDeleteQueuedUnderJobLock(t *testing.T) {
+	svc, h, ops, _ := newTestService(t)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, started := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	svc.run = func(_ *sandbox.Sandbox, _ orchestrator.RunState) error {
+		close(started)
+		<-release
+		return nil
+	}
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/start", nil)
+	if code != http.StatusOK {
+		t.Fatalf("first start = %d %s", code, body)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("first job never started")
+	}
+	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/delete", map[string]any{"purge": true})
+	if code != http.StatusConflict || errorCode(t, body) != "job_running" {
+		t.Fatalf("delete during job = %d %s", code, body)
+	}
+	if _, err := svc.reg.Get(sb.ID); err != nil {
+		t.Fatalf("sandbox vanished after refused delete: %v", err)
+	}
+	if ops.deletes != 0 {
+		t.Errorf("refused delete still called Delete %d times", ops.deletes)
+	}
+}
+
+// TestRotateConflictLeavesEnvUntouched: the new password is written inside
+// the job, so a 409 never rotates it.
+func TestRotateConflictLeavesEnvUntouched(t *testing.T) {
+	svc, h, _, dir := newTestService(t)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandbox.PathsFor(dir, sb.ID)
+	oldSecret := strings.Repeat("b2c3d4e5", 6)
+	if err := sandbox.WriteEnv(p.EnvFile, &sandbox.Env{OpenCodePassword: oldSecret}); err != nil {
+		t.Fatal(err)
+	}
+	release, started := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	svc.run = func(_ *sandbox.Sandbox, _ orchestrator.RunState) error {
+		close(started)
+		<-release
+		return nil
+	}
+	if code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/start", nil); code != http.StatusOK {
+		t.Fatalf("first start = %d %s", code, body)
+	}
+	<-started
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/rotate-password", map[string]any{"which": "agent"})
+	if code != http.StatusConflict || errorCode(t, body) != "job_running" {
+		t.Fatalf("rotate during job = %d %s", code, body)
+	}
+	env, err := sandbox.LoadEnv(p.EnvFile)
+	if err != nil || env.OpenCodePassword != oldSecret {
+		t.Fatalf("refused rotate changed .env: %#v, %v", env, err)
+	}
+}
+
+func TestPatchConflictLeavesSettingsUntouched(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "model-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true
+	release, started := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	svc.run = func(_ *sandbox.Sandbox, _ orchestrator.RunState) error {
+		close(started)
+		<-release
+		return nil
+	}
+	if code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/start", nil); code != http.StatusOK {
+		t.Fatalf("first start = %d %s", code, body)
+	}
+	<-started
+	code, body := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"agent": "hermes"})
+	if code != http.StatusConflict || errorCode(t, body) != "job_running" {
+		t.Fatalf("PATCH during job = %d %s", code, body)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil || got.Settings.Agent != "opencode" {
+		t.Fatalf("refused PATCH changed settings: %#v, %v", got, err)
+	}
+}
+
+// TestSerializedBootsEnforceMemory: two concurrent creates never observe the
+// same live set — the second boot fails the budget check instead of racing
+// qemu's pidfile into existence.
+func TestSerializedBootsEnforceMemory(t *testing.T) {
+	svc, h, ops, _ := newTestService(t)
+	ops.memMB = 6000 // one 4G VM fits in 85%; two do not
+	var active, maxActive int32
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	svc.run = func(sb *sandbox.Sandbox, _ orchestrator.RunState) error {
+		n := atomic.AddInt32(&active, 1)
+		for {
+			old := atomic.LoadInt32(&maxActive)
+			if n <= old || atomic.CompareAndSwapInt32(&maxActive, old, n) {
+				break
+			}
+		}
+		ops.runningDirs[svc.paths(sb).Dir] = true
+		started <- struct{}{}
+		<-release
+		atomic.AddInt32(&active, -1)
+		return nil
+	}
+	var jobIDs []string
+	for _, name := range []string{"One", "Two"} {
+		code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+			"name": name, "agent": "opencode", "memory": "4G",
+		})
+		if code != http.StatusOK {
+			t.Fatalf("create %s = %d %s", name, code, body)
+		}
+		var resp struct {
+			Job jobs.Snapshot `json:"job"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			t.Fatal(err)
+		}
+		jobIDs = append(jobIDs, resp.Job.ID)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("no boot started")
+	}
+	select {
+	case <-started:
+		t.Fatal("two boots overlapped; memory budget can be bypassed")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	done, failed := 0, 0
+	for _, id := range jobIDs {
+		snap := waitRouteJob(t, svc, id)
+		switch snap.Status {
+		case jobs.StatusDone:
+			done++
+		case jobs.StatusError:
+			failed++
+			if !strings.Contains(snap.Error, "not enough free memory") {
+				t.Errorf("second boot error = %q", snap.Error)
+			}
+		default:
+			t.Errorf("unexpected job status %q", snap.Status)
+		}
+	}
+	if done != 1 || failed != 1 || atomic.LoadInt32(&maxActive) != 1 {
+		t.Errorf("boots done=%d failed=%d maxConcurrent=%d, want 1/1/1", done, failed, maxActive)
+	}
+}
+
+// TestRestoreRouteRefusesLiveAndBootsTemporarily: a live sandbox is refused
+// synchronously; otherwise the job boots without an agent, installs+extracts
+// the archive and leaves the sandbox stopped.
+func TestRestoreRouteRefusesLiveAndBootsTemporarily(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandbox.PathsFor(dir, sb.ID)
+	if err := os.MkdirAll(p.HomeBackups, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.HomeBackups, "home.tar.gz"), []byte("TAR"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[p.Dir] = true
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/restore-home", map[string]any{"file": "home.tar.gz"})
+	if code != http.StatusConflict || errorCode(t, body) != "sandbox_running" ||
+		!strings.Contains(string(body), "Stop the sandbox before restoring.") {
+		t.Fatalf("restore on live sandbox = %d %s", code, body)
+	}
+	if len(ops.events) != 0 || ops.runs != 0 {
+		t.Fatalf("refused restore booted the VM: events=%v runs=%d", ops.events, ops.runs)
+	}
+	delete(ops.runningDirs, p.Dir)
+	svc.runner = func(_ *sandbox.Sandbox, _ sandbox.Paths, _ func(string)) (guest.Runner, error) {
+		return &restoreRunner{events: &ops.events}, nil
+	}
+	svc.run = func(_ *sandbox.Sandbox, st orchestrator.RunState) error {
+		ops.events = append(ops.events, "boot")
+		if st.StartAgent != nil || st.Network == nil {
+			t.Errorf("restore boot must have full network and no agent: %#v", st)
+		}
+		return nil
+	}
+	oldStop := svc.stop
+	svc.stop = func(sb *sandbox.Sandbox, p sandbox.Paths, logf func(string)) error {
+		ops.events = append(ops.events, "stop")
+		return oldStop(sb, p, logf)
+	}
+	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/restore-home", map[string]any{"file": "home.tar.gz"})
+	if code != http.StatusOK {
+		t.Fatalf("restore = %d %s", code, body)
+	}
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Job.Kind != "restore" {
+		t.Errorf("restore job kind = %q", resp.Job.Kind)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("restore job = %#v", snap)
+	}
+	if got, want := strings.Join(ops.events, ","), "boot,install,extract,stop"; got != want {
+		t.Fatalf("restore order = %q, want %q", got, want)
 	}
 }

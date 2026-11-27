@@ -2,8 +2,10 @@
 package guest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -12,10 +14,12 @@ import (
 )
 
 // Runner is the transport used by every in-VM step. Exec returns the command's
-// combined output; quiet=true only suppresses the host-side log line, never
-// the command itself.
+// combined output (fine for text commands); StreamOut is the binary-safe form:
+// only stdout reaches w, so SSH warnings and command stderr can never corrupt
+// a tar/gzip stream. Both suppress host-side logs when quiet / by design.
 type Runner interface {
 	Exec(user, cmd string, quiet bool) (string, error)
+	StreamOut(user, cmd string, w io.Writer) error
 	CopyToVM(src, dest, mode string) error
 }
 
@@ -47,6 +51,19 @@ var (
 		cmd := exec.Command("ssh", args...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
+	}
+	// sshStream keeps stderr out of the writer: OpenSSH's "Permanently added"
+	// warning (and tar diagnostics) must never land in a backup archive. On a
+	// non-zero exit, stderr is attached to the error for logging only.
+	sshStream = func(args []string, w io.Writer) error {
+		cmd := exec.Command("ssh", args...)
+		cmd.Stdout = w
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("ssh: %w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return nil
 	}
 	scpExec = func(args []string) (string, error) {
 		cmd := exec.Command("scp", args...)
@@ -120,14 +137,12 @@ func isShellSafe(r rune) bool {
 	return strings.ContainsRune("_@%+=:./-", r)
 }
 
-// Exec runs cmd inside the VM. Newlines are stripped as `tr -d '\n'` does in
-// bash's ssh_into_vm, and the command is wrapped in the same cd/exec prefix.
-func (r *SSHRunner) Exec(user, cmd string, quiet bool) (string, error) {
+// sshArgs builds the identical argv for Exec and StreamOut: newlines are
+// stripped as `tr -d '\n'` does in bash's ssh_into_vm and the command is
+// wrapped in the same cd/exec prefix.
+func (r *SSHRunner) sshArgs(user, cmd string) []string {
 	cmd = strings.ReplaceAll(cmd, "\n", "")
-	if !quiet && r.Logf != nil {
-		r.Logf(fmt.Sprintf("Running `%s` inside VM as `%s` on port %d", cmd, user, r.Port))
-	}
-	args := []string{
+	return []string{
 		"-tt",
 		"-i", r.Key,
 		"-p", strconv.Itoa(r.Port),
@@ -136,7 +151,28 @@ func (r *SSHRunner) Exec(user, cmd string, quiet bool) (string, error) {
 		user + "@127.0.0.1",
 		"cd " + GuestWorkdir + " 2>/dev/null || true; exec bash -lc " + bashQuote(cmd),
 	}
-	return sshExec(args)
+}
+
+// Exec runs cmd inside the VM and returns its combined output.
+func (r *SSHRunner) Exec(user, cmd string, quiet bool) (string, error) {
+	clean := strings.ReplaceAll(cmd, "\n", "")
+	if !quiet && r.Logf != nil {
+		r.Logf(fmt.Sprintf("Running `%s` inside VM as `%s` on port %d", clean, user, r.Port))
+	}
+	return sshExec(r.sshArgs(user, cmd))
+}
+
+// StreamOut runs cmd inside the VM and writes only its stdout to w. It never
+// logs the command (the payload may be binary) and never merges stderr into
+// the stream.
+func (r *SSHRunner) StreamOut(user, cmd string, w io.Writer) error {
+	if r == nil {
+		return errors.New("nil SSH runner")
+	}
+	if w == nil {
+		return errors.New("nil output writer")
+	}
+	return sshStream(r.sshArgs(user, cmd), w)
 }
 
 // CopyToVM mirrors bash's copy_to_vm: scp the file, then set its mode with a

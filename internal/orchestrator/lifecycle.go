@@ -44,12 +44,11 @@ func Stop(sb *sandbox.Sandbox, p Paths, logf func(string)) error {
 	return nil
 }
 
-// Reset stops the instance, optionally backs up the in-VM home, then wipes
-// the session overlay and OVMF variables. The shared folder and .env survive.
+// Reset optionally backs up the in-VM home, then stops the instance and wipes
+// the session overlay and OVMF variables. The backup must happen while the VM
+// is still running (SSH needs a live guest); a failed backup aborts BEFORE any
+// state is destroyed. The shared folder and .env survive.
 func Reset(sb *sandbox.Sandbox, p Paths, backupFirst bool, logf func(string)) error {
-	if err := Stop(sb, p, logf); err != nil {
-		return err
-	}
 	if backupFirst {
 		r, err := instanceRunner(sb, p, logf)
 		if err != nil {
@@ -63,6 +62,9 @@ func Reset(sb *sandbox.Sandbox, p Paths, backupFirst bool, logf func(string)) er
 		if err := PruneBackups(p); err != nil {
 			return err
 		}
+	}
+	if err := Stop(sb, p, logf); err != nil {
+		return err
 	}
 	for _, path := range []string{p.SessionImage, p.OVMFVars} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -85,21 +87,30 @@ func Delete(sb *sandbox.Sandbox, reg *sandbox.Registry, keepFolder bool, paths .
 	if err != nil {
 		return err
 	}
+	// Resolve (and confine) the optional folder purge path before mutating
+	// anything: a refused purge must leave the registry and instance intact.
+	var folderToPurge string
+	if !keepFolder && sb.Folder != "" {
+		stateDir := filepath.Dir(filepath.Dir(p.Dir))
+		clean, err := sandbox.ConfineFolder(stateDir, sb.Folder)
+		if err != nil {
+			return fmt.Errorf("refusing to delete unsafe folder %q: %w", sb.Folder, err)
+		}
+		folderToPurge = clean
+	}
 	if err := Stop(sb, p, nil); err != nil {
 		return err
+	}
+	// Remove the instance dir before unregistering: a failed removal keeps the
+	// name and port slot reserved so the operator can retry or investigate.
+	if err := os.RemoveAll(p.Dir); err != nil {
+		return fmt.Errorf("delete instance directory: %w", err)
 	}
 	if err := reg.Remove(sb.ID); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(p.Dir); err != nil {
-		return fmt.Errorf("delete instance directory: %w", err)
-	}
-	if !keepFolder && sb.Folder != "" {
-		clean := filepath.Clean(sb.Folder)
-		if clean == "/" || clean == "." || clean == os.Getenv("HOME") {
-			return fmt.Errorf("refusing to delete unsafe folder %q", sb.Folder)
-		}
-		if err := os.RemoveAll(clean); err != nil {
+	if folderToPurge != "" {
+		if err := os.RemoveAll(folderToPurge); err != nil {
 			return fmt.Errorf("delete sandbox folder: %w", err)
 		}
 	}

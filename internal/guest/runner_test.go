@@ -1,7 +1,9 @@
 package guest
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,6 +22,14 @@ func (r *recordingRunner) Exec(user, cmd string, quiet bool) (string, error) {
 	}
 	return "", nil
 }
+func (r *recordingRunner) StreamOut(user, cmd string, w io.Writer) error {
+	r.calls = append(r.calls, user+"|"+cmd+"|stream")
+	if r.err != nil {
+		return r.err
+	}
+	return nil
+}
+
 func (r *recordingRunner) CopyToVM(src, dest, mode string) error {
 	r.calls = append(r.calls, "copy|"+src+"|"+dest+"|"+mode)
 	return nil
@@ -74,6 +84,41 @@ func TestSSHRunnerMatchesBashRaw(t *testing.T) {
 	}
 	if !reflect.DeepEqual((*sshArgs)[before:], want) {
 		t.Fatalf("quiet ssh argv = %q, want %q", (*sshArgs)[before:], want)
+	}
+}
+
+// TestSSHStreamOutSeparatesStdoutFromStderr: stdout is streamed byte-for-byte
+// to the writer while SSH warnings stay on stderr and only surface on error.
+func TestSSHStreamOutSeparatesStdoutFromStderr(t *testing.T) {
+	old := sshStream
+	t.Cleanup(func() { sshStream = old })
+	var argv []string
+	sshStream = func(args []string, w io.Writer) error {
+		argv = append(argv, args...)
+		_, _ = w.Write([]byte("TAR\x00BYTES"))
+		return errors.New("ssh: exit status 1: Warning: Permanently added 127.0.0.1")
+	}
+	var logs []string
+	r := &SSHRunner{Key: "/key", Port: 2222, Logf: func(s string) { logs = append(logs, s) }}
+	var buf bytes.Buffer
+	err := r.StreamOut("agent", "tar -czf - .", &buf)
+	if buf.String() != "TAR\x00BYTES" {
+		t.Fatalf("streamed stdout = %q, want the payload verbatim", buf.String())
+	}
+	if err == nil || !strings.Contains(err.Error(), "Permanently added") {
+		t.Fatalf("stderr error = %v, want the SSH warning", err)
+	}
+	if len(logs) != 0 {
+		t.Fatalf("StreamOut logged %q; it must be quiet", logs)
+	}
+	want := []string{
+		"-tt", "-i", "/key", "-p", "2222",
+		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+		"agent@127.0.0.1",
+		"cd /home/agent/workdir 2>/dev/null || true; exec bash -lc tar\\ -czf\\ -\\ .",
+	}
+	if !reflect.DeepEqual(argv, want) {
+		t.Fatalf("stream ssh argv = %q, want %q", argv, want)
 	}
 }
 

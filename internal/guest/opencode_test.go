@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -48,6 +49,11 @@ func (r *opencodeRunner) Exec(user, cmd string, quiet bool) (string, error) {
 		return r.reply(user, cmd, quiet)
 	}
 	return "", nil
+}
+
+func (r *opencodeRunner) StreamOut(user, cmd string, w io.Writer) error {
+	r.calls = append(r.calls, execCall{user: user, cmd: cmd + "|stream"})
+	return nil
 }
 
 func (r *opencodeRunner) CopyToVM(src, dest, mode string) error {

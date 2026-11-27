@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -35,6 +36,11 @@ func (r *hermesRunner) Exec(user, cmd string, quiet bool) (string, error) {
 		return r.reply(user, cmd, quiet)
 	}
 	return "", nil
+}
+
+func (r *hermesRunner) StreamOut(user, cmd string, w io.Writer) error {
+	r.calls = append(r.calls, execCall{user: user, cmd: cmd + "|stream"})
+	return nil
 }
 
 func (r *hermesRunner) CopyToVM(src, dest, mode string) error { return nil }

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 type stubRunner struct{}
 
 func (stubRunner) Exec(user, cmd string, quiet bool) (string, error) { return "", nil }
+func (stubRunner) StreamOut(user, cmd string, w io.Writer) error     { return nil }
 func (stubRunner) CopyToVM(src, dest, mode string) error             { return nil }
 
 type seamState struct {

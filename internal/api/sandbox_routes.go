@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 
 	"github.com/adiffpirate/agent-sandbox/internal/build"
 	"github.com/adiffpirate/agent-sandbox/internal/config"
@@ -34,7 +35,7 @@ type sandboxService struct {
 	deleteSandbox   func(*sandbox.Sandbox, *sandbox.Registry, bool, sandbox.Paths) error
 	backup          func(guest.Runner, sandbox.Paths) (string, error)
 	prune           func(sandbox.Paths) error
-	restore         func(guest.Runner, sandbox.Paths, string) error
+	restoreInto     func(guest.Runner, sandbox.Paths, string) error
 	canStart        func([]*sandbox.Sandbox, string, int) error
 	instanceRunning func(string) bool
 	memAvailable    func() (int, error)
@@ -61,7 +62,7 @@ func newSandboxService(deps Deps) *sandboxService {
 		},
 		backup:          orchestrator.BackupHome,
 		prune:           orchestrator.PruneBackups,
-		restore:         orchestrator.RestoreHome,
+		restoreInto:     orchestrator.RestoreHomeInto,
 		canStart:        orchestrator.CanStart,
 		instanceRunning: vm.InstanceRunning,
 		memAvailable:    vm.MemAvailableMB,
@@ -128,7 +129,15 @@ func (s *sandboxService) runState(sb *sandbox.Sandbox, logf func(string)) (orche
 	}, nil
 }
 
-// runJob performs a full Run (optionally stopping first) inside one job.
+// bootMu serializes the memory check and the VM boot across every sandbox.
+// CanStart reads the live set (including qemu pidfiles) while Run creates one;
+// without a global gate two concurrent boots can both pass on the stale set.
+// Home use has at most ten sandboxes, so serializing boots is acceptable.
+var bootMu sync.Mutex
+
+// runJob performs a full Run (optionally stopping first) inside one job. The
+// memory budget is checked here, after the caller has acquired the per-sandbox
+// job lock, and under bootMu for the duration of the actual boot.
 func (s *sandboxService) runJob(sb *sandbox.Sandbox, j *jobs.Job, stopFirst bool) error {
 	j.AppendStep("Preparing VM")
 	st, err := s.runState(sb, j.Log)
@@ -141,6 +150,18 @@ func (s *sandboxService) runJob(sb *sandbox.Sandbox, j *jobs.Job, stopFirst bool
 			return err
 		}
 	}
+	bootMu.Lock()
+	defer bootMu.Unlock()
+	j.AppendStep("Checking memory budget")
+	avail, err := s.memAvailable()
+	if err != nil {
+		return fmt.Errorf("probe available memory: %w", err)
+	}
+	// The sandbox being (re)started is excluded: its old VM is being stopped
+	// or is about to fail ErrAlreadyRunning, so it adds no new demand.
+	if err := s.canStart(s.runningSandboxesExcept(sb.ID), sb.Settings.Memory, avail); err != nil {
+		return err
+	}
 	j.AppendStep("Starting VM")
 	if err := s.run(sb, st); err != nil {
 		return err
@@ -149,9 +170,13 @@ func (s *sandboxService) runJob(sb *sandbox.Sandbox, j *jobs.Job, stopFirst bool
 	return nil
 }
 
-func (s *sandboxService) runningSandboxes() []*sandbox.Sandbox {
+// runningSandboxesExcept reports live sandboxes by their qemu pidfiles.
+func (s *sandboxService) runningSandboxesExcept(id string) []*sandbox.Sandbox {
 	var out []*sandbox.Sandbox
 	for _, sb := range s.reg.List() {
+		if sb.ID == id {
+			continue
+		}
 		if s.instanceRunning(s.paths(sb).Dir) {
 			out = append(out, sb)
 		}
@@ -277,6 +302,16 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
 	}
+	// Reject an escaped folder before consuming a name or port slot.
+	folder := ""
+	if body.Folder != "" {
+		var err error
+		folder, err = sandbox.ConfineFolder(h.svc.stateDir, body.Folder)
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "bad_folder", err.Error())
+			return
+		}
+	}
 	sb, err := h.svc.reg.Create(body.Name, "", settings)
 	switch {
 	case errors.Is(err, sandbox.ErrBadName):
@@ -292,16 +327,17 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "registry_error", err)
 		return
 	}
-	folder := body.Folder
 	if folder == "" {
-		folder = filepath.Join(h.svc.stateDir, "projects", sb.ID)
+		folder = filepath.Join(sandbox.ProjectsDir(h.svc.stateDir), sb.ID)
 	}
 	sb.Folder = folder
 	if err := h.svc.reg.Update(sb); err != nil {
+		_ = h.svc.reg.Remove(sb.ID) // rollback: never keep a half-created sandbox
 		writeErr(w, http.StatusInternalServerError, "registry_error", err)
 		return
 	}
 	if err := os.MkdirAll(folder, 0700); err != nil {
+		_ = h.svc.reg.Remove(sb.ID) // rollback (TRIVIAL-1)
 		writeErr(w, http.StatusInternalServerError, "folder_error", err)
 		return
 	}
@@ -315,20 +351,11 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sandbox": sb, "job": j.Snapshot()})
 }
 
-// startSandbox checks the memory budget before queueing anything (Review
-// Focus: a refused start must leave no job behind).
+// startSandbox queues the start first so ErrJobRunning always wins; the
+// memory budget is enforced inside the job under the global boot lock.
 func (h *handler) startSandbox(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
-		return
-	}
-	avail, err := h.svc.memAvailable()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "memory_probe", err)
-		return
-	}
-	if err := h.svc.canStart(h.svc.runningSandboxes(), sb.Settings.Memory, avail); err != nil {
-		WriteError(w, http.StatusConflict, "memory", jobs.Redact(err.Error()))
 		return
 	}
 	j := queueJob(w, h.svc.jobs, "start", sb.ID, func(j *jobs.Job) error {
@@ -412,11 +439,18 @@ func (h *handler) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
 		return
 	}
-	if err := h.svc.deleteSandbox(sb, h.svc.reg, !body.Purge, h.svc.paths(sb)); err != nil {
-		writeErr(w, http.StatusInternalServerError, "delete_failed", err)
+	j := queueJob(w, h.svc.jobs, "delete", sb.ID, func(j *jobs.Job) error {
+		j.AppendStep("Deleting sandbox")
+		if err := h.svc.deleteSandbox(sb, h.svc.reg, !body.Purge, h.svc.paths(sb)); err != nil {
+			return err
+		}
+		j.AppendStep("Sandbox deleted")
+		return nil
+	})
+	if j == nil {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purgeFolder": body.Purge})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purgeFolder": body.Purge, "job": j.Snapshot()})
 }
 
 func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
@@ -436,23 +470,22 @@ func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := h.svc.paths(sb)
-	env, err := h.svc.loadEnv(p.EnvFile)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "settings_error", err)
-		return
-	}
-	if sb.Settings.Agent == "hermes" {
-		env.HermesPassword = h.svc.randomSecret()
-	} else {
-		env.OpenCodePassword = h.svc.randomSecret()
-	}
-	if err := h.svc.writeEnv(p.EnvFile, env); err != nil {
-		writeErr(w, http.StatusInternalServerError, "settings_error", err)
-		return
-	}
 	// The restart uses the same Stop+Run job as a settings bounce, so the new
-	// secret is installed by the Start* hook. Nothing here echoes the secret.
+	// secret is installed by the Start* hook. Writing it inside the job keeps
+	// a 409 from rotating the password. Nothing here echoes the secret.
 	j := queueJob(w, h.svc.jobs, "rotate-password", sb.ID, func(j *jobs.Job) error {
+		env, err := h.svc.loadEnv(p.EnvFile)
+		if err != nil {
+			return err
+		}
+		if sb.Settings.Agent == "hermes" {
+			env.HermesPassword = h.svc.randomSecret()
+		} else {
+			env.OpenCodePassword = h.svc.randomSecret()
+		}
+		if err := h.svc.writeEnv(p.EnvFile, env); err != nil {
+			return err
+		}
 		return h.svc.runJob(sb, j, true)
 	})
 	if j != nil {
@@ -535,16 +568,22 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
 	}
-	sb.Settings = settings
-	if err := h.svc.reg.Update(sb); err != nil {
-		writeErr(w, http.StatusInternalServerError, "registry_error", err)
-		return
-	}
 	if !bounce || !h.svc.instanceRunning(h.svc.paths(sb).Dir) {
+		// No restart, so no job lock to serialize against.
+		sb.Settings = settings
+		if err := h.svc.reg.Update(sb); err != nil {
+			writeErr(w, http.StatusInternalServerError, "registry_error", err)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"restart": false})
 		return
 	}
 	j := queueJob(w, h.svc.jobs, "restart", sb.ID, func(j *jobs.Job) error {
+		// Persist only after the lock is held: a 409 leaves settings untouched.
+		sb.Settings = settings
+		if err := h.svc.reg.Update(sb); err != nil {
+			return err
+		}
 		return h.svc.runJob(sb, j, true)
 	})
 	if j == nil {
@@ -571,6 +610,11 @@ func (h *handler) homeBackups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"backups": names})
 }
 
+// restoreHome refuses a live sandbox (SSH cannot reach a stopped guest the
+// other way around either). For a stopped one the job briefly boots the VM
+// without an agent — full network composition, WaitSSH included — installs the
+// archive with CopyToVM, extracts it with a quiet Exec, then stops the VM so
+// the sandbox is left exactly as the user left it.
 func (h *handler) restoreHome(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
@@ -588,16 +632,42 @@ func (h *handler) restoreHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := h.svc.paths(sb)
-	j := queueJob(w, h.svc.jobs, "restore-home", sb.ID, func(j *jobs.Job) error {
-		j.AppendStep("Restoring agent home")
+	if h.svc.instanceRunning(p.Dir) {
+		WriteError(w, http.StatusConflict, "sandbox_running", "Stop the sandbox before restoring.")
+		return
+	}
+	j := queueJob(w, h.svc.jobs, "restore", sb.ID, func(j *jobs.Job) error {
+		j.AppendStep("Booting temporary VM")
+		st, err := h.svc.runState(sb, j.Log)
+		if err != nil {
+			return err
+		}
+		// No agent: the restored home supplies it on the next normal start.
+		st.StartAgent = nil
+		if err := h.svc.run(sb, st); err != nil { // Run includes WaitSSH
+			return err
+		}
+		booted := true
+		defer func() {
+			if booted { // never leave a temporary VM running after a failure
+				_ = h.svc.stop(sb, p, j.Log)
+			}
+		}()
+		j.AppendStep("Installing home backup")
 		r, err := h.svc.runner(sb, p, j.Log)
 		if err != nil {
 			return err
 		}
-		if err := h.svc.restore(r, p, body.File); err != nil {
+		if err := h.svc.restoreInto(r, p, body.File); err != nil {
 			return err
 		}
-		j.AppendStep("Home restored")
+		j.AppendStep("Extracted home backup")
+		j.AppendStep("Stopping temporary VM")
+		if err := h.svc.stop(sb, p, j.Log); err != nil {
+			return err
+		}
+		booted = false
+		j.AppendStep("Sandbox left stopped")
 		return nil
 	})
 	if j != nil {

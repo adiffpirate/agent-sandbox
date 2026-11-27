@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -35,6 +36,11 @@ func (r *firewallRunner) Exec(user, cmd string, quiet bool) (string, error) {
 		return r.execFn(user, cmd, quiet)
 	}
 	return "", nil
+}
+
+func (r *firewallRunner) StreamOut(user, cmd string, w io.Writer) error {
+	r.execs = append(r.execs, fwCall{user, cmd + "|stream", true})
+	return nil
 }
 
 func (r *firewallRunner) CopyToVM(src, dest, mode string) error {

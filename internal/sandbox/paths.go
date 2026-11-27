@@ -1,6 +1,85 @@
 package sandbox
 
-import "path/filepath"
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// ErrBadFolder is returned when a requested project folder is not strictly
+// inside <stateDir>/projects. The message is also the API error body.
+var ErrBadFolder = errors.New("Sandbox folders live under the projects directory.")
+
+// ProjectsDir is the only root in which sandbox project folders may live.
+func ProjectsDir(stateDir string) string { return filepath.Join(stateDir, "projects") }
+
+// ConfineFolder cleans folder, resolves any symlink in the deepest existing
+// prefix (so a projects/link -> /etc cannot escape), and verifies that the
+// result is strictly inside <stateDir>/projects. It returns the cleaned path
+// to create or delete; callers must re-check before a later RemoveAll.
+func ConfineFolder(stateDir, folder string) (string, error) {
+	root, err := filepath.Abs(ProjectsDir(stateDir))
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(folder)
+	if !filepath.IsAbs(clean) {
+		clean = filepath.Join(root, clean)
+	}
+	resolved, err := evalExistingPrefix(clean)
+	if err != nil {
+		return "", ErrBadFolder
+	}
+	if !strictlyWithin(realRoot, resolved) {
+		return "", ErrBadFolder
+	}
+	return clean, nil
+}
+
+// evalExistingPrefix evaluates symlinks on the longest prefix that exists and
+// appends the remaining (not-yet-created) components lexically.
+func evalExistingPrefix(path string) (string, error) {
+	cur := filepath.Clean(path)
+	var tail []string
+	for {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			resolved, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", err
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func strictlyWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || rel == ".." {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 
 // Ports is the family of host ports reserved for one sandbox slot.
 type Ports struct {
