@@ -1,0 +1,420 @@
+package build
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/adiffpirate/agent-sandbox/internal/config"
+)
+
+const goodSerial = "+ echo agent-sandbox-provision-ok > /dev/console\r\n" +
+	"agent-sandbox-provision-ok\r\n" +
+	"AS-HERMES-VERSION 1.2.3   \r\n"
+
+func writeSerial(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckMarkersOk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "build-serial.log")
+	writeSerial(t, path, goodSerial)
+	version, err := CheckMarkers(path)
+	if err != nil {
+		t.Fatalf("CheckMarkers: %v", err)
+	}
+	if version != "1.2.3" {
+		t.Errorf("version = %q, want %q (CR and trailing spaces must be stripped)", version, "1.2.3")
+	}
+}
+
+func TestCheckMarkersProvisionIndentedIsNotEnough(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "build-serial.log")
+	writeSerial(t, path, "  agent-sandbox-provision-ok\nAS-HERMES-VERSION 1.2.3\n")
+	if _, err := CheckMarkers(path); !errors.Is(err, ErrNoProvisionMarker) {
+		t.Fatalf("err = %v, want ErrNoProvisionMarker", err)
+	}
+}
+
+func TestCheckMarkersNoHermes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "build-serial.log")
+	writeSerial(t, path, "agent-sandbox-provision-ok\n")
+	if _, err := CheckMarkers(path); !errors.Is(err, ErrNoHermesVersion) {
+		t.Fatalf("err = %v, want ErrNoHermesVersion", err)
+	}
+}
+
+func TestCheckMarkersUsesLastHermesVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "build-serial.log")
+	writeSerial(t, path, "agent-sandbox-provision-ok\n"+
+		"AS-HERMES-VERSION 0.1.0\r\n"+
+		"+ echo AS-HERMES-VERSION 0.2.0\n"+
+		"AS-HERMES-VERSION 9.8.7  \n")
+	version, err := CheckMarkers(path)
+	if err != nil {
+		t.Fatalf("CheckMarkers: %v", err)
+	}
+	if version != "9.8.7" {
+		t.Errorf("version = %q, want the last console marker %q", version, "9.8.7")
+	}
+}
+
+type goldenCall struct {
+	dir  string
+	name string
+	args []string
+}
+
+type goldenFixture struct {
+	stateDir string
+	cfg      *config.ServerConfig
+	base     string
+	golden   string
+	serial   string
+	userData string
+	metaData string
+	iso      string
+	stamp    string
+	logs     []string
+	calls    []goldenCall
+}
+
+// newGoldenFixture stubs every host interaction so a golden build is hermetic.
+// qemu-img is stubbed through Exec; qemu itself is supplied by the caller.
+func newGoldenFixture(t *testing.T, qemu func(context.Context, string, string, ...string) (string, error)) *goldenFixture {
+	t.Helper()
+	dir := t.TempDir()
+	f := &goldenFixture{
+		stateDir: dir,
+		base:     filepath.Join(dir, "vm-base-image.qcow2"),
+		golden:   filepath.Join(dir, "vm-golden-image.qcow2"),
+		serial:   filepath.Join(dir, "build-serial.log"),
+		userData: filepath.Join(dir, "user-data"),
+		metaData: filepath.Join(dir, "meta-data"),
+		iso:      filepath.Join(dir, "seed.iso"),
+		stamp:    filepath.Join(dir, "vm-image.stamp"),
+		cfg: &config.ServerConfig{
+			Accel:          "kvm",
+			OpenCodePin:    "2.2.7",
+			OpenCodeTarget: "cli-linux-x64",
+			HermesWebuiPin: "v0.52.735",
+			BuildTimeout:   2400,
+		},
+	}
+
+	// Stale artefacts from a previous build, all of which the clean step must
+	// remove except the (expensive) base image.
+	for _, path := range []string{f.golden, f.serial, f.userData, f.metaData, f.iso, f.stamp,
+		filepath.Join(dir, "OVMF_CODE.fd"), filepath.Join(dir, "OVMF_VARS.fd")} {
+		writeSerial(t, path, "stale")
+	}
+	writeSerial(t, f.base, "QFI\xfbbase") // DownloadBase skips an existing file.
+
+	// A complete key pair keeps EnsureSSHKey from shelling out to ssh-keygen.
+	writeSerial(t, filepath.Join(dir, sshKeyName), "private")
+	writeSerial(t, filepath.Join(dir, sshKeyName+".pub"), "ssh-ed25519 AAAATEST go-key\n")
+
+	caDir := t.TempDir()
+	writeSerial(t, filepath.Join(caDir, "test.crt"), "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n")
+
+	prevPrereqs, prevSeed, prevExec, prevCA := checkPrereqs, buildSeedISO, Exec, customCADir
+	checkPrereqs = func() []PrereqCheck {
+		return []PrereqCheck{{Name: "docker", Help: "advisory", OK: false, Advisory: true}}
+	}
+	buildSeedISO = func(userData, metaData, iso string) error {
+		for _, path := range []string{userData, metaData} {
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("seed ISO called before %s was written: %v", path, err)
+			}
+		}
+		return os.WriteFile(iso, []byte("iso"), 0600)
+	}
+	Exec = func(ctx context.Context, dir, name string, args ...string) (string, error) {
+		f.calls = append(f.calls, goldenCall{dir, name, append([]string(nil), args...)})
+		switch name {
+		case "qemu-img":
+			return "", os.WriteFile(f.golden, []byte("qcow2"), 0600)
+		case "qemu-system-x86_64":
+			return qemu(ctx, dir, name, args...)
+		default:
+			t.Errorf("unexpected Exec(%q)", name)
+			return "", fmt.Errorf("unexpected exec %s", name)
+		}
+	}
+	customCADir = caDir
+	t.Cleanup(func() {
+		checkPrereqs, buildSeedISO, Exec, customCADir = prevPrereqs, prevSeed, prevExec, prevCA
+	})
+	return f
+}
+
+func (f *goldenFixture) logf(s string) { f.logs = append(f.logs, s) }
+
+// qemuWithSerial is a successful qemu stub that writes a fake serial console
+// log in its working directory (the state dir).
+func qemuWithSerial(serial string) func(context.Context, string, string, ...string) (string, error) {
+	return func(_ context.Context, dir, _ string, _ ...string) (string, error) {
+		return "", os.WriteFile(filepath.Join(dir, "build-serial.log"), []byte(serial), 0600)
+	}
+}
+
+func (f *goldenFixture) command(name string) (goldenCall, bool) {
+	for _, call := range f.calls {
+		if call.name == name {
+			return call, true
+		}
+	}
+	return goldenCall{}, false
+}
+
+func TestBuildGoldenTimeoutDeletesImage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	f := newGoldenFixture(t, func(ctx context.Context, _, _ string, _ ...string) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(2 * time.Second):
+			return "", nil
+		}
+	})
+
+	start := time.Now()
+	err := BuildGolden(ctx, f.cfg, f.stateDir, f.logf, nil, nil)
+	if !errors.Is(err, ErrBuildTimeout) {
+		t.Fatalf("err = %v, want ErrBuildTimeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("build took %s; the boot context should stop it near 100ms", elapsed)
+	}
+	if _, statErr := os.Stat(f.golden); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("golden image survived a timed-out build: %v", statErr)
+	}
+	if _, statErr := os.Stat(f.stamp); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("stamp written after a timed-out build: %v", statErr)
+	}
+}
+
+func TestBuildGoldenNoMarkerDeletesImage(t *testing.T) {
+	f := newGoldenFixture(t, qemuWithSerial("cloud-init: Failed to run module\n"))
+
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil)
+	if !errors.Is(err, ErrNoProvisionMarker) {
+		t.Fatalf("err = %v, want ErrNoProvisionMarker", err)
+	}
+	if _, statErr := os.Stat(f.golden); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("golden image survived a failed provision: %v", statErr)
+	}
+	if _, statErr := os.Stat(f.stamp); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("stamp written after failed provision: %v", statErr)
+	}
+}
+
+func TestBuildGoldenWritesStamp(t *testing.T) {
+	f := newGoldenFixture(t, qemuWithSerial(goodSerial))
+
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil); err != nil {
+		t.Fatalf("BuildGolden: %v", err)
+	}
+	stamp, err := ReadStamp(f.stateDir)
+	if err != nil {
+		t.Fatalf("ReadStamp: %v", err)
+	}
+	if !stamp.BuiltByGo() || !stamp.HasHermes() {
+		t.Errorf("stamp = %+v, want builder=go and a Hermes version", stamp)
+	}
+	if stamp.Hermes != "1.2.3" {
+		t.Errorf("Hermes = %q, want 1.2.3", stamp.Hermes)
+	}
+	if stamp.OpenCode != "cli-linux-x64 2.2.7" {
+		t.Errorf("OpenCode = %q, want %q", stamp.OpenCode, "cli-linux-x64 2.2.7")
+	}
+	if stamp.HermesWebui != "v0.52.735" {
+		t.Errorf("HermesWebui = %q, want v0.52.735", stamp.HermesWebui)
+	}
+	if stamp.BaseImage != BaseImageURL {
+		t.Errorf("BaseImage = %q, want %q", stamp.BaseImage, BaseImageURL)
+	}
+	if _, err := time.Parse(time.RFC3339, stamp.Built); err != nil {
+		t.Errorf("Built = %q, want RFC3339: %v", stamp.Built, err)
+	}
+
+	joined := strings.Join(f.logs, "\n")
+	var password string
+	for _, line := range f.logs {
+		if strings.HasPrefix(line, "Root pass  : ") {
+			if password != "" {
+				t.Errorf("root password logged more than once")
+			}
+			password = strings.TrimPrefix(line, "Root pass  : ")
+		}
+	}
+	if password == "" {
+		t.Fatal("root password was never logged")
+	}
+	if strings.Count(joined, password) != 1 {
+		t.Errorf("root password appears %d times in the log, want exactly once", strings.Count(joined, password))
+	}
+	if !strings.Contains(joined, "(SSH is key-only; this is for the serial console only)") {
+		t.Error("missing the bash serial-console explanation")
+	}
+}
+
+func TestBuildGoldenCleanStopsFirstAndKeepsBase(t *testing.T) {
+	stoppedWithGolden := false
+	f := newGoldenFixture(t, func(_ context.Context, dir, _ string, _ ...string) (string, error) {
+		if _, err := os.Stat(filepath.Join(dir, stampFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale stamp survived the clean step")
+		}
+		return "", os.WriteFile(filepath.Join(dir, serialLogName), []byte(goodSerial), 0600)
+	})
+	stopAll := func() error {
+		_, err := os.Stat(f.golden)
+		stoppedWithGolden = err == nil
+		return nil
+	}
+
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, stopAll, nil); err != nil {
+		t.Fatalf("BuildGolden: %v", err)
+	}
+	if !stoppedWithGolden {
+		t.Error("stopAll was not called before the clean step deleted artefacts")
+	}
+	if _, err := os.Stat(f.base); err != nil {
+		t.Errorf("clean step removed the base image: %v", err)
+	}
+	for _, name := range []string{"seed.iso", "user-data", "meta-data"} {
+		if _, err := os.Stat(filepath.Join(f.stateDir, name)); err != nil {
+			t.Errorf("%s missing after a successful build: %v", name, err)
+		}
+	}
+	// Firmware copies are supplied by the caller through pflash, so the build
+	// clean step removes them and does not regenerate them.
+	for _, name := range []string{"OVMF_CODE.fd", "OVMF_VARS.fd"} {
+		if _, err := os.Stat(filepath.Join(f.stateDir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survived the clean step: %v", name, err)
+		}
+	}
+}
+
+func TestBuildGoldenQEMUArgs(t *testing.T) {
+	pflash := []string{
+		"-drive", "if=pflash,format=raw,readonly=on,file=/firmware/OVMF_CODE.fd",
+		"-drive", "if=pflash,format=raw,file=/firmware/OVMF_VARS.fd",
+	}
+	f := newGoldenFixture(t, qemuWithSerial(goodSerial))
+	f.cfg.Accel = "tcg" // TCG must use -cpu max, like the bash script.
+
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, pflash); err != nil {
+		t.Fatalf("BuildGolden: %v", err)
+	}
+	call, ok := f.command("qemu-system-x86_64")
+	if !ok {
+		t.Fatal("qemu was never started")
+	}
+	if call.dir != f.stateDir {
+		t.Errorf("qemu cwd = %q, want %q", call.dir, f.stateDir)
+	}
+	for _, want := range []string{"-accel", "tcg", "-cpu", "max", "-display", "none",
+		"-monitor", "none", "-no-reboot", "-device", "virtio-net-pci,netdev=net0",
+		"-netdev", "user,id=net0,restrict=off,hostfwd=tcp:127.0.0.1:2222-:22",
+		"-drive", "file=" + f.golden + ",if=virtio,format=qcow2",
+		"-drive", "file=" + f.iso + ",format=raw"} {
+		if !contains(call.args, want) {
+			t.Errorf("qemu argv missing %q: %v", want, call.args)
+		}
+	}
+	if !containsPair(call.args, "-serial", "file:"+f.serial) {
+		t.Errorf("qemu argv missing -serial file:%s: %v", f.serial, call.args)
+	}
+	for _, want := range []string{"-smp", "-m"} {
+		idx := indexOf(call.args, want)
+		if idx < 0 || idx+1 >= len(call.args) || call.args[idx+1] == "" {
+			t.Errorf("qemu argv missing value for %s: %v", want, call.args)
+		}
+	}
+	noReboot := indexOf(call.args, "-no-reboot")
+	for i, arg := range pflash {
+		if call.args[noReboot+1+i] != arg {
+			t.Errorf("pflash args not attached after -no-reboot: %v", call.args)
+		}
+	}
+	for _, path := range []string{f.golden, f.iso, f.serial, f.base} {
+		if !filepath.IsAbs(path) {
+			t.Errorf("path is not absolute: %q", path)
+		}
+	}
+
+	img, ok := f.command("qemu-img")
+	if !ok {
+		t.Fatal("qemu-img was never called")
+	}
+	wantImg := []string{"create", "-f", "qcow2", "-b", f.base, "-F", "qcow2", f.golden, "20G"}
+	if strings.Join(img.args, " ") != strings.Join(wantImg, " ") {
+		t.Errorf("qemu-img argv = %v, want %v", img.args, wantImg)
+	}
+}
+
+func TestBuildGoldenRendersSSHKeyAndCustomCA(t *testing.T) {
+	f := newGoldenFixture(t, qemuWithSerial(goodSerial))
+	if err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil); err != nil {
+		t.Fatalf("BuildGolden: %v", err)
+	}
+	data, err := os.ReadFile(f.userData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userData := string(data)
+	if !strings.Contains(userData, "ssh-ed25519 AAAATEST go-key") {
+		t.Error("user-data does not contain the public key from EnsureSSHKey")
+	}
+	if !strings.Contains(userData, "cloud-init-per, instance, setup-ca") {
+		t.Error("user-data does not contain the collected custom CA block")
+	}
+}
+
+func TestBuildGoldenPrereqsFatalAndKVMFilter(t *testing.T) {
+	check := func(accel string) error {
+		f := newGoldenFixture(t, qemuWithSerial(goodSerial))
+		f.cfg.Accel = accel
+		prev := checkPrereqs
+		checkPrereqs = func() []PrereqCheck {
+			return []PrereqCheck{
+				{Name: "/dev/kvm", Help: "no kvm device", OK: false},
+				{Name: "docker", Help: "advisory", OK: false, Advisory: true},
+			}
+		}
+		t.Cleanup(func() { checkPrereqs = prev })
+		return BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, nil)
+	}
+	if err := check("tcg"); err != nil {
+		t.Errorf("tcg build with no /dev/kvm should succeed: %v", err)
+	}
+	if err := check("kvm"); err == nil {
+		t.Error("kvm build with no /dev/kvm should be fatal")
+	}
+}
+
+func contains(args []string, want string) bool { return indexOf(args, want) >= 0 }
+
+func indexOf(args []string, want string) int {
+	for i, arg := range args {
+		if arg == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func containsPair(args []string, flag, value string) bool {
+	i := indexOf(args, flag)
+	return i >= 0 && i+1 < len(args) && args[i+1] == value
+}
