@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -112,13 +114,89 @@ func TestSSHStreamOutSeparatesStdoutFromStderr(t *testing.T) {
 		t.Fatalf("StreamOut logged %q; it must be quiet", logs)
 	}
 	want := []string{
-		"-tt", "-i", "/key", "-p", "2222",
+		"-i", "/key", "-p", "2222",
 		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
 		"agent@127.0.0.1",
-		"cd /home/agent/workdir 2>/dev/null || true; exec bash -lc tar\\ -czf\\ -\\ .",
+		"tar -czf - .",
 	}
 	if !reflect.DeepEqual(argv, want) {
 		t.Fatalf("stream ssh argv = %q, want %q", argv, want)
+	}
+}
+
+// TestStreamOutArgvHasNoPTYOrWrapper catches the corruption that stub-seamed
+// tests cannot see: a remote PTY applies ONLCR/ICRNL to the tar.gz bytes.
+// StreamOut must pass the command bare over a non-PTY ssh; Exec keeps -tt and
+// the cd/exec bash wrapper for text-command parity.
+func TestStreamOutArgvHasNoPTYOrWrapper(t *testing.T) {
+	old := sshStream
+	t.Cleanup(func() { sshStream = old })
+	var argv []string
+	sshStream = func(args []string, w io.Writer) error {
+		argv = append([]string(nil), args...)
+		return nil
+	}
+	r := &SSHRunner{Key: "/key", Port: 2222}
+	if err := r.StreamOut("agent", "tar -czf - .", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"-i", "/key", "-p", "2222",
+		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+		"agent@127.0.0.1",
+		"tar -czf - .",
+	}
+	if !reflect.DeepEqual(argv, want) {
+		t.Fatalf("stream ssh argv = %q, want %q", argv, want)
+	}
+	for _, a := range argv {
+		if a == "-tt" || strings.Contains(a, "exec bash") || strings.Contains(a, GuestWorkdir) {
+			t.Fatalf("stream ssh argv has a PTY or bash wrapper: %q", argv)
+		}
+	}
+
+	// Exec must remain byte-for-byte identical to the bash transport.
+	sshArgs, _ := captureSSH(t)
+	if _, err := r.Exec("agent", "echo ok", false); err != nil {
+		t.Fatal(err)
+	}
+	execArgv := *sshArgs
+	if len(execArgv) != len(want)+1 || execArgv[0] != "-tt" {
+		t.Fatalf("Exec argv changed: %q", execArgv)
+	}
+	// Same identity/strict options and target; only Exec adds -tt + wrapper.
+	if !reflect.DeepEqual(execArgv[1:9], want[:8]) || execArgv[9] != want[8] {
+		t.Fatalf("Exec ssh options differ from StreamOut: %q vs %q", execArgv, want)
+	}
+	if !strings.Contains(execArgv[len(execArgv)-1], "exec bash -lc") {
+		t.Fatalf("Exec lost its bash wrapper: %q", execArgv)
+	}
+}
+
+// TestStreamOutRoundTripsBinaryThroughSSHSeam exercises the real streaming
+// plumbing with a fake ssh executable: CRLF/NUL/high bytes survive verbatim
+// and stderr never lands in the writer, the way a tar.gz backup must.
+func TestStreamOutRoundTripsBinaryThroughSSHSeam(t *testing.T) {
+	payload := []byte{0x1f, 0x8b, '\n', '\r', '\n', 0x00, 0xff, '\n', 0x80}
+	dir := t.TempDir()
+	payloadPath := filepath.Join(dir, "payload.bin")
+	if err := os.WriteFile(payloadPath, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "ssh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$FAKE_SSH_PAYLOAD\"\nprintf 'Permanently added 127.0.0.1\\n' >&2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_SSH_PAYLOAD", payloadPath)
+
+	r := &SSHRunner{Key: "/key", Port: 2222}
+	var buf bytes.Buffer
+	if err := r.StreamOut("agent", "cat payload.bin", &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buf.Bytes(), payload) {
+		t.Fatalf("streamed % x, want % x", buf.Bytes(), payload)
 	}
 }
 

@@ -137,9 +137,9 @@ func isShellSafe(r rune) bool {
 	return strings.ContainsRune("_@%+=:./-", r)
 }
 
-// sshArgs builds the identical argv for Exec and StreamOut: newlines are
-// stripped as `tr -d '\n'` does in bash's ssh_into_vm and the command is
-// wrapped in the same cd/exec prefix.
+// sshArgs builds Exec's argv: newlines are stripped as `tr -d '\n'` does in
+// bash's ssh_into_vm and the command is wrapped in the same cd/exec prefix.
+// StreamOut deliberately uses streamSSHArgs instead (no PTY, no wrapper).
 func (r *SSHRunner) sshArgs(user, cmd string) []string {
 	cmd = strings.ReplaceAll(cmd, "\n", "")
 	return []string{
@@ -162,9 +162,26 @@ func (r *SSHRunner) Exec(user, cmd string, quiet bool) (string, error) {
 	return sshExec(r.sshArgs(user, cmd))
 }
 
+// streamSSHArgs builds StreamOut's binary-safe argv. Unlike sshArgs it has no
+// -tt and no cd/exec bash wrapper: a remote PTY's line discipline translates
+// LF to CRLF (ONLCR) on output and CRLF to LF (ICRNL) on input, which corrupts
+// tar/gzip payloads. ssh runs the bare command in the user's remote shell
+// without allocating a PTY. The identity and strict-host-key options are
+// identical to Exec's (keep both lists in sync).
+func (r *SSHRunner) streamSSHArgs(user, cmd string) []string {
+	return []string{
+		"-i", r.Key,
+		"-p", strconv.Itoa(r.Port),
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=/dev/null",
+		user + "@127.0.0.1",
+		cmd,
+	}
+}
+
 // StreamOut runs cmd inside the VM and writes only its stdout to w. It never
-// logs the command (the payload may be binary) and never merges stderr into
-// the stream.
+// logs the command (the payload may be binary), never merges stderr into the
+// stream, and never allocates a PTY.
 func (r *SSHRunner) StreamOut(user, cmd string, w io.Writer) error {
 	if r == nil {
 		return errors.New("nil SSH runner")
@@ -172,7 +189,7 @@ func (r *SSHRunner) StreamOut(user, cmd string, w io.Writer) error {
 	if w == nil {
 		return errors.New("nil output writer")
 	}
-	return sshStream(r.sshArgs(user, cmd), w)
+	return sshStream(r.streamSSHArgs(user, cmd), w)
 }
 
 // CopyToVM mirrors bash's copy_to_vm: scp the file, then set its mode with a
