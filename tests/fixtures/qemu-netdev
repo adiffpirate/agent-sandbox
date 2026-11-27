@@ -1,0 +1,1 @@
+user,id=host,restrict=on,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:19090-:19090,guestfwd=tcp:10.0.2.100:11434-cmd:socat - TCP:127.0.0.1:11434,guestfwd=tcp:10.0.2.100:5000-cmd:socat - TCP:127.0.0.1:5000,guestfwd=tcp:10.0.2.100:14000-cmd:socat - TCP:127.0.0.1:14000
