@@ -73,6 +73,24 @@ var (
 	guestSleep = time.Sleep
 )
 
+// parsedValue extracts the single meaningful line from a quiet SSH Exec. The
+// transport deliberately returns combined stdout+stderr, so OpenSSH's
+// "Permanently added ... to the list of known hosts" banner and the PTY's
+// "Connection to ... closed." footer can surround the real value. Returning
+// them verbatim used to turn a build-info path into a multi-line command and
+// break the agent install with exit 127.
+func parsedValue(out string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.Contains(line, "Permanently added") ||
+			strings.HasPrefix(line, "Connection to ") {
+			continue
+		}
+		return line
+	}
+	return ""
+}
+
 // bashQuote reproduces `printf '%q' "$cmd"` from the bash transport: shell-safe
 // characters are left alone, everything else is backslash-escaped, and strings
 // containing control characters use bash's $'...' form.

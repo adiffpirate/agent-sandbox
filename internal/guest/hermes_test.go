@@ -158,6 +158,27 @@ func TestReadBuildInfoParses(t *testing.T) {
 	}
 }
 
+// TestReadBuildInfoIgnoresSSHChatter: the real CombinedOutput transport adds
+// OpenSSH's host-key warning and PTY close footer around `sed`'s answer.
+func TestReadBuildInfoIgnoresSSHChatter(t *testing.T) {
+	noisy := "Warning: Permanently added '[127.0.0.1]:2222' (ED25519) to the list of known hosts.\r\n" +
+		fixtureAgentPython + "\r\n" +
+		"Connection to 127.0.0.1 closed.\r\n"
+	r := &hermesRunner{reply: func(_, cmd string, _ bool) (string, error) {
+		if strings.Contains(cmd, "agent_python=") {
+			return noisy, nil
+		}
+		return "  /home/agent/.hermes/hermes-agent\r\n", nil
+	}}
+	py, dir, err := ReadHermesBuildInfo(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if py != fixtureAgentPython || dir != "/home/agent/.hermes/hermes-agent" {
+		t.Fatalf("got (%q, %q), want clean paths", py, dir)
+	}
+}
+
 // TestStartHermesOrder checks the one-agent invariant's order: build-info read
 // first, then disable/verify the other agent, then the install chain; an agent
 // that refuses to go down must abort before any install command.

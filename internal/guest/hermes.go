@@ -37,7 +37,7 @@ func ReadHermesBuildInfo(r Runner) (agentPython, agentDir string, err error) {
 		if execErr != nil {
 			return ""
 		}
-		return strings.TrimSpace(out)
+		return parsedValue(out)
 	}
 	agentPython = read("agent_python")
 	agentDir = read("agent_dir")

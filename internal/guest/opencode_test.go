@@ -185,6 +185,22 @@ func TestEnsureAgentDownRefuses(t *testing.T) {
 	}
 }
 
+// TestEnsureAgentDownSeesActiveThroughSSHChatter: the one-agent invariant must
+// not be defeated by OpenSSH's warning/footer in CombinedOutput.
+func TestEnsureAgentDownSeesActiveThroughSSHChatter(t *testing.T) {
+	noisy := "Warning: Permanently added '[127.0.0.1]:2222' (ED25519) to the list of known hosts.\r\n" +
+		"active\r\nConnection to 127.0.0.1 closed.\r\n"
+	r := &opencodeRunner{reply: func(_, cmd string, _ bool) (string, error) {
+		if strings.Contains(cmd, "is-active") {
+			return noisy, nil
+		}
+		return "", nil
+	}}
+	if err := EnsureAgentDown(r, "opencode"); !errors.Is(err, ErrAgentStillActive) {
+		t.Fatalf("EnsureAgentDown = %v, want ErrAgentStillActive", err)
+	}
+}
+
 func TestEnsureAgentDownStopsActiveUnit(t *testing.T) {
 	probes := 0
 	r := &opencodeRunner{reply: func(user, cmd string, quiet bool) (string, error) {

@@ -3,7 +3,6 @@ package guest
 import (
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // ErrAgentStillActive fails the "exactly one agent runs" invariant: the other
@@ -36,7 +35,7 @@ func EnsureAgentDown(r Runner, unit string) error {
 		if err != nil {
 			return ""
 		}
-		return strings.TrimSpace(out)
+		return parsedValue(out)
 	}
 	st := status()
 	if st == "active" {
