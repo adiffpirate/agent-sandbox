@@ -102,41 +102,54 @@ func pflashFiles(pflash []string) []string {
 	return files
 }
 
-// preservePreviousGolden sets aside a valid qcow2 golden image before the
-// clean step and returns a single finalizer: on success the old copy is
-// discarded, on failure the half-built image is removed and the old copy is
-// put back. An invalid old image is treated as a stale artefact (the existing
-// unit fixtures write "stale" there) and is left to the clean step.
-func preservePreviousGolden(golden string, emit func(string)) func(bool) {
-	previous := golden + ".previous"
-	_ = os.Remove(previous)
-	preserved := false
+// preservePreviousGolden sets aside a valid qcow2 golden image and its matching
+// stamp before the clean step and returns a single finalizer: on success the
+// old copies are discarded, on failure the half-built image is removed and the
+// old copies are put back. Restoring the stamp matters because /api/state uses
+// it to report whether a usable image exists. Invalid old artefacts (the unit
+// fixtures write "stale" there) are left to the clean step.
+func preservePreviousGolden(golden, stamp string, emit func(string)) func(bool) {
+	type saved struct{ from, to string }
+	var kept []saved
+	_ = os.Remove(golden + ".previous")
+	_ = os.Remove(stamp + ".previous")
+
 	f, err := os.Open(golden)
 	if err == nil {
 		magic := make([]byte, len(qcow2Magic))
 		_, readErr := io.ReadFull(f, magic)
 		_ = f.Close()
 		if readErr == nil && bytes.Equal(magic, qcow2Magic) {
-			if err := os.Rename(golden, previous); err != nil {
-				emit("Could not preserve previous golden image: " + err.Error())
-			} else {
-				preserved = true
-			}
+			kept = append(kept, saved{golden, golden + ".previous"})
 		}
 	}
+	// Only a complete stamp (builder + Hermes version) describes a usable
+	// image; a truncated or stale file must not be resurrected after failure.
+	if old, err := ReadStamp(filepath.Dir(stamp)); err == nil && old.BuiltByGo() && old.HasHermes() {
+		kept = append(kept, saved{stamp, stamp + ".previous"})
+	}
+	moved := make([]saved, 0, len(kept))
+	for _, k := range kept {
+		if err := os.Rename(k.from, k.to); err != nil {
+			emit("Could not preserve previous artefact: " + err.Error())
+			break
+		}
+		moved = append(moved, k)
+	}
+	kept = moved
 	return func(success bool) {
 		if success {
-			if preserved {
-				_ = os.Remove(previous)
+			for _, k := range kept {
+				_ = os.Remove(k.to)
 			}
 			return
 		}
 		if err := os.Remove(golden); err != nil && !errors.Is(err, os.ErrNotExist) {
 			emit("Could not remove half-built golden image " + golden + ": " + err.Error())
 		}
-		if preserved {
-			if err := os.Rename(previous, golden); err != nil {
-				emit("Could not restore previous golden image " + previous + ": " + err.Error())
+		for _, k := range kept {
+			if err := os.Rename(k.to, k.from); err != nil {
+				emit("Could not restore previous artefact " + k.to + ": " + err.Error())
 			}
 		}
 	}
@@ -181,7 +194,8 @@ func BuildGolden(ctx context.Context, cfg *config.ServerConfig, stateDir string,
 	// but it must not destroy the last good image either: sandboxes still
 	// running from that image need it until their overlays are wiped by a
 	// successful rebuild. Move a valid image aside, then put it back on failure.
-	finishGolden := preservePreviousGolden(goldenImage, emit)
+	stampPath := filepath.Join(stateDir, stampFile)
+	finishGolden := preservePreviousGolden(goldenImage, stampPath, emit)
 	success := false
 	defer func() { finishGolden(success) }()
 

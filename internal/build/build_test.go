@@ -251,6 +251,9 @@ func TestBuildGoldenFailureKeepsPreviousImage(t *testing.T) {
 	if err := os.WriteFile(f.golden, previous, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := WriteStamp(f.stateDir, Stamp{Builder: "go", Hermes: "1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
 
 	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash)
 	if !errors.Is(err, ErrNoProvisionMarker) {
@@ -262,6 +265,10 @@ func TestBuildGoldenFailureKeepsPreviousImage(t *testing.T) {
 	}
 	if _, statErr := os.Stat(f.golden + ".previous"); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("stashed previous image survived the failure: %v", statErr)
+	}
+	restored, err := ReadStamp(f.stateDir)
+	if err != nil || !restored.BuiltByGo() || restored.Hermes != "1.2.3" {
+		t.Errorf("previous stamp was lost: %+v, %v", restored, err)
 	}
 }
 
