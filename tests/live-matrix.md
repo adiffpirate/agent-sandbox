@@ -146,3 +146,15 @@ the rebuild flow's deliberate second provision. Teardown audits confirmed:
 no qemu/virtiofsd/fixture-haproxy left (only the host's own system haproxy
 master/worker from `/etc/haproxy/haproxy.cfg` remains, as it did before the
 suite), all slot-base ports free, bash VM untouched.
+
+## Known host side effect (recorded after the final review)
+
+During the first e2e window, a leaked 4 G test VM (the `internal/api`
+harness leak, see adaptation 5) co-existed with the 3 G bash VM and a 4 G
+golden-build VM; the 7.8 G host over-committed and the bash sandbox VM
+`inst-6ae3f257` died — likely OOM-killed (no harness audit ever matched it:
+its cmdline names the bash state dir, outside the audit's scope). It can be
+restarted with `./agent-sandbox run` in its project directory. The Go side
+can no longer cause this: `POST /api/server/build` now gates on
+`vm.MemAvailableMB() >= 4600 MB` (`buildMemoryFloorMB`, internal/api) before
+any backup, stop or boot.
