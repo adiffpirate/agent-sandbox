@@ -29,7 +29,7 @@ func (r *routeRunner) Exec(user, cmd string, quiet bool) (string, error) {
 	return "", nil
 }
 func (r *routeRunner) StreamOut(_, _ string, _ io.Writer) error { return nil }
-func (r *routeRunner) CopyToVM(_, _, _ string) error           { return nil }
+func (r *routeRunner) CopyToVM(_, _, _ string) error            { return nil }
 
 // restoreRunner turns in-guest steps into an ordered trace for the restore
 // route test: CopyToVM installs the archive and Exec extracts it.
