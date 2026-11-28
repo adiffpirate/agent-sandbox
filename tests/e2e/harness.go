@@ -516,6 +516,11 @@ func createSandboxWithJob(t *testing.T, opts sandboxOptions) (liveSandbox, jobSn
 		Job     jobSnapshot `json:"job"`
 	}
 	decodeOK(t, code, raw, &resp)
+	// Host hygiene per sandbox: register the port audit BEFORE the stop+
+	// delete cleanup so LIFO ordering runs the cleanup first and then proves
+	// this sandbox's six ports are bindable again — even when the scenario
+	// itself failed early.
+	t.Cleanup(func() { assertPortsFree(t, resp.Sandbox) })
 	t.Cleanup(func() { cleanupSandbox(t, resp.Sandbox.ID) })
 	return resp.Sandbox, resp.Job
 }
@@ -624,7 +629,6 @@ func guestExec(t *testing.T, r guest.Runner, user, cmd string) string {
 	return out
 }
 
-// shellQuote quotes a command for the host shell around `timeout ... bash -c`.
 // guestHTTPStatus extracts curl's %{http_code} from a CombinedOutput string
 // that may carry OpenSSH's banner and PTY footer around it.
 func guestHTTPStatus(out string) string {
@@ -648,6 +652,7 @@ func guestHTTPStatus(out string) string {
 	return ""
 }
 
+// shellQuote quotes a command for the host shell around `timeout ... bash -c`.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -686,27 +691,82 @@ func assertNoStrayProcesses(t *testing.T) {
 	}
 }
 
-// auditProcesses registers the process audit as a cleanup. Register it BEFORE
-// creating sandboxes so it runs last (t.Cleanup is LIFO), after their teardown.
-func auditProcesses(t *testing.T) {
+// auditScenario registers the scenario-end hygiene audit as a cleanup: the
+// /proc sweep plus a sweep of every registry slot's port family. Register it
+// BEFORE creating sandboxes so it runs last (t.Cleanup is LIFO), after their
+// teardowns, and so it still runs when a scenario fails via t.Fatal.
+func auditScenario(t *testing.T) {
 	t.Helper()
-	t.Cleanup(func() { assertNoStrayProcesses(t) })
+	t.Cleanup(func() {
+		for _, problem := range busySlotPorts() {
+			t.Errorf("scenario-end port audit: %s", problem)
+		}
+		assertNoStrayProcesses(t)
+	})
 }
 
+// bindPortFree reports whether a TCP port can be bound on loopback. Go's
+// listener sets SO_REUSEADDR, so TIME_WAIT sockets of just-stopped fixture
+// processes do not raise false alarms.
+func bindPortFree(port int) error {
+	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return err
+	}
+	return ln.Close()
+}
+
+func portFamilyMap(p portFamily) map[string]int {
+	return map[string]int{
+		"ssh": p.SSH, "llmProxy": p.LLMProxy, "agentWeb": p.AgentWeb,
+		"agentVM": p.AgentVM, "registry": p.Registry, "hostProxy": p.HostProxy,
+	}
+}
+
+// busyPorts reports one description per port that stays unbindable for 15 s.
+// The grace period matters because a stop job can finalize while the kernel
+// still drains sockets of processes it just signalled.
+func busyPorts(ports map[string]int) []string {
+	var busy []string
+	deadline := time.Now().Add(15 * time.Second)
+	for name, port := range ports {
+		for {
+			err := bindPortFree(port)
+			if err == nil || time.Now().After(deadline) {
+				if err != nil {
+					busy = append(busy, fmt.Sprintf("%s port %d: %v", name, port, err))
+				}
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	return busy
+}
+
+// assertPortsFree fails if any port in a sandbox's family is still busy.
 func assertPortsFree(t *testing.T, sb liveSandbox) {
 	t.Helper()
-	for name, port := range map[string]int{
-		"ssh": sb.Ports.SSH, "agentWeb": sb.Ports.AgentWeb,
-		"agentVM": sb.Ports.AgentVM, "llmProxy": sb.Ports.LLMProxy,
-		"registry": sb.Ports.Registry, "hostProxy": sb.Ports.HostProxy,
-	} {
-		ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
-			t.Errorf("port %d (%s) still busy: %v", port, name, err)
-			continue
-		}
-		_ = ln.Close()
+	for _, problem := range busyPorts(portFamilyMap(sb.Ports)) {
+		t.Errorf("port audit: %s", problem)
 	}
+}
+
+// busySlotPorts probes all six port families of every registry slot (0..9)
+// and returns one description per busy port. The co-resident bash VM holds
+// none of these ports (see the live matrix's environment facts).
+func busySlotPorts() []string {
+	var busy []string
+	for slot := 0; slot < 10; slot++ {
+		p := sandbox.PortsForSlot(slot)
+		for _, problem := range busyPorts(portFamilyMap(portFamily{
+			SSH: p.SSH, LLMProxy: p.LLMProxy, AgentWeb: p.AgentWeb,
+			AgentVM: p.AgentVM, Registry: p.Registry, HostProxy: p.HostProxy,
+		})) {
+			busy = append(busy, fmt.Sprintf("slot %d %s", slot, problem))
+		}
+	}
+	return busy
 }
 
 func ensureGolden(t *testing.T) {
@@ -720,7 +780,9 @@ func ensureGolden(t *testing.T) {
 	}
 }
 
-func liveTeardown() {
+// liveTeardown stops the fixture processes and audits the slot ports; it
+// returns one description per port that is still busy afterwards.
+func liveTeardown() []string {
 	// Ask the daemon to stop every sandbox first; it owns all the pidfiles.
 	if authClient != nil {
 		for _, sb := range fetchStateQuiet().Sandboxes {
@@ -734,9 +796,11 @@ func liveTeardown() {
 
 	// Belt and braces: kill any host process whose cmdline names our state dir.
 	killStateProcesses()
+	busy := busySlotPorts()
 	if logDir != "" {
 		fmt.Printf("e2e logs retained at %s\n", logDir)
 	}
+	return busy
 }
 
 // killStateProcesses kills only processes whose cmdline names OUR fixture

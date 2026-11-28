@@ -32,7 +32,7 @@ func goldenPath() string { return stateDir + "/vm-golden-image.qcow2" }
 // verifies the stamp, then proves a bogus Hermes pin fails without destroying
 // the last good image.
 func TestBuildGoldenLive(t *testing.T) {
-	auditProcesses(t)
+	auditScenario(t)
 	ensureGolden(t)
 	st := fetchState(t)
 	if !st.Golden.Present || st.Golden.Stamp == nil {
@@ -67,7 +67,7 @@ func TestBuildGoldenLive(t *testing.T) {
 // TestRunBothAgentsRoundTrip starts Hermes, health-checks it, switches the
 // same sandbox to OpenCode and drives a prompt through the stub LLM.
 func TestRunBothAgentsRoundTrip(t *testing.T) {
-	auditProcesses(t)
+	auditScenario(t)
 	ensureGolden(t)
 	// create already queues the boot job; starting again would 409.
 	sb, j := createSandboxWithJob(t, sandboxOptions{Name: "Both Agents", Agent: "hermes"})
@@ -102,9 +102,15 @@ func TestRunBothAgentsRoundTrip(t *testing.T) {
 		t.Fatalf("/api/info with auth = %d: %s", code, body)
 	}
 
-	reply := opencodePrompt(t, sb.Ports.AgentWeb, password, "PONG")
-	if !strings.Contains(reply, "PONG") {
-		t.Fatalf("prompt reply = %q, want the stub's PONG", reply)
+	// The prompt deliberately contains no PONG: the stub LLM (tests/dev/
+	// stub-llm.py) answers with its distinctive negative line whenever the
+	// last USER message it received lacks PONG. That line can only exist if
+	// the prompt text travelled host -> agent -> stub LLM and the completion
+	// came back, and assistantTexts pins it to an assistant-role message, so
+	// the user echo of the prompt can never satisfy the assertion.
+	reply := opencodePrompt(t, sb.Ports.AgentWeb, password, "PING")
+	if !strings.Contains(reply, "stub-llm: no PONG in last user message") {
+		t.Fatalf("assistant reply = %q, want the stub's negative reply line", reply)
 	}
 	t.Logf("OpenCode round trip through the stub LLM succeeded")
 }
@@ -199,14 +205,106 @@ func opencodePrompt(t *testing.T, port int, password, text string) string {
 		map[string]any{"text": text})
 
 	deadline := time.Now().Add(2 * time.Minute)
+	var lastRaw []byte
 	for time.Now().Before(deadline) {
-		raw := opencodeRequest(t, http.MethodGet,
+		lastRaw = opencodeRequest(t, http.MethodGet,
 			root+"/api/session/"+session.ID+"/message", password, nil)
-		if strings.Contains(string(raw), "PONG") {
-			return string(raw)
+		replies := assistantTexts(lastRaw)
+		for _, reply := range replies {
+			if strings.Contains(reply, "stub-llm:") {
+				return reply
+			}
+		}
+		if len(replies) > 0 {
+			t.Logf("assistant texts so far: %q", replies)
 		}
 		time.Sleep(2 * time.Second)
 	}
-	t.Fatal("assistant message never contained the stub's PONG reply")
+	// Dumping the final payload makes any shape drift diagnosable from the
+	// retained log alone (see the I-2 finding: an opaque assertion text hid
+	// exactly this for a whole run).
+	t.Fatalf("no assistant message carried the stub LLM's reply; last /message payload: %s",
+		truncate(string(lastRaw), 3000))
 	return ""
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + " …(truncated)"
+}
+
+// assistantTexts pulls the text of ASSISTANT messages out of OpenCode's
+// message-list payload. The role/tag filter is what makes the round-trip
+// assertion meaningful: the user message in the same list echoes the prompt
+// text. Two API generations are accepted (adaptation 8's shape study):
+//   - v1: bare array (or {"data":…} envelope) of {info:{role}, parts:[…]}
+//     or flat {role, parts:[…]}; text lives in parts[].text.
+//   - v2 (the 2.x "HttpApi" surface): {"data": {items/messages: […]}} pages
+//     of tagged-union messages discriminated by type:"user"/"assistant",
+//     with text in content:[{type:"text", text}].
+func assistantTexts(raw []byte) []string {
+	var root any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil
+	}
+	if envelope, ok := root.(map[string]any); ok {
+		if data, ok := envelope["data"]; ok {
+			root = data
+		}
+		if page, ok := root.(map[string]any); ok {
+			if items, ok := page["items"]; ok {
+				root = items
+			} else if messages, ok := page["messages"]; ok {
+				root = messages
+			}
+		}
+	}
+	items, ok := root.([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, item := range items {
+		msg, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if !assistantMessage(msg) {
+			continue
+		}
+		for _, key := range []string{"parts", "content"} {
+			parts, _ := msg[key].([]any)
+			for _, part := range parts {
+				p, ok := part.(map[string]any)
+				if !ok {
+					continue
+				}
+				if kind, ok := p["type"].(string); ok && kind != "text" {
+					continue
+				}
+				if text, ok := p["text"].(string); ok && text != "" {
+					out = append(out, text)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// assistantMessage recognizes both discriminator styles: v1 role ("info"
+// nested or flat) and the v2 message tag type:"assistant".
+func assistantMessage(msg map[string]any) bool {
+	for _, key := range []string{"role", "type"} {
+		if tag, ok := msg[key].(string); ok && tag == "assistant" {
+			return true
+		}
+	}
+	if info, ok := msg["info"].(map[string]any); ok {
+		if role, ok := info["role"].(string); ok && role == "assistant" {
+			return true
+		}
+	}
+	return false
 }

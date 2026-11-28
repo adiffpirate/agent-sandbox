@@ -13,7 +13,7 @@ import (
 // TestRebuildFlow checks the running-sandbox guard, the stopAll rebuild job,
 // and that the next start recreates the overlay while keeping folder files.
 func TestRebuildFlow(t *testing.T) {
-	auditProcesses(t)
+	auditScenario(t)
 	ensureGolden(t)
 	sb, j := createSandboxWithJob(t, sandboxOptions{Name: "Rebuild Flow", Agent: "opencode"})
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {

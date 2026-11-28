@@ -13,7 +13,7 @@ import (
 // TestWhitelistRoundTrip proves the guest firewall only allows whitelisted
 // sites in `sites` mode, and that switching to `model-only` blocks both.
 func TestWhitelistRoundTrip(t *testing.T) {
-	auditProcesses(t)
+	auditScenario(t)
 	ensureGolden(t)
 	sb, j := createSandboxWithJob(t, sandboxOptions{
 		Name: "Whitelist E2E", Agent: "opencode",
@@ -55,7 +55,7 @@ func TestWhitelistRoundTrip(t *testing.T) {
 // TestResetDeleteSemantics checks that reset only wipes VM state, that a
 // non-purging delete keeps the shared folder, and that purge removes it.
 func TestResetDeleteSemantics(t *testing.T) {
-	auditProcesses(t)
+	auditScenario(t)
 	ensureGolden(t)
 	a, aJob := createSandboxWithJob(t, sandboxOptions{Name: "Reset Keep", Agent: "opencode"})
 	if done := waitJob(t, aJob.ID, vmJobTimeout); done.Status != "done" {
@@ -118,7 +118,7 @@ func TestResetDeleteSemantics(t *testing.T) {
 // The e2e daemon reads a link-time meminfo fixture of 6000 MB instead: one
 // 4 G VM fits 85% of it, two do not. No production budget logic is changed.
 func TestMemoryRefusalMessage(t *testing.T) {
-	auditProcesses(t)
+	auditScenario(t)
 	ensureGolden(t)
 	first, firstJob := createSandboxWithJob(t, sandboxOptions{
 		Name: "Memory First", Agent: "opencode", Memory: "4G",
@@ -150,7 +150,7 @@ func TestMemoryRefusalMessage(t *testing.T) {
 // backupFirst and restores it through restore-home, then starts the sandbox
 // again to read the marker back from the guest.
 func TestBackupRestoreRoundTrip(t *testing.T) {
-	auditProcesses(t)
+	auditScenario(t)
 	ensureGolden(t)
 	sb, j := createSandboxWithJob(t, sandboxOptions{Name: "Backup Restore", Agent: "opencode"})
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {

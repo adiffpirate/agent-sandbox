@@ -21,10 +21,20 @@ func TestMain(m *testing.M) {
 	}
 	if err := liveSetup(); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e setup failed:", err)
-		liveTeardown()
+		reportBusy(liveTeardown())
 		os.Exit(1)
 	}
 	code := m.Run()
-	liveTeardown()
+	busy := liveTeardown()
+	reportBusy(busy)
+	if code == 0 && len(busy) > 0 {
+		code = 1
+	}
 	os.Exit(code)
+}
+
+func reportBusy(busy []string) {
+	for _, problem := range busy {
+		fmt.Fprintln(os.Stderr, "e2e teardown port audit:", problem)
+	}
 }
