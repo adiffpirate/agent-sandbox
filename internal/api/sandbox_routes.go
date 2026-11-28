@@ -178,8 +178,9 @@ func (s *sandboxService) runJobForRestore(sb *sandbox.Sandbox, j *jobs.Job) erro
 	return s.bootJob(sb, j, st, false, true)
 }
 
-// bootJob is the shared tail of runJob and runJobForBackup. checkMemory is
-// false only for the post-stopAll agentless boots described above.
+// bootJob is the shared tail of runJob, runJobForBackup and runJobForRestore.
+// checkMemory is false only for the post-stopAll agentless boots described
+// above.
 func (s *sandboxService) bootJob(sb *sandbox.Sandbox, j *jobs.Job, st orchestrator.RunState, stopFirst, checkMemory bool) error {
 	if stopFirst {
 		j.AppendStep("Stopping previous instance")
