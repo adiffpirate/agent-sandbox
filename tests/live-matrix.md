@@ -40,9 +40,14 @@ edited by hand except the generated fixture's own `config.json`.
    with its own `-run` flag) can reuse the golden image; stale sandboxes are
    purged at setup and all fixture processes are killed at teardown.
 4. **Golden image preservation (production fix).** A failed rebuild now puts
-   the last valid qcow2 golden image back instead of deleting it; a bogus
+   the last valid qcow2 golden image back instead of deleting it; a malformed
    Hermes-webui pin is rejected on the host so the failure is fast and names
-   Hermes resolution rather than spending a full guest boot.
+   Hermes resolution rather than spending a full guest boot. A build killed
+   mid-flight keeps its stash safe too: the next build never clobbers a valid
+   `.previous` pair, quarantining unproven artefacts (a bare qemu-img overlay
+   is indistinguishable from a provisioned image by magic bytes alone, so
+   provisioning proof is the accompanying complete stamp) under a timestamped
+   `.crashed` suffix instead.
 5. **Unit-test leak guard (production-side fix).** `TestBuildRefusesWhileRunning`
    in `internal/api` was the api-package test whose service is wired with real
    default seams; a missed stub had let a real `build.Exec` boot qemu on slot 0
@@ -62,7 +67,14 @@ edited by hand except the generated fixture's own `config.json`.
    ignores the same chatter.
 8. **OpenCode V2 session shape.** `POST /session` answers
    `{"data":{"id":"ses_…"}}`; the agents scenario accepts that and the older
-   top-level `id`.
+   top-level `id`. The message list is shape-divergent too, which cost one
+   strict-mode re-run: the v2 page payload discriminates messages by
+   `type:"user"/"assistant"` inside `{"data":{"items":[…],"cursor":…}}`
+   with text in `content:[{type:"text",…}]`, while v1 uses
+   `[{info:{role},parts:[…]}]`. `assistantTexts` accepts both (plus the flat
+   v1 `{role,parts}` form), pinned by shape regressions in
+   `tests/e2e/parser_test.go`, and the failure path dumps the last raw
+   payload so any future drift is diagnosable from the retained log.
 9. **Operator audit trap.** The suite's stray-process audit (and the setup/
    teardown `killStateProcesses`) match any `/proc` cmdline containing the
    fixture state-dir path. A monitoring shell whose own command line embeds
@@ -77,9 +89,15 @@ edited by hand except the generated fixture's own `config.json`.
 - Failed rebuild deleted the last good golden image and its stamp, leaving
   `/api/state` without a usable image (commits 587e095, 5dc72b0; regressions
   in `internal/build/build_test.go`).
+- `preservePreviousGolden` deleted any existing `.previous` before rotating
+  the current image in, so a build killed mid-provision left its good image
+  one failed rebuild away from destruction — and the qcow2 magic-byte gate
+  cannot tell a bare qemu-img overlay from a provisioned image (commit
+  3a50ab8; regressions `TestBuildGoldenDoesNotClobberStashFromCrashedBuild`
+  and `TestPreservePreviousGoldenQuarantinesUnprovenImage`).
 - An invalid `hermesWebuiPin` was only noticed after a 40-minute guest boot;
-  pins are now validated on the host before provisioning (commit 587e095;
-  regression in `internal/build/pins_test.go`).
+  malformed pins are now rejected on the host before provisioning (commit
+  587e095; regression in `internal/build/download_test.go`).
 - SSH banner/footer chatter was concatenated into parsed guest values: Hermes
   install died with exit 127 and the one-agent invariant could read an empty
   unit status (commit c8d20e7; regressions `TestReadBuildInfoIgnoresSSHChatter`
@@ -92,19 +110,33 @@ edited by hand except the generated fixture's own `config.json`.
 
 | # | Scenario | Result | Duration | Notes |
 | --- | --- | --- | --- | --- |
-| 1 | `TestAPIBasics` | PASS | 0.00s | health, 401s, first-run flag, CSRF, bad name, stub model list |
-| 2 | `TestPortsStableAcrossTwoSandboxes` | PASS | 0.51s | distinct slot port families; ports stable across restart |
+| 1 | `TestAPIBasics` | PASS | 0.00s | health, 401s, first-run flag, CSRF, bad name, stub model list; re-run 2026-11-28 with the full scenario-end audit wired in (suite total 2.77s, slot sweep green) |
+| 2 | `TestPortsStableAcrossTwoSandboxes` | PASS | 52.64s | re-run 2026-11-28 after fixing its vacuity — the old 0.51s row was meaningless (no golden image, every job terminalised instantly, restart error tolerated); now `ensureGolden` plus three real boots (A hermes → stop → B opencode → stop → restart A), every job `done`; slot 0/1 port families disjoint; ports stable across the restart |
 | 3 | `TestBuildGoldenLive` | PASS | 152.56s | first run provisions the full golden image; every later scenario reuses it (re-run of this scenario then takes 0.01s); bogus-pin refusal names the Hermes tag resolution |
-| 4 | `TestRunBothAgentsRoundTrip` | PASS | 34.79s | Hermes `/health` 200, switch to OpenCode, PONG round trip through the stub LLM |
+| 4 | `TestRunBothAgentsRoundTrip` | PASS | 36.76s | Hermes `/health` 200, switch to OpenCode, prompt "PING" answered by an assistant-role message carrying the stub LLM's negative reply line (`stub-llm: no PONG in last user message`) — a real LLM round trip, not a self-fulfilling sentinel echo; 2026-11-28 strict re-run (the old 34.79s row predated the strict assertion) |
 | 5 | `TestWhitelistRoundTrip` | PASS | 55.52s | sites mode: github.com=200, example.com refused (curl exit 6); model-only blocks both |
 | 6 | `TestResetDeleteSemantics` | PASS | 31.08s | folder survives reset/keep; purge removes it |
 | 7 | `TestMemoryRefusalMessage` | PASS | 16.55s | refusal names "Memory First" and says Stop … first (meminfo fixture, see adaptation 1) |
 | 8 | `TestBackupRestoreRoundTrip` | PASS | 157.68s | marker in VM home survived reset(backupFirst)+restore-home; backup streamed via `guest.StreamOut`, restore via refuse-live → temp agentless boot → `CopyToVM` → extract → stop |
 | 9 | `TestRebuildFlow` | PASS | 167.48s | 409 `sandboxes_running` names the live sandbox; `stopAll` rebuild does the suite's second full provision; session overlay wiped, folder file kept, next start recreates a non-empty overlay |
 
-Every scenario ends with an explicit `/proc` audit: no process whose cmdline
-contains the fixture state dir may survive, and all six slot ports must be
-free again. The co-resident bash VM is outside that match and remains alive.
+Scenario-end audit (harness `auditScenario`, registered before any sandbox
+so it runs last via LIFO cleanups, and runs even when the scenario failed
+early): a `/proc` sweep — no process whose cmdline contains the fixture state
+dir may survive — plus a bind-probe sweep of all six port families for every
+registry slot (60 slot ports, 15 s grace each). Each created sandbox also
+gets its six ports re-probed right after its own stop+delete cleanup, and
+`TestMain`'s teardown re-runs the slot sweep and fails the run if any slot
+port is still bound. The co-resident bash VM's ports are outside the slot set
+and it remains alive.
+
+Audit coverage of the rows below: rows 1, 2 and 4 were re-run 2026-11-28 with
+this full port+process audit wired in. Rows 3 and 5–9 were recorded before
+the per-scenario port sweep existed — those runs did the `/proc` audit at
+scenario end (and row 2's old 0.51s duration was itself the vacuity the
+re-run fixed), and their slot ports were confirmed free by the full-suite
+teardown; the port-check addition does not invalidate those rows, but no
+per-scenario port sweep was recorded for them.
 
 Full-suite confirmation run (2026-11-28, after rows 8 and 9 went green):
 `E2E_LIVE=1 go test -count=1 -timeout 2400s ./tests/e2e/` →
