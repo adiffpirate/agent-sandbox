@@ -30,6 +30,17 @@ import (
 // DNS, connect, headers and body (the UI cannot wait longer than five seconds).
 const modelProbeTimeout = 5 * time.Second
 
+// buildMemoryFloorMB is the minimum MemAvailable a golden rebuild may run on.
+// internal/build boots its provisioning VM with "-m 4G" (see the bootArgs in
+// build.go); the ~600 MB headroom absorbs the control plane itself plus any
+// VM this Go registry cannot see (a co-resident bash control plane's sandbox
+// once turned a 3 G + 4 G + 4 G over-commit into an OOM kill). It is the one
+// place this budget is written down.
+const buildMemoryFloorMB = 4600
+
+// buildMemoryMessage is the operator-facing refusal when the floor fails.
+const buildMemoryMessage = "not enough free memory on this server to rebuild (about 4.6 GB free needed)."
+
 // serverService owns the server-wide routes and their injectable seams. The
 // sandbox service supplies the per-instance runner/boot/stop hooks so the
 // rebuild job can back up a live guest or temporarily boot a stopped one.
@@ -422,6 +433,17 @@ func (s *serverService) runBuild(j *jobs.Job, cfg *config.ServerConfig, backupFi
 	j.AppendStep("Preparing rebuild")
 	if s.reg == nil {
 		return errors.New("sandbox registry is not available")
+	}
+	// Gate first, before any backup, stop or boot: stopAllFn only owns
+	// Go-registry sandboxes, so a co-resident VM (e.g. the bash control
+	// plane's) can already hold the memory the 4 GiB build VM needs. A
+	// refusal here must leave every sandbox file exactly as it was.
+	avail, err := s.memAvailable()
+	if err != nil {
+		return fmt.Errorf("probe available memory before rebuild: %w", err)
+	}
+	if avail < buildMemoryFloorMB {
+		return errors.New(buildMemoryMessage)
 	}
 	sandboxes := s.reg.List()
 

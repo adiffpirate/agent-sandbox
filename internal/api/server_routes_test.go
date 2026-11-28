@@ -313,6 +313,72 @@ func TestBuildRefusesWhileRunning(t *testing.T) {
 	}
 }
 
+// TestBuildRefusedOnLowMemory: POST /api/server/build boots a 4 GiB build VM
+// that the Go registry cannot account for — a co-resident bash control
+// plane's sandbox already held 3 G once and the build VM OOM-killed it on this
+// 7.8 G host. runBuild must gate on the host memory probe BEFORE any backup,
+// stop or boot, fail the job with the operator-facing budget, and leave every
+// sandbox file untouched.
+func TestBuildRefusedOnLowMemory(t *testing.T) {
+	stateDir := t.TempDir()
+	reg, err := sandbox.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	sb, err := reg.Create("Live", "", sandbox.Settings{Agent: "opencode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandbox.PathsFor(stateDir, sb.ID)
+	if err := os.MkdirAll(p.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.SessionImage, []byte("overlay"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc := newSandboxService(Deps{Cfg: &config.ServerConfig{}, Reg: reg,
+		StateDir: stateDir, Jobs: jobs.NewManager()})
+	harness, h, mgr := newBuildHarness(t, svc.cfg, stateDir, reg, svc,
+		map[string]bool{p.Dir: true})
+
+	harness.memMB = buildMemoryFloorMB - 1 // just below the floor (4 GiB build VM + headroom)
+	rec := serverRequest(t, h, http.MethodPost, "/api/server/build",
+		map[string]any{"backupFirst": true, "stopAll": true})
+	responseCode(t, rec, http.StatusOK) // like every build failure, the refusal lives in the job
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitServerJob(t, mgr, resp.Job.ID)
+	if snap.Status != jobs.StatusError ||
+		!strings.Contains(snap.Error, "not enough free memory on this server to rebuild") {
+		t.Fatalf("low-memory build job = %+v, want the memory refusal", snap)
+	}
+	if !strings.Contains(snap.Error, "4.6 GB") {
+		t.Errorf("refusal does not state the needed budget: %q", snap.Error)
+	}
+	if events := harness.snapshot(); len(events) != 0 {
+		t.Fatalf("the refusal touched the machine before gating: %v", events)
+	}
+	if _, err := os.Stat(p.SessionImage); err != nil {
+		t.Errorf("session image vanished after the refusal: %v", err)
+	}
+
+	// Boundary: exactly the floor is accepted (>=, not >).
+	harness.memMB = buildMemoryFloorMB
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/build", map[string]any{"stopAll": true})
+	responseCode(t, rec, http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("build at exactly the floor = %+v, want done", snap)
+	}
+}
+
 // buildHarness wires a hermetic build service around a stub sandbox service.
 type buildHarness struct {
 	events     []string
@@ -321,6 +387,8 @@ type buildHarness struct {
 	buildErr   error
 	backupErr  error
 	blockBuild chan struct{}
+	memMB      int
+	memErr     error
 }
 
 func (b *buildHarness) add(event string) {
@@ -339,7 +407,9 @@ func newBuildHarness(t *testing.T, cfg *config.ServerConfig, stateDir string,
 	reg *sandbox.Registry, svc *sandboxService, running map[string]bool,
 ) (*buildHarness, http.Handler, *jobs.Manager) {
 	t.Helper()
-	b := &buildHarness{}
+	// Ample memory by default: the runBuild floor gate must not depend on
+	// the test host's real MemAvailable. Low-memory tests lower memMB.
+	b := &buildHarness{memMB: 64000}
 	// Leak guard: this harness must never fall through to the real build Exec
 	// seam (which would boot qemu on slot 0's port 2222 and outlive the test).
 	// A test that forgets to inject buildGoldenFn now fails loudly instead.
@@ -397,6 +467,11 @@ func newBuildHarness(t *testing.T, cfg *config.ServerConfig, stateDir string,
 				return b.buildErr
 			}
 			return build.WriteStamp(dir, build.Stamp{Builder: "go"})
+		},
+		memAvailable: func() (int, error) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			return b.memMB, b.memErr
 		},
 	}
 	h := NewHandler(Deps{
