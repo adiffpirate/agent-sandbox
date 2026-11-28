@@ -1,7 +1,6 @@
 package net
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
+	"github.com/adiffpirate/agent-sandbox/internal/vm"
 )
 
 // HostProxyScript is the quoted PYEOF heredoc from start_host_proxy, verbatim.
@@ -292,25 +292,14 @@ var (
 	hostProxySleep = time.Sleep
 )
 
-// proxyRunning mirrors bash is_running: a pidfile naming a live process means
-// the proxy is already up; a stale pidfile is removed like bash does.
+// proxyRunning reports whether a live host proxy owns the pidfile. It used to
+// mirror bash is_running's bare kill -0, but a recycled PID would keep the
+// 'sites' firewall DNATing guest egress to a port nothing listens on —
+// silently broken whitelist access. vm.Running instead validates
+// /proc/<pid>/cmdline for the host_proxy fragment, and deletes stale pidfiles
+// exactly like bash's rm after ESRCH. (internal/net → internal/vm is acyclic.)
 func proxyRunning(pidFile string) bool {
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		return false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		_ = os.Remove(pidFile)
-		return false
-	}
-	if err := syscall.Kill(pid, 0); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
-			_ = os.Remove(pidFile)
-		}
-		return false
-	}
-	return true
+	return vm.Running("host_proxy", pidFile)
 }
 
 // StartHostProxy writes the captured host CONNECT/DNS proxy and starts it as a

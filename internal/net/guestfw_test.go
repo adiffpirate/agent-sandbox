@@ -133,8 +133,11 @@ func TestStartHostProxyRejectsBusyPortAndSkipsLiveProxy(t *testing.T) {
 	}
 	_ = ln.Close()
 
-	// Live pidfile: bash skips start, and the port is not probed.
-	if err := os.WriteFile(p.HostProxyPID, []byte(strconv.Itoa(os.Getpid())+"\n"), 0600); err != nil {
+	// Live pidfile: bash skips start, and the port is not probed. The pid
+	// must belong to a process whose cmdline names host_proxy.py — a merely
+	// live pid is exactly the recycled-PID case that must NOT count.
+	livePID := startLiveHostProxy(t, t.TempDir())
+	if err := os.WriteFile(p.HostProxyPID, []byte(strconv.Itoa(livePID)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := StartHostProxy(p, sandbox.Ports{HostProxy: port}, nil); err != nil {
