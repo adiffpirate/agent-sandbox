@@ -163,6 +163,21 @@ func (s *sandboxService) runJobForBackup(sb *sandbox.Sandbox, j *jobs.Job) error
 	return s.bootJob(sb, j, st, false, false)
 }
 
+// runJobForRestore briefly boots a stopped sandbox without an agent so its
+// home can be restored (the restore-home route). Unlike runJobForBackup it
+// MUST enforce the memory budget too: the route only refuses the restore
+// TARGET being live, so other sandboxes can legitimately be running while
+// this temporary boot happens. It shares runJob's bootMu gate either way.
+func (s *sandboxService) runJobForRestore(sb *sandbox.Sandbox, j *jobs.Job) error {
+	j.AppendStep("Preparing VM")
+	st, err := s.runState(sb, j.Log)
+	if err != nil {
+		return err
+	}
+	st.StartAgent = nil
+	return s.bootJob(sb, j, st, false, true)
+}
+
 // bootJob is the shared tail of runJob and runJobForBackup. checkMemory is
 // false only for the post-stopAll agentless boots described above.
 func (s *sandboxService) bootJob(sb *sandbox.Sandbox, j *jobs.Job, st orchestrator.RunState, stopFirst, checkMemory bool) error {
@@ -663,13 +678,12 @@ func (h *handler) restoreHome(w http.ResponseWriter, r *http.Request) {
 	}
 	j := queueJob(w, h.svc.jobs, "restore", sb.ID, func(j *jobs.Job) error {
 		j.AppendStep("Booting temporary VM")
-		st, err := h.svc.runState(sb, j.Log)
-		if err != nil {
-			return err
-		}
-		// No agent: the restored home supplies it on the next normal start.
-		st.StartAgent = nil
-		if err := h.svc.run(sb, st); err != nil { // Run includes WaitSSH
+		// Same gated boot path as every other VM start: bootMu held and the
+		// memory budget evaluated against the live set (other sandboxes may
+		// run while this one is stopped — only its own liveness was refused
+		// above). No agent: the restored home supplies it on the next normal
+		// start. Run includes WaitSSH.
+		if err := h.svc.runJobForRestore(sb, j); err != nil {
 			return err
 		}
 		booted := true

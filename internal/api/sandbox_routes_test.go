@@ -829,3 +829,129 @@ func TestRestoreRouteRefusesLiveAndBootsTemporarily(t *testing.T) {
 		t.Fatalf("restore order = %q, want %q", got, want)
 	}
 }
+
+// TestRestoreTempBootHoldsBootMu: the restore route's temporary agentless
+// boot must go through the same bootMu gate as runJobForBackup and every
+// start, so it cannot race another VM's pidfile or shared firmware.
+func TestRestoreTempBootHoldsBootMu(t *testing.T) {
+	svc, h, _, dir := newTestService(t)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandbox.PathsFor(dir, sb.ID)
+	if err := os.MkdirAll(p.HomeBackups, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.HomeBackups, "home.tar.gz"), []byte("TAR"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	booting := make(chan struct{})
+	muHeld := make(chan struct{})
+	svc.run = func(_ *sandbox.Sandbox, st orchestrator.RunState) error {
+		if st.StartAgent != nil {
+			t.Error("restore temporary boot must be agentless")
+		}
+		close(booting)
+		go func() {
+			bootMu.Lock()
+			close(muHeld)
+			bootMu.Unlock()
+		}()
+		<-release
+		return nil
+	}
+
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/restore-home",
+		map[string]any{"file": "home.tar.gz"})
+	if code != http.StatusOK {
+		t.Fatalf("restore = %d %s", code, body)
+	}
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-booting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("restore temporary boot never started")
+	}
+	select {
+	case <-muHeld:
+		t.Fatal("bootMu was free during the restore temporary boot")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-muHeld:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bootMu was never released after the restore temporary boot")
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("restore job = %#v, want done", snap)
+	}
+}
+
+// TestRestoreRefusedUnderMemoryBudget: unlike the rebuild's post-stopAll
+// temp boots, restore can run while other sandboxes are live (only the
+// restore target's own liveness is refused), so its temporary boot must
+// pass the same CanStart budget as a normal start before booting.
+func TestRestoreRefusedUnderMemoryBudget(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	target, err := svc.reg.Create("Restore Target", "", sandbox.Settings{Agent: "opencode", Memory: "4G"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	neighbor, err := svc.reg.Create("Neighbor", "", sandbox.Settings{Agent: "opencode", Memory: "4G"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandbox.PathsFor(dir, target.ID)
+	if err := os.MkdirAll(p.HomeBackups, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.HomeBackups, "home.tar.gz"), []byte("TAR"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, neighbor.ID).Dir] = true
+	ops.memMB = 6000 // one 4G VM fits 85%; the neighbor plus this temp boot do not
+
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+target.ID+"/restore-home",
+		map[string]any{"file": "home.tar.gz"})
+	if code != http.StatusOK {
+		t.Fatalf("restore = %d %s", code, body)
+	}
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitRouteJob(t, svc, resp.Job.ID)
+	if snap.Status != jobs.StatusError || !strings.Contains(snap.Error, "not enough free memory") ||
+		!strings.Contains(snap.Error, "Neighbor") {
+		t.Fatalf("restore under budget pressure = %#v, want a CanStart refusal naming Neighbor", snap)
+	}
+	if ops.runs != 0 || ops.stops != 0 {
+		t.Errorf("refused restore booted (runs=%d) or stopped (stops=%d) a VM", ops.runs, ops.stops)
+	}
+
+	ops.memMB = 100000
+	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes/"+target.ID+"/restore-home",
+		map[string]any{"file": "home.tar.gz"})
+	if code != http.StatusOK {
+		t.Fatalf("restore with budget = %d %s", code, body)
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("restore with budget = %#v, want done", snap)
+	}
+	if ops.runs != 1 || ops.startAgent != 0 {
+		t.Errorf("restore temp boot wiring: runs=%d startAgent=%d, want 1/0", ops.runs, ops.startAgent)
+	}
+}
