@@ -1,0 +1,116 @@
+# Live E2E matrix — Go control-plane core
+
+All scenarios run on this machine (`feat/web-ui-replaces-cli`) with
+`E2E_LIVE=1 go test -count=1 -v -timeout 2400s -run <scenario> ./tests/e2e/`.
+The suite is a no-op with a printed reason unless `E2E_LIVE=1` is set (and is
+also skipped under `-short`). Stdlib-only harness; no production config is
+edited by hand except the generated fixture's own `config.json`.
+
+## Environment facts (prepared by the controller; no install commands needed)
+
+| Fact | Value on this host |
+| --- | --- |
+| KVM | `/dev/kvm` is `rw` for the agent user (uid 1001, groups `agent`, `kvm`) |
+| virtiofsd | `/usr/libexec/virtiofsd` plus `/usr/lib/qemu/virtiofsd` symlink |
+| OCI registry | `~/.local/bin/registry` (executable) |
+| uid mapping | `/usr/bin/newuidmap` present |
+| UEFI firmware | `/usr/share/OVMF/OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` |
+| ISO tool | `xorriso` (`genisoimage`/`mkisofs` are absent) |
+| Co-resident bash VM | `inst-6ae3f257` on ports 2937/19805/5715/12149/14715 — **never touched** |
+| Occupied LLM port | 8080 is held by an existing `python3 tests/dev/stub-llm.py` stub — the harness picks its own free port and writes it into `ModelPort` |
+| Base image | `~/.local/share/agent-sandbox/vm-base-image.qcow2` (248 MB, valid qcow2) — copied into the fixture state dir to skip the download |
+| Host memory | ~4.27 GB `MemAvailable` with the bash VM using 3 G; host total 7.8 GB |
+| Disk | `/tmp` is a 2.3 GB tmpfs, so the fixture state dir lives at `~/.local/share/agent-sandbox-e2e-live` (real disk, 79 GB free) |
+| E2E ports | slot bases 2222/11434/9090/19090/5000/14000 were verified free |
+
+## Adaptations made for this machine
+
+1. **Memory budget fixture.** With 4.27 GB available, `CanStart`'s 85% rule
+   (4096 MB > 0.85 × 4271 MB) refuses even a first 4 G VM. The original brief's
+   8 G-twice variant refuses the first start for the same reason. The e2e
+   daemon is therefore built with
+   `-ldflags -X github.com/adiffpirate/agent-sandbox/internal/vm.memInfoPath=<fixture>`
+   where the fixture says `MemAvailable: 6144000 kB`. One 4 G VM fits 85% of
+   6000 MB; a second does not, so `TestMemoryRefusalMessage` still proves the
+   "Stop <name> first." message against the real production `CanStart` code.
+   No runtime flag or environment variable changes the production budget.
+2. **Base image reuse.** The cached base image is copied into the fixture's
+   state dir; `BuildGolden` still provisions a fresh golden VM from it.
+3. **Fixture reuse.** The state dir has a stable path so each scenario (run
+   with its own `-run` flag) can reuse the golden image; stale sandboxes are
+   purged at setup and all fixture processes are killed at teardown.
+4. **Golden image preservation (production fix).** A failed rebuild now puts
+   the last valid qcow2 golden image back instead of deleting it; a bogus
+   Hermes-webui pin is rejected on the host so the failure is fast and names
+   Hermes resolution rather than spending a full guest boot.
+5. **Unit-test leak guard (production-side fix).** `TestBuildRefusesWhileRunning`
+   in `internal/api` was the api-package test whose service is wired with real
+   default seams; a missed stub had let a real `build.Exec` boot qemu on slot 0
+   (port 2222) and outlive the test. `newBuildHarness` now overrides `build.Exec`
+   with a failing guard (restored via `t.Cleanup`), so an unstubbed test fails
+   instead of leaking a VM. The controller killed the leaked qemu; the harness
+   never touched the bash VM.
+6. **Create already boots.** `POST /api/sandboxes` queues the boot job itself,
+   so a follow-up `start` returns 409 `job_running`. The harness uses
+   `createSandboxWithJob` and waits on the create job everywhere a booted VM
+   is needed.
+7. **SSH output chatter.** The SSH transport returns stdout+stderr combined, so
+   OpenSSH's "Permanently added …" banner and the PTY "Connection to … closed."
+   footer surround command output (and used to poison the parsed Hermes
+   build-info path, exit 127 — fixed in production by `parsedValue`, commit
+   c8d20e7). The harness parses guest statuses with `guestHTTPStatus`, which
+   ignores the same chatter.
+8. **OpenCode V2 session shape.** `POST /session` answers
+   `{"data":{"id":"ses_…"}}`; the agents scenario accepts that and the older
+   top-level `id`.
+9. **Operator audit trap.** The suite's stray-process audit (and the setup/
+   teardown `killStateProcesses`) match any `/proc` cmdline containing the
+   fixture state-dir path. A monitoring shell whose own command line embeds
+   that path (e.g. `tail …/<state-dir>/build-serial.log`) is therefore caught
+   as a "leftover process" (or SIGKILLed). One `TestRebuildFlow` run failed
+   exactly this way at 177.29s with the scenario itself complete; the rerun
+   passed. While the suite runs, monitor only via the harness log copies under
+   `/tmp/opencode/e2e-live-logs` and never type the state-dir path literally.
+
+## Production bugs found by the live run (fixed with unit regressions)
+
+- Failed rebuild deleted the last good golden image and its stamp, leaving
+  `/api/state` without a usable image (commits 587e095, 5dc72b0; regressions
+  in `internal/build/build_test.go`).
+- An invalid `hermesWebuiPin` was only noticed after a 40-minute guest boot;
+  pins are now validated on the host before provisioning (commit 587e095;
+  regression in `internal/build/pins_test.go`).
+- SSH banner/footer chatter was concatenated into parsed guest values: Hermes
+  install died with exit 127 and the one-agent invariant could read an empty
+  unit status (commit c8d20e7; regressions `TestReadBuildInfoIgnoresSSHChatter`
+  and `TestEnsureAgentDownSeesActiveThroughSSHChatter`).
+- `TestBuildRefusesWhileRunning` leaked a real qemu on port 2222; the api
+  package's build harness seam now fails closed on an unstubbed Exec
+  (commit 587e095).
+
+## Results
+
+| # | Scenario | Result | Duration | Notes |
+| --- | --- | --- | --- | --- |
+| 1 | `TestAPIBasics` | PASS | 0.00s | health, 401s, first-run flag, CSRF, bad name, stub model list |
+| 2 | `TestPortsStableAcrossTwoSandboxes` | PASS | 0.51s | distinct slot port families; ports stable across restart |
+| 3 | `TestBuildGoldenLive` | PASS | 152.56s | first run provisions the full golden image; every later scenario reuses it (re-run of this scenario then takes 0.01s); bogus-pin refusal names the Hermes tag resolution |
+| 4 | `TestRunBothAgentsRoundTrip` | PASS | 34.79s | Hermes `/health` 200, switch to OpenCode, PONG round trip through the stub LLM |
+| 5 | `TestWhitelistRoundTrip` | PASS | 55.52s | sites mode: github.com=200, example.com refused (curl exit 6); model-only blocks both |
+| 6 | `TestResetDeleteSemantics` | PASS | 31.08s | folder survives reset/keep; purge removes it |
+| 7 | `TestMemoryRefusalMessage` | PASS | 16.55s | refusal names "Memory First" and says Stop … first (meminfo fixture, see adaptation 1) |
+| 8 | `TestBackupRestoreRoundTrip` | PASS | 157.68s | marker in VM home survived reset(backupFirst)+restore-home; backup streamed via `guest.StreamOut`, restore via refuse-live → temp agentless boot → `CopyToVM` → extract → stop |
+| 9 | `TestRebuildFlow` | PASS | 167.48s | 409 `sandboxes_running` names the live sandbox; `stopAll` rebuild does the suite's second full provision; session overlay wiped, folder file kept, next start recreates a non-empty overlay |
+
+Every scenario ends with an explicit `/proc` audit: no process whose cmdline
+contains the fixture state dir may survive, and all six slot ports must be
+free again. The co-resident bash VM is outside that match and remains alive.
+
+Full-suite confirmation run (2026-11-28, after rows 8 and 9 went green):
+`E2E_LIVE=1 go test -count=1 -timeout 2400s ./tests/e2e/` →
+`ok github.com/adiffpirate/agent-sandbox/tests/e2e 504.248s` — all 9
+scenarios green in one process, golden image reused for every scenario except
+the rebuild flow's deliberate second provision. Teardown audits confirmed:
+no qemu/virtiofsd/fixture-haproxy left (only the host's own system haproxy
+master/worker from `/etc/haproxy/haproxy.cfg` remains, as it did before the
+suite), all slot-base ports free, bash VM untouched.
