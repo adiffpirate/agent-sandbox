@@ -112,13 +112,13 @@ edited by hand except the generated fixture's own `config.json`.
 | --- | --- | --- | --- | --- |
 | 1 | `TestAPIBasics` | PASS | 0.00s | health, 401s, first-run flag, CSRF, bad name, stub model list; re-run 2026-11-28 with the full scenario-end audit wired in (suite total 2.77s, slot sweep green) |
 | 2 | `TestPortsStableAcrossTwoSandboxes` | PASS | 52.64s | re-run 2026-11-28 after fixing its vacuity — the old 0.51s row was meaningless (no golden image, every job terminalised instantly, restart error tolerated); now `ensureGolden` plus three real boots (A hermes → stop → B opencode → stop → restart A), every job `done`; slot 0/1 port families disjoint; ports stable across the restart |
-| 3 | `TestBuildGoldenLive` | PASS | 152.56s | first run provisions the full golden image; every later scenario reuses it (re-run of this scenario then takes 0.01s); bogus-pin refusal names the Hermes tag resolution |
+| 3 | `TestBuildGoldenLive` | PASS | 152.56s | first run provisions the full golden image; every later scenario reuses it (re-run of this scenario then takes 0.01s); bogus-pin refusal names the Hermes tag resolution; post-fix re-run 2026-11-28: PASS 0.01s on the reuse path with the build gate active (6.0 GB free) — the full-provision path post-fix is row 9 |
 | 4 | `TestRunBothAgentsRoundTrip` | PASS | 36.76s | Hermes `/health` 200, switch to OpenCode, prompt "PING" answered by an assistant-role message carrying the stub LLM's negative reply line (`stub-llm: no PONG in last user message`) — a real LLM round trip, not a self-fulfilling sentinel echo; 2026-11-28 strict re-run (the old 34.79s row predated the strict assertion) |
 | 5 | `TestWhitelistRoundTrip` | PASS | 55.52s | sites mode: github.com=200, example.com refused (curl exit 6); model-only blocks both |
 | 6 | `TestResetDeleteSemantics` | PASS | 31.08s | folder survives reset/keep; purge removes it |
 | 7 | `TestMemoryRefusalMessage` | PASS | 16.55s | refusal names "Memory First" and says Stop … first (meminfo fixture, see adaptation 1) |
-| 8 | `TestBackupRestoreRoundTrip` | PASS | 157.68s | marker in VM home survived reset(backupFirst)+restore-home; backup streamed via `guest.StreamOut`, restore via refuse-live → temp agentless boot → `CopyToVM` → extract → stop |
-| 9 | `TestRebuildFlow` | PASS | 167.48s | 409 `sandboxes_running` names the live sandbox; `stopAll` rebuild does the suite's second full provision; session overlay wiped, folder file kept, next start recreates a non-empty overlay |
+| 8 | `TestBackupRestoreRoundTrip` | PASS | 157.68s | marker in VM home survived reset(backupFirst)+restore-home; backup streamed via `guest.StreamOut`, restore via refuse-live → temp agentless boot → `CopyToVM` → extract → stop. Post-fix live re-runs (2026-11-28, 3 attempts) could not complete on this host: each ended in a kernel OOM (journald result `oom-kill`) during the backup/restore tar-streaming phase while a 4 G agent-sandbox filled its guest — forensics under "Known host side effect"; the restore boot-gate change itself is unit-regressed (final-review fix report) |
+| 9 | `TestRebuildFlow` | PASS | 170.07s | re-run 2026-11-28 after the final-review fixes (the row's first full build+boot with the gate in place; pre-fix 167.48s): the build's memory gate passed at 6.0 GB free before any backup/stop/boot; 409 `sandboxes_running` names the live sandbox; `stopAll` rebuild does the suite's second full provision; session overlay wiped, folder file kept, next start recreates a non-empty overlay |
 
 Scenario-end audit (harness `auditScenario`, registered before any sandbox
 so it runs last via LIFO cleanups, and runs even when the scenario failed
@@ -158,3 +158,16 @@ restarted with `./agent-sandbox run` in its project directory. The Go side
 can no longer cause this: `POST /api/server/build` now gates on
 `vm.MemAvailableMB() >= 4600 MB` (`buildMemoryFloorMB`, internal/api) before
 any backup, stop or boot.
+
+The 2026-11-28 post-fix re-runs refined that picture. This host has no swap
+at all and a ~1.8 G resident baseline (OpenCode, docker, system), so scenario
+8's 4 G agent-sandbox — whose guest home grows to gigabytes of opencode data —
+plus the tar streams of `reset(backupFirst)` and `restore-home` (dirty page
+cache, invisible to per-process RSS) exhaust `MemAvailable` mid-job: three
+consecutive runs died in that phase with journald result `oom-kill` under a
+2 s RSS/avail sampler (host evidence at `/tmp/opencode/e2e-sampler2.log`,
+`avail` 6048→79 MB in 90 s, then 3559→34 MB in the restore phase). Boot-time
+budget checks cannot see streaming-cache pressure that lands after the VM is
+up; recorded as a Plan C production finding (per-VM overhead allowance in the
+budget, and host-sizing guidance: the 4 G preset wants a ≥10 G host with no
+swap).
