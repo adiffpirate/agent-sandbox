@@ -552,6 +552,98 @@ func TestBuildGoldenLogsGoldenRemovalFailure(t *testing.T) {
 	}
 }
 
+// TestBuildGoldenDoesNotClobberStashFromCrashedBuild is the review scenario:
+// a build killed mid-provision never ran its finalizer, so the last good image
+// sits in the .previous stash while a half-built qcow2 overlay (valid magic,
+// no stamp) occupies the live path. A failing rebuild must put the good image
+// back live and quarantine the half-built one under .crashed, never rotate the
+// overlay into .previous over the stash.
+func TestBuildGoldenDoesNotClobberStashFromCrashedBuild(t *testing.T) {
+	f := newGoldenFixture(t, qemuWithSerial("cloud-init: Failed to run module\n"))
+	good := []byte{'Q', 'F', 'I', 0xfb, 'g', 'o', 'o', 'd'}
+	halfBuilt := []byte{'Q', 'F', 'I', 0xfb, 'h', 'a', 'l', 'f'}
+	if err := os.WriteFile(f.golden+".previous", good, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStamp(f.stateDir, Stamp{Builder: "go", Hermes: "1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.stamp, f.stamp+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.golden, halfBuilt, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := BuildGolden(context.Background(), f.cfg, f.stateDir, f.logf, nil, f.pflash)
+	if !errors.Is(err, ErrNoProvisionMarker) {
+		t.Fatalf("err = %v, want ErrNoProvisionMarker", err)
+	}
+	got, readErr := os.ReadFile(f.golden)
+	if readErr != nil || !bytes.Equal(got, good) {
+		t.Fatalf("stashed good image was not put back live: got %q, err %v", got, readErr)
+	}
+	if _, statErr := os.Stat(f.golden + ".previous"); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("stash survived the restore: %v", statErr)
+	}
+	if _, statErr := os.Stat(f.stamp + ".previous"); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("stashed stamp survived the restore: %v", statErr)
+	}
+	stamp, stampErr := ReadStamp(f.stateDir)
+	if stampErr != nil || !stamp.BuiltByGo() || stamp.Hermes != "1.2.3" {
+		t.Errorf("live stamp not restored from the stash: %+v, %v", stamp, stampErr)
+	}
+	quarantined, globErr := filepath.Glob(f.golden + ".crashed*")
+	if globErr != nil || len(quarantined) != 1 {
+		t.Fatalf("want exactly one quarantined overlay, got %v (%v)", quarantined, globErr)
+	}
+	if content, _ := os.ReadFile(quarantined[0]); !bytes.Equal(content, halfBuilt) {
+		t.Errorf("quarantine %s holds %q, want the half-built overlay", quarantined[0], content)
+	}
+	if !strings.Contains(strings.Join(f.logs, "\n"), "Quarantined unproven build artefact "+f.golden) {
+		t.Errorf("logs do not name the quarantined overlay: %v", f.logs)
+	}
+}
+
+// TestPreservePreviousGoldenQuarantinesUnprovenImage: qcow2 magic alone must
+// not qualify an image for the .previous stash. With no complete live stamp,
+// the image is a bare qemu-img overlay; after a failed build it must sit under
+// .crashed, never restored into the live path.
+func TestPreservePreviousGoldenQuarantinesUnprovenImage(t *testing.T) {
+	dir := t.TempDir()
+	golden := filepath.Join(dir, goldenImageName)
+	stamp := filepath.Join(dir, stampFile)
+	halfBuilt := []byte{'Q', 'F', 'I', 0xfb, 'h', 'a', 'l', 'f'}
+	if err := os.WriteFile(golden, halfBuilt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	finish := preservePreviousGolden(golden, stamp, func(s string) { logs = append(logs, s) })
+
+	// The build proceeds (qemu-img re-creates the live overlay) and fails.
+	if err := os.WriteFile(golden, []byte("fresh overlay"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finish(false)
+
+	if _, err := os.Stat(golden); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the failed build left a live image: %v", err)
+	}
+	if _, err := os.Stat(golden + ".previous"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an unproven image was stashed as .previous: %v", err)
+	}
+	quarantined, err := filepath.Glob(golden + ".crashed*")
+	if err != nil || len(quarantined) != 1 {
+		t.Fatalf("want exactly one quarantined overlay, got %v (%v)", quarantined, err)
+	}
+	if content, _ := os.ReadFile(quarantined[0]); !bytes.Equal(content, halfBuilt) {
+		t.Errorf("quarantine holds %q, want the unproven overlay", content)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "Quarantined unproven build artefact "+golden) {
+		t.Errorf("logs do not name the quarantine: %v", logs)
+	}
+}
+
 func contains(args []string, want string) bool { return indexOf(args, want) >= 0 }
 
 func indexOf(args []string, want string) int {

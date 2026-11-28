@@ -23,7 +23,13 @@ type Stamp struct {
 
 // ReadStamp parses <stateDir>/vm-image.stamp.
 func ReadStamp(stateDir string) (Stamp, error) {
-	data, err := os.ReadFile(filepath.Join(stateDir, stampFile))
+	return ReadStampFile(filepath.Join(stateDir, stampFile))
+}
+
+// ReadStampFile parses one stamp file at an exact path, so callers can check
+// the vm-image.stamp.previous stash that preservePreviousGolden creates.
+func ReadStampFile(path string) (Stamp, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Stamp{}, err
 	}

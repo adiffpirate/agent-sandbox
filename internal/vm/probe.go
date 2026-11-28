@@ -3,7 +3,6 @@ package vm
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,11 +101,12 @@ func InstanceRunning(instanceDir string) bool {
 var memInfoPath = "/proc/meminfo"
 
 // MemAvailableMB returns the available host memory in MiB, read from the
-// MemAvailable line of the host's meminfo file.
+// MemAvailable line of the host's meminfo file. Errors name the path actually
+// read, which matters when the link-time seam points at a fixture.
 func MemAvailableMB() (int, error) {
 	f, err := os.Open(memInfoPath)
 	if err != nil {
-		return 0, fmt.Errorf("read /proc/meminfo: %w", err)
+		return 0, fmt.Errorf("read %s: %w", memInfoPath, err)
 	}
 	defer f.Close()
 
@@ -123,7 +123,7 @@ func MemAvailableMB() (int, error) {
 		return int(kb / 1024), nil
 	}
 	if err := scanner.Err(); err != nil {
-		return 0, fmt.Errorf("read /proc/meminfo: %w", err)
+		return 0, fmt.Errorf("read %s: %w", memInfoPath, err)
 	}
-	return 0, errors.New("MemAvailable missing from /proc/meminfo")
+	return 0, fmt.Errorf("MemAvailable missing from %s", memInfoPath)
 }

@@ -102,41 +102,79 @@ func pflashFiles(pflash []string) []string {
 	return files
 }
 
-// preservePreviousGolden sets aside a valid qcow2 golden image and its matching
-// stamp before the clean step and returns a single finalizer: on success the
-// old copies are discarded, on failure the half-built image is removed and the
-// old copies are put back. Restoring the stamp matters because /api/state uses
-// it to report whether a usable image exists. Invalid old artefacts (the unit
-// fixtures write "stale" there) are left to the clean step.
+// preservePreviousGolden protects a valid qcow2 golden image and its matching
+// stamp from the clean step and returns a single finalizer: on success the old
+// copies are discarded, on failure the half-built image is removed and the old
+// copies are put back. Restoring the stamp matters because /api/state uses it
+// to report whether a usable image exists.
+//
+// The qcow2 magic bytes alone cannot tell a provisioned image from a bare
+// qemu-img overlay that was merely created — both carry valid magic. Build
+// Golden calls this BEFORE the clean step deletes the old stamp, so a live
+// image plus a live complete stamp together prove a provisioned image; an
+// image without a matching complete stamp is unproven. A build killed mid-
+// flight never ran its finalizer, leaving the last good image stashed under
+// .previous and a half-built overlay in the live path. The next build must
+// not clobber that stash: it quarantines the unproven live artefacts under a
+// timestamped .crashed suffix instead, and a failure puts the stash back.
+// Unproven artefacts that are not even qcow2 (the stale files the unit
+// fixtures write) are removed from the live path, as the clean step did before.
 func preservePreviousGolden(golden, stamp string, emit func(string)) func(bool) {
 	type saved struct{ from, to string }
-	var kept []saved
-	_ = os.Remove(golden + ".previous")
-	_ = os.Remove(stamp + ".previous")
+	var kept []saved // good artefacts parked at .to; the finalizer owns them
 
-	f, err := os.Open(golden)
-	if err == nil {
-		magic := make([]byte, len(qcow2Magic))
-		_, readErr := io.ReadFull(f, magic)
-		_ = f.Close()
-		if readErr == nil && bytes.Equal(magic, qcow2Magic) {
+	// clearUnproven moves one path out of the live position: a file that at
+	// least looks like a qcow2 image is quarantined with an RFC3339-style
+	// suffix for the operator to inspect, anything else is a stale artefact
+	// and is deleted. Quarantined files are never restored as the golden.
+	clearUnproven := func(path string) {
+		if _, err := os.Stat(path); err != nil {
+			return
+		}
+		if hasQCOW2Magic(path) {
+			quarantine := path + ".crashed" + time.Now().UTC().Format("20060102T150405Z")
+			if err := os.Rename(path, quarantine); err != nil {
+				emit("Could not quarantine unproven artefact " + path + ": " + err.Error())
+				return
+			}
+			emit("Quarantined unproven build artefact " + path + " as " + quarantine)
+			return
+		}
+		_ = os.Remove(path)
+	}
+
+	if hasQCOW2Magic(golden+".previous") && completeStampAt(stamp+".previous") {
+		// A crashed earlier build already stashed the last good image and its
+		// stamp. Never clobber that stash; whatever sits in the live paths is
+		// by definition unproven residue from the crash, so quarantine it and
+		// treat the existing stash as the artefacts to put back on failure.
+		clearUnproven(golden)
+		clearUnproven(stamp)
+		kept = append(kept, saved{golden, golden + ".previous"}, saved{stamp, stamp + ".previous"})
+	} else {
+		// No provable stash in place. An unprovable old stash gets the same
+		// quarantine-or-delete treatment, then the live image rotates in only
+		// if it proves itself: qcow2 magic AND a still-present complete stamp.
+		clearUnproven(golden + ".previous")
+		_ = os.Remove(stamp + ".previous") // stale stashed stamps carry no value
+		if hasQCOW2Magic(golden) && completeStampAt(stamp) {
 			kept = append(kept, saved{golden, golden + ".previous"})
+		} else {
+			clearUnproven(golden)
 		}
-	}
-	// Only a complete stamp (builder + Hermes version) describes a usable
-	// image; a truncated or stale file must not be resurrected after failure.
-	if old, err := ReadStamp(filepath.Dir(stamp)); err == nil && old.BuiltByGo() && old.HasHermes() {
-		kept = append(kept, saved{stamp, stamp + ".previous"})
-	}
-	moved := make([]saved, 0, len(kept))
-	for _, k := range kept {
-		if err := os.Rename(k.from, k.to); err != nil {
-			emit("Could not preserve previous artefact: " + err.Error())
-			break
+		if completeStampAt(stamp) {
+			kept = append(kept, saved{stamp, stamp + ".previous"})
 		}
-		moved = append(moved, k)
+		moved := make([]saved, 0, len(kept))
+		for _, k := range kept {
+			if err := os.Rename(k.from, k.to); err != nil {
+				emit("Could not preserve previous artefact: " + err.Error())
+				break
+			}
+			moved = append(moved, k)
+		}
+		kept = moved
 	}
-	kept = moved
 	return func(success bool) {
 		if success {
 			for _, k := range kept {
@@ -153,6 +191,26 @@ func preservePreviousGolden(golden, stamp string, emit func(string)) func(bool) 
 			}
 		}
 	}
+}
+
+// hasQCOW2Magic reports whether path exists and starts with the qcow2 magic
+// bytes — necessary but not sufficient to call an image provisioned.
+func hasQCOW2Magic(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	magic := make([]byte, len(qcow2Magic))
+	_, readErr := io.ReadFull(f, magic)
+	return readErr == nil && bytes.Equal(magic, qcow2Magic)
+}
+
+// completeStampAt reports whether the stamp file at path describes a usable
+// Go-built image (builder=go plus a Hermes version).
+func completeStampAt(path string) bool {
+	s, err := ReadStampFile(path)
+	return err == nil && s.BuiltByGo() && s.HasHermes()
 }
 
 // BuildGolden rebuilds the golden image against cfg. It stops every running

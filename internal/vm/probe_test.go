@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -72,6 +73,14 @@ func TestMemAvailableMBUsesMemInfoPath(t *testing.T) {
 	}
 	if got != 5859 { // 6000123 / 1024, matching production's integer conversion
 		t.Fatalf("MemAvailableMB = %d, want 5859", got)
+	}
+
+	// With the seam overridden, the error text must name the file actually
+	// read, not the hardcoded /proc/meminfo.
+	missing := filepath.Join(t.TempDir(), "meminfo-missing")
+	memInfoPath = missing
+	if _, err := MemAvailableMB(); err == nil || !strings.Contains(err.Error(), "read "+missing) {
+		t.Errorf("error for seam path %s = %v, want it to name the path", missing, err)
 	}
 }
 
