@@ -201,14 +201,16 @@ export function renderSandbox(ctx, params) {
           }
           return;
         }
-        if (job.kind === "rotate-password") {
-          // done: the POST never carried the password, so the card points at
-          // a fresh Reveal. error (say, the bounce's boot failed): the
-          // server's own sentence — Reveal shows the true env either way,
-          // because it always re-GETs.
-          if (snap.status === "done") pwLine = "New password set. Reveal to see it.";
-        } else if (snap.status === "error") {
+        // Review I-1: the error sentence fires for EVERY job kind,
+        // rotate-password included — a failed rotate (the bounce's boot died
+        // but the secret was already rewritten) must not be silent. The
+        // done line only rides rotate-password: the POST never carried the
+        // password, so the card points at a fresh Reveal; Reveal shows the
+        // true env either way, because it always re-GETs.
+        if (snap.status === "error") {
           toast(snap.error || "The server reported an error while working on this sandbox.");
+        } else if (job.kind === "rotate-password") {
+          pwLine = "New password set. Reveal to see it.";
         }
         refresh();
       }
@@ -476,18 +478,24 @@ export function renderSandbox(ctx, params) {
     }).card);
 
     // 3 · Address — the browser-host-built URL, shown selectable, Copy with
-    // an honest word when the browser refuses (insecure origin).
+    // an honest word when the browser refuses (insecure origin). Review M-3:
+    // the honest sentence gets its OWN line — "select the address and copy
+    // it by hand" only works while the address itself stays rendered.
+    const addrLine = el("p", "result-line is-muted");
+    addrLine.hidden = true;
     const addressCard = mgmtCard({
       icon: "plug",
       title: "Address",
       desc: port ? agentUrl(port) : "",
+      extra: addrLine,
     });
     const copyAddress = actionButton("Copy", async () => {
       copyAddress.disabled = true;
       const ok = await copyText(port ? agentUrl(port) : "");
-      addressCard.descNode.textContent = ok
+      addrLine.textContent = ok
         ? "Address copied."
         : "This browser cannot copy from an insecure page. Select the address and copy it by hand.";
+      addrLine.hidden = false;
       copyAddress.disabled = false;
     }, !port);
     addressCard.card.appendChild(copyAddress);

@@ -13,6 +13,12 @@
        (the 409 sentence included) land in `line` verbatim, acceptance
        closes the modal and lets the page's strip narrate the job.
 
+   Review M-2 (wiring hardening): every action button is built as a NODE,
+   its listener attached before it is handed to openModal, and the verb
+   handlers reference their own node directly (for disabling) — nothing is
+   looked up by position inside the mounted modal, so a future action-order
+   change cannot silently wire the wrong verb.
+
    XSS house rule as everywhere: strings (names, domains, image names,
    server sentences) enter the DOM through el()/textContent only.
 
@@ -56,14 +62,6 @@ function button(label, variant) {
   return node;
 }
 
-// Wire the [Cancel, act] pair returned from actions: [] selectors.
-function wireActions(handle, pairs) {
-  const buttons = handle.node.querySelectorAll(".modal-actions .btn");
-  pairs.forEach((onClick, index) => {
-    if (buttons[index]) buttons[index].addEventListener("click", onClick);
-  });
-}
-
 export function createSandboxModals(page) {
   let modelProbe = null; // null = not loaded; else {manual, models, note}
   let modelLoading = false;
@@ -100,25 +98,26 @@ export function createSandboxModals(page) {
     }
     redraw();
 
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const save = button("Save", "btn-outline");
+    save.addEventListener("click", () => {
+      if (draft.networkMode === "sites" && draft.domains.length === 0) {
+        line.textContent = "Add at least one site, or pick a different internet option.";
+        line.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      page.patch(
+        { networkMode: draft.networkMode, domains: draft.networkMode === "sites" ? draft.domains : [] },
+        handle, line,
+      );
+    });
     handle = openModal({
       title: "Internet access",
       body: [note, restartNote, bodyBox, line],
-      actions: [button("Cancel", "btn-outline"), button("Save", "btn-outline")],
+      actions: [cancel, save],
     });
-    wireActions(handle, [
-      () => handle.close(),
-      () => {
-        if (draft.networkMode === "sites" && draft.domains.length === 0) {
-          line.textContent = "Add at least one site, or pick a different internet option.";
-          line.hidden = false;
-          return;
-        }
-        page.patch(
-          { networkMode: draft.networkMode, domains: draft.networkMode === "sites" ? draft.domains : [] },
-          handle, line,
-        );
-      },
-    ]);
   }
 
   /* ----------------- Card 2: Assistant (agent + model) ------------------- */
@@ -168,30 +167,31 @@ export function createSandboxModals(page) {
       }
     }
 
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const save = button("Save", "btn-outline");
+    save.addEventListener("click", () => {
+      if (!modelProbe) {
+        line.textContent = "Still reading the model list. Try again in a moment.";
+        line.hidden = false;
+        return;
+      }
+      if (draft.model === "") {
+        line.textContent = "Pick or type a model name.";
+        line.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      page.patch({ agent: draft.agent, model: draft.model }, handle, line);
+    });
     handle = openModal({
       title: "Assistant",
       body: [note, restartNote, bodyBox, line],
-      actions: [button("Cancel", "btn-outline"), button("Save", "btn-outline")],
+      actions: [cancel, save],
     });
     assistantRedraw = redraw;
     redraw();
     if (!modelProbe && !modelLoading) loadModelProbe();
-    wireActions(handle, [
-      () => handle.close(),
-      () => {
-        if (!modelProbe) {
-          line.textContent = "Still reading the model list. Try again in a moment.";
-          line.hidden = false;
-          return;
-        }
-        if (draft.model === "") {
-          line.textContent = "Pick or type a model name.";
-          line.hidden = false;
-          return;
-        }
-        page.patch({ agent: draft.agent, model: draft.model }, handle, line);
-      },
-    ]);
   }
 
   function loadModelProbe() {
@@ -281,28 +281,29 @@ export function createSandboxModals(page) {
       if (draft.enabled) bodyBox.appendChild(imageBox());
     }
 
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const save = button("Save", "btn-outline");
+    save.addEventListener("click", () => {
+      if (draft.enabled && !catalog) {
+        line.textContent = "Still reading the server's image list. Try again in a moment.";
+        line.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      page.patch(
+        { addons: { docker: { enabled: draft.enabled, images: draft.enabled ? draft.images : [] } } },
+        handle, line,
+      );
+    });
     handle = openModal({
       title: "Add-ons",
       body: [bodyBox, line],
-      actions: [button("Cancel", "btn-outline"), button("Save", "btn-outline")],
+      actions: [cancel, save],
     });
     addonRedraw = redraw;
     redraw();
     if (!catalog && !catalogLoading) loadCatalog();
-    wireActions(handle, [
-      () => handle.close(),
-      () => {
-        if (draft.enabled && !catalog) {
-          line.textContent = "Still reading the server's image list. Try again in a moment.";
-          line.hidden = false;
-          return;
-        }
-        page.patch(
-          { addons: { docker: { enabled: draft.enabled, images: draft.enabled ? draft.images : [] } } },
-          handle, line,
-        );
-      },
-    ]);
   }
 
   function loadCatalog() {
@@ -326,16 +327,17 @@ export function createSandboxModals(page) {
   /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ---------- */
   function stop() {
     const line = errorLine();
-    const handle = openModal({
+    let handle = null;
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const act = button("Stop", "btn-outline");
+    act.addEventListener("click", () => page.runAction(act, "/stop", {}, handle, line));
+    handle = openModal({
       title: "Stop sandbox",
       variant: "card-amber",
       body: [el("p", "card-desc", "The assistant goes offline. Nothing is lost."), line],
-      actions: [button("Cancel", "btn-outline"), button("Stop", "btn-outline")],
+      actions: [cancel, act],
     });
-    wireActions(handle, [
-      () => handle.close(),
-      () => page.runAction(handle.node.querySelectorAll(".modal-actions .btn")[1], "/stop", {}, handle, line),
-    ]);
   }
 
   /* ---- Card 8: Reset (red modal; backup-first checkbox default ON) ------
@@ -344,13 +346,19 @@ export function createSandboxModals(page) {
      shared folder excluded, three newest kept, restorable later). */
   function reset() {
     const line = errorLine();
+    let handle = null;
     const check = document.createElement("input");
     check.type = "checkbox";
     check.checked = true;
     const checkLabel = el("label", "img-row");
     checkLabel.appendChild(check);
     checkLabel.appendChild(el("span", null, "Back up the assistant's home first"));
-    const handle = openModal({
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const act = button("Reset", "btn-danger-outline");
+    act.addEventListener("click", () =>
+      page.runAction(act, "/reset", { backupFirst: check.checked }, handle, line));
+    handle = openModal({
       title: "Reset to clean state",
       variant: "card-red",
       body: [
@@ -360,17 +368,14 @@ export function createSandboxModals(page) {
         el("p", "panel-note", "The backup holds the assistant's own files, not your folder. The three newest backups are kept."),
         line,
       ],
-      actions: [button("Cancel", "btn-outline"), button("Reset", "btn-danger-outline")],
+      actions: [cancel, act],
     });
-    wireActions(handle, [
-      () => handle.close(),
-      () => page.runAction(handle.node.querySelectorAll(".modal-actions .btn")[1], "/reset", { backupFirst: check.checked }, handle, line),
-    ]);
   }
 
   /* ---- Card 9: Delete (red modal asking the folder question) ------------ */
   function remove() {
     const line = errorLine();
+    let handle = null;
     const keep = document.createElement("input");
     keep.type = "radio";
     keep.name = "delete-folder";
@@ -384,7 +389,11 @@ export function createSandboxModals(page) {
     const purgeLabel = el("label", "img-row");
     purgeLabel.appendChild(purge);
     purgeLabel.appendChild(el("span", null, "Delete the folder too \u2014 the files inside it are removed as well. This cannot be undone."));
-    const handle = openModal({
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const act = button("Delete", "btn-danger-outline");
+    act.addEventListener("click", () => page.runAction(act, "/delete", { purge: purge.checked }, handle, line));
+    handle = openModal({
       title: "Delete sandbox",
       variant: "card-red",
       body: [
@@ -393,12 +402,8 @@ export function createSandboxModals(page) {
         purgeLabel,
         line,
       ],
-      actions: [button("Cancel", "btn-outline"), button("Delete", "btn-danger-outline")],
+      actions: [cancel, act],
     });
-    wireActions(handle, [
-      () => handle.close(),
-      () => page.runAction(handle.node.querySelectorAll(".modal-actions .btn")[1], "/delete", { purge: purge.checked }, handle, line),
-    ]);
   }
 
   // A quiet line for PATCHes that did NOT bounce (the server says the
