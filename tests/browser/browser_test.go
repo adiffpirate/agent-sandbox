@@ -449,8 +449,37 @@ func TestSandboxPageFlows(t *testing.T) {
 	}
 	tab.shot("c08-logs-refreshed")
 
-	// Stop through the amber card's verbatim modal.
-	tab.call(`jsClick('.back-link')`, "c-back-to-sandbox")
+	// Home-backup restore (spec: home backups are "restorable from the
+	// sandbox page"). Back to the sandbox page, open the Reset card's
+	// second verb, and pin the HONEST render for a sandbox that was never
+	// reset: the empty state the modal ships verbatim (the DTO carries bare
+	// names and none exist — the modal must not invent any) plus the
+	// route's real gate while the sandbox runs ("Stop the sandbox before
+	// restoring." — what restoreHome 409s). Close with Cancel and pin the
+	// modal is gone; the Stop flow below continues FROM the sandbox page.
+	tab.call(`jsClick('.back-link')`, "c-back-for-restore")
+	tab.wantTextTimeout("Stop sandbox", "c-at-sandbox-page", 30*time.Second)
+	tab.cardAction("Reset to clean state", "Restore a backup", "c-open-restore-modal")
+	tab.wantTextTimeout("No home backups yet. Reset with 'Back up the assistant's home first' ticked to make one.", "c-restore-empty", 10*time.Second)
+	tab.wantTextTimeout("Stop the sandbox before restoring.", "c-restore-stop-note", 10*time.Second)
+	if cls := tab.jsStr(`modalClass()`); cls == "" {
+		t.Fatal("the Restore-a-backup modal never mounted")
+	}
+	tab.shot("c08b-restore-empty")
+	tab.modalClick("Cancel", "c-close-restore-modal")
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-restore-modal-open")
+			t.Fatal("the restore modal did not close on Cancel")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	// Stop through the amber card's verbatim modal. (No back-click here:
+	// the restore step above ended on the sandbox page, not the logs page.)
 	tab.wantText("The assistant goes offline. Nothing is lost.", "c-stop-card-copy")
 	tab.cardAction("Stop sandbox", "Stop", "c-open-stop-modal")
 	if cls := tab.jsStr(`modalClass()`); !strings.Contains(cls, "card-amber") {

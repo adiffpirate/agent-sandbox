@@ -38,6 +38,12 @@
         bounce; a 409 refusal surfaces verbatim in a toast.
       · delete answers {"ok":true,"purgeFolder":…,"job":…}; the job runs the
         delete — on done the panel toasts and goes back to #/.
+      · restore-home (the Reset card's second verb) REQUIRES the sandbox
+        stopped — a live one gets 409 "Stop the sandbox before restoring."
+        — and runs as job kind "restore": a temporary agent-less boot, the
+        backup extracted into the in-VM assistant's home (the shared project
+        folder is never touched), then the VM is stopped again, leaving the
+        sandbox stopped.
     - The revealed password is never state: it enters the DOM on an explicit
       click and dies on any re-render, rotation, or navigation.
 
@@ -294,11 +300,20 @@ export function renderSandbox(ctx, params) {
     }
   }
 
+  // The home-backup names the Restore modal lists. The route answers
+  // {"backups": […]} — BARE file names, newest first, no dates: the UI must
+  // not invent any.
+  function getBackups() {
+    return apiFetch(base + "/home-backups").then((data) =>
+      (data && Array.isArray(data.backups)) ? data.backups : []);
+  }
+
   const modals = createSandboxModals({
     settings,
     isRunning,
     patch: patchSettings,
     runAction,
+    getBackups,
   });
 
   /* ---------------------------- card anatomy ---------------------------- */
@@ -593,7 +608,13 @@ export function renderSandbox(ctx, params) {
       variant: "card-red",
       title: "Reset to clean state",
       desc: "Your folder stays. The sandbox's working state starts over.",
-      actions: [actionButton("Reset", () => modals.reset(), busy || !ready)],
+      actions: [
+        actionButton("Reset", () => modals.reset(), busy || !ready),
+        // The spec's other half of the reset promise: a home backup made
+        // there is restorable from this page. The modal states the route's
+        // real gate (stopped only) and lists the names the server has.
+        actionButton("Restore a backup", () => modals.backups(), busy || !ready),
+      ],
     }).card);
 
     // 9 · RED Delete (asks about the folder — the modal does).

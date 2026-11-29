@@ -13,7 +13,10 @@
        so a refusal — the 409 especially — stays retryable,
      runAction(button, path, body, handle, line) POST-job tail: refusals
        (the 409 sentence included) land in `line` verbatim, acceptance
-       closes the modal and lets the page's strip narrate the job.
+       closes the modal and lets the page's strip narrate the job,
+     getBackups()  promise of the home-backup file names (GET .../home-backups
+       answers {"backups":[…]} — BARE names, newest first; the modal shows
+       names only, never invented dates).
 
    Review M-2 (wiring hardening): every action button is built as a NODE,
    its listener attached before it is handed to openModal, and the verb
@@ -374,6 +377,88 @@ export function createSandboxModals(page) {
     });
   }
 
+  /* ---- Card 8b: Restore a backup ----------------------------------------
+     The spec's promise: home backups are "restorable from the sandbox
+     page". ACTUAL route semantics (internal/api restoreHome +
+     orchestrator.RestoreHomeInto, read before writing this copy): the
+     sandbox must be STOPPED — a live one gets 409 "Stop the sandbox before
+     restoring." — and the job boots a TEMPORARY agent-less VM, copies the
+     archive in and tar-extracts it into /home/agent inside the VM (the
+     shared project folder is excluded from backups and never touched),
+     then stops the VM: the sandbox is left stopped. The DTO carries bare
+     file names (newest first), so the list shows names — no invented
+     dates. */
+  function backups() {
+    let handle = null;
+    const draft = { file: "" };
+    let names = null; // null = still reading; then the bare-name list
+    let listNote = ""; // honest sentence when the list itself failed
+    const line = errorLine();
+    const whatNote = el("p", "panel-note",
+      "The backup's files replace the assistant's home inside the sandbox. Your project folder is untouched, and the sandbox stays stopped.");
+    const stopNote = el("p", "panel-note", "Stop the sandbox before restoring.");
+    stopNote.hidden = !page.isRunning();
+    const bodyBox = el("div");
+
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const act = button("Restore", "btn-outline");
+    act.disabled = true; // nothing chosen yet (and never while live)
+    act.addEventListener("click", () =>
+      page.runAction(act, "/restore-home", { file: draft.file }, handle, line));
+
+    function redraw() {
+      // Only while mounted: the GET can land late.
+      if (!handle || !handle.node.isConnected) return;
+      clear(bodyBox);
+      if (names === null) {
+        bodyBox.appendChild(el("p", "panel-note", "Reading the sandbox's home backups\u2026"));
+        act.hidden = false;
+        act.disabled = true;
+      } else if (names.length === 0) {
+        // Honest empty state (or the list-reading refusal): Cancel only.
+        bodyBox.appendChild(el("p", "panel-note", listNote ||
+          "No home backups yet. Reset with 'Back up the assistant's home first' ticked to make one."));
+        act.hidden = true;
+      } else {
+        bodyBox.appendChild(el("p", "panel-note", "The three newest backups are kept."));
+        for (const name of names) {
+          const row = el("label", "img-row");
+          const radio = document.createElement("input");
+          radio.type = "radio";
+          radio.name = "home-backup";
+          radio.checked = draft.file === name;
+          radio.addEventListener("change", () => {
+            draft.file = name;
+            // Own-node wiring: armed only with a choice AND a stopped box.
+            act.disabled = !page.isRunning();
+          });
+          row.appendChild(radio);
+          row.appendChild(el("span", null, name));
+          bodyBox.appendChild(row);
+        }
+        act.hidden = false;
+        act.disabled = !page.isRunning() || draft.file === "";
+      }
+    }
+
+    handle = openModal({
+      title: "Restore a backup",
+      body: [whatNote, stopNote, bodyBox, line],
+      actions: [cancel, act],
+    });
+    redraw();
+    page.getBackups().then((list) => {
+      names = list;
+      if (draft.file && !names.includes(draft.file)) draft.file = "";
+      redraw();
+    }).catch((err) => {
+      listNote = err instanceof ApiError ? err.message : "The backup list could not be read.";
+      names = [];
+      redraw();
+    });
+  }
+
   /* ---- Card 9: Delete (red modal asking the folder question) ------------ */
   function remove() {
     const line = errorLine();
@@ -414,5 +499,5 @@ export function createSandboxModals(page) {
     toast("Saved. The change applies at the sandbox's next start.");
   }
 
-  return { internet, assistant, addons, stop, reset, delete: remove, savedForNextStart };
+  return { internet, assistant, addons, stop, reset, backups, delete: remove, savedForNextStart };
 }
