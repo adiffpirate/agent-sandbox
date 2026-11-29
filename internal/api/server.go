@@ -82,6 +82,8 @@ var routes = map[string]routeBuilder{
 	"GET    /api/server/model/list":              func(h *handler) http.HandlerFunc { return h.listModels },
 	"POST   /api/server/build":                   func(h *handler) http.HandlerFunc { return h.buildGolden },
 	"GET    /api/server/diagnostics":             func(h *handler) http.HandlerFunc { return h.diagnostics },
+	"GET    /api/server/docker/images":           func(h *handler) http.HandlerFunc { return h.dockerImages },
+	"POST   /api/server/docker/pull":             func(h *handler) http.HandlerFunc { return h.dockerPull },
 	"PATCH  /api/sandboxes/{id}/settings":        func(h *handler) http.HandlerFunc { return h.patchSettings },
 	"GET    /api/sandboxes/{id}/home-backups":    func(h *handler) http.HandlerFunc { return h.homeBackups },
 	"POST   /api/sandboxes/{id}/restore-home":    func(h *handler) http.HandlerFunc { return h.restoreHome },
