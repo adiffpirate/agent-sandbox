@@ -81,6 +81,11 @@ try {
 
 <main id="view"></main>
 
+<!-- Spec §Auth: the plain-HTTP boundary is documented here so it can't be
+     missed. Plain text under the view — no URL in the text, no fetch: the
+     air-gap request-URL pins stay clean and this is not an asset. -->
+<footer class="footer-note">This page speaks plain HTTP on your local network — HTTPS and remote access are not offered.</footer>
+
 <script type="module" src="/js/app.js"></script>
 </body>
 </html>

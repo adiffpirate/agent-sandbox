@@ -100,6 +100,8 @@
     --status-stopped: #8A96A3;
     --danger: #CC6666;
 
+    --progress-track: #313B46;
+
     --icon-tile-bg: transparent;
     --icon-tile-border: #313B46;
 
@@ -126,6 +128,8 @@
   --status-live: #F5A524;
   --status-stopped: #8A96A3;
   --danger: #CC6666;
+
+  --progress-track: #313B46;
 
   --icon-tile-bg: transparent;
   --icon-tile-border: #313B46;
@@ -197,6 +201,9 @@ a.wordmark { text-decoration: none; color: inherit; }
 }
 
 main { padding: 16px; max-width: 1000px; margin: 0 auto; }
+/* The footer honesty line (spec §Auth): muted, small, below the view —
+   never an accent color (one-accent rule). */
+.footer-note { font-size: 11px; color: var(--muted); text-align: center; padding: 14px 16px 10px; }
 
 /* -------------------------------- cards -------------------------------- */
 .card {
@@ -468,7 +475,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
    amber = recoverable caution, red = destructive). */
 .modal.card-amber { background: var(--amber-bg); border-color: var(--amber-border); }
 .modal.card-red { background: var(--red-bg); border-color: var(--red-border); }
-.modal .card-desc { display: block; margin-bottom: 8px; }
+.modal .card-desc { display: block; margin-bottom: 8px; word-break: break-all; }
 
 /* Dashboard card names are the sandbox-page entry (Task 3 deferral, taken
    up by Task 5): name + chevron as a quiet link, buttons unaffected. */
@@ -487,6 +494,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 .crumb-btn {
   background: none; border: 0; padding: 0; margin: 0;
   font: inherit; color: var(--muted); cursor: pointer;
+  word-break: break-all;
 }
 .crumb-btn:hover { color: var(--ink); }
 .crumb-current { color: var(--ink); }

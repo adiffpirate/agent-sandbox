@@ -47,6 +47,16 @@ func TestRootServesEmbeddedShell(t *testing.T) {
 	if !strings.Contains(body, `href="/css/app.css"`) {
 		t.Errorf("GET /: body does not link the stylesheet /css/app.css (the token system would be inert): %q", body)
 	}
+	// Spec §Auth: the plain-HTTP boundary is "documented in the UI footer
+	// so it can't be missed". The sentence carries no URL text (the
+	// air-gap pins watch request URLs, and the asset grep stays clean).
+	if !strings.Contains(body, `<footer class="footer-note">`) {
+		t.Errorf("GET /: body lacks the footer element: %q", body)
+	}
+	const footerSentence = "This page speaks plain HTTP on your local network — HTTPS and remote access are not offered."
+	if !strings.Contains(body, footerSentence) {
+		t.Errorf("GET /: body lacks the footer honesty sentence: %q", body)
+	}
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
 		t.Errorf("GET /: Cache-Control = %q, want no-cache", cc)
 	}
@@ -55,13 +65,19 @@ func TestRootServesEmbeddedShell(t *testing.T) {
 func TestAppAssetsServeWithTheirTypes(t *testing.T) {
 	h := Handler()
 	wants := map[string]string{
-		"/css/app.css":           "text/css",
-		"/js/app.js":             "text/javascript",
-		"/js/api.js":             "text/javascript",
-		"/js/ui.js":              "text/javascript",
-		"/js/views/signin.js":    "text/javascript",
-		"/js/views/first-run.js": "text/javascript",
-		"/js/views/dashboard.js": "text/javascript",
+		"/css/app.css":               "text/css",
+		"/js/app.js":                 "text/javascript",
+		"/js/api.js":                 "text/javascript",
+		"/js/ui.js":                  "text/javascript",
+		"/js/controls.js":            "text/javascript",
+		"/js/views/signin.js":        "text/javascript",
+		"/js/views/first-run.js":     "text/javascript",
+		"/js/views/dashboard.js":     "text/javascript",
+		"/js/views/sandbox.js":       "text/javascript",
+		"/js/views/sandboxmodals.js": "text/javascript",
+		"/js/views/files.js":         "text/javascript",
+		"/js/views/logs.js":          "text/javascript",
+		"/js/views/wizard.js":        "text/javascript",
 	}
 	for target, want := range wants {
 		rec := get(t, h, target)

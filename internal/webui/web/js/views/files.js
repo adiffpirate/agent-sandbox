@@ -54,14 +54,16 @@ import { apiFetch, uploadFile, ApiError } from "/js/api.js";
 import { el, clear, openModal } from "/js/ui.js";
 
 /* Honest byte humanising, 1024 steps (the digest's thin type is quiet:
-   "1.2 KB"); the row's title attr carries the exact byte count. */
+   "1.2 KB"); the row's title attr carries the exact byte count.
+   Promotion is decided by the ROUNDED value, so 1048064..1048575 bytes
+   shows "1 MB" — never the "1024 KB" the plain kb<1024 test displayed. */
 function humanSize(bytes) {
   if (bytes < 1024) return bytes + " B";
-  const kb = bytes / 1024;
-  if (kb < 1024) return oneDp(kb) + " KB";
-  const mb = kb / 1024;
-  if (mb < 1024) return oneDp(mb) + " MB";
-  return oneDp(mb / 1024) + " GB";
+  let n = bytes / 1024;
+  let unit = "KB";
+  if (Math.round(n) >= 1024) { n = n / 1024; unit = "MB"; }
+  if (Math.round(n) >= 1024) { n = n / 1024; unit = "GB"; }
+  return oneDp(n) + " " + unit;
 }
 function oneDp(n) {
   return n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10);

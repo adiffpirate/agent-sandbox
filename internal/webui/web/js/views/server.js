@@ -840,6 +840,7 @@ export function renderServer(ctx) {
     cancel.addEventListener("click", () => dialog.close());
     const save = button("Change", "btn-outline");
     async function change() {
+      if (save.disabled) return; // an Enter keypress can only join a finished save
       line.hidden = true;
       if (next.input.value !== repeat.input.value) {
         line.textContent = "The two passphrases do not match.";
