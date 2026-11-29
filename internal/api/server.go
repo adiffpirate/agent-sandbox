@@ -70,6 +70,7 @@ var routes = map[string]routeBuilder{
 	"DELETE /api/session": func(h *handler) http.HandlerFunc { return h.logout },
 
 	"POST   /api/sandboxes":                      func(h *handler) http.HandlerFunc { return h.createSandbox },
+	"GET    /api/sandboxes/{id}":                 func(h *handler) http.HandlerFunc { return h.sandboxDetail },
 	"POST   /api/sandboxes/{id}/start":           func(h *handler) http.HandlerFunc { return h.startSandbox },
 	"POST   /api/sandboxes/{id}/stop":            func(h *handler) http.HandlerFunc { return h.stopSandbox },
 	"POST   /api/sandboxes/{id}/restart":         func(h *handler) http.HandlerFunc { return h.restartSandbox },

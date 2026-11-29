@@ -428,6 +428,42 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 
 // startSandbox queues the start first so ErrJobRunning always wins; the
 // memory budget is enforced inside the job under the global boot lock.
+// sandboxDetailView is the full non-secret view served by GET /api/sandboxes/{id}.
+// Settings is embedded as sandbox.Settings itself, so the JSON shape can never
+// drift from the persisted one. Folder, ports and host paths stay out (the
+// panel builds the assistant URL from the browser's own host plus agentWebPort),
+// and the .env values are served only by the explicit password reveal route.
+type sandboxDetailView struct {
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Status       string           `json:"status"`
+	Agent        string           `json:"agent"`
+	AgentWebPort int              `json:"agentWebPort"`
+	Settings     sandbox.Settings `json:"settings"`
+}
+
+// sandboxDetail answers the sandbox page's demand for the whole settings
+// picture that the thin GET /api/state rows cannot carry. Status rides the
+// same liveness probe every other sandbox route uses.
+func (h *handler) sandboxDetail(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	status := "off"
+	if h.svc.instanceRunning(h.svc.paths(sb).Dir) {
+		status = "on"
+	}
+	writeJSON(w, http.StatusOK, sandboxDetailView{
+		ID:           sb.ID,
+		Name:         sb.Name,
+		Status:       status,
+		Agent:        sb.Settings.Agent,
+		AgentWebPort: sb.Ports.AgentWeb,
+		Settings:     sb.Settings,
+	})
+}
+
 func (h *handler) startSandbox(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
