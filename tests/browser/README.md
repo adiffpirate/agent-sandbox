@@ -1,0 +1,82 @@
+# tests/browser — web panel browser end-to-end (Plan C Task 10, the acceptance gate)
+
+This is a SEPARATE Go module (`asb-tests-browser`). chromedp lives here and
+nowhere else — the daemon's module stays stdlib-only, and Go's nested-module
+rule keeps this directory out of the root `go test ./...` automatically.
+
+It drives the REAL `agentsandboxd` (compiled at TestMain time with plain
+`go build -o` from the repo root, version stays `dev` on purpose) against a
+fresh fixture state dir under `~/.local/share/asb-web-e2e-*` plus an
+in-process stub OpenAI endpoint (`/v1/models` with two canned model names:
+`stub-model-a`, `stub-model-b`).
+
+## What runs (decision 10)
+
+| Scenario | VM? | Drives |
+|---|---|---|
+| `TestFirstRunSetup` (a) | no | cold daemon → sign-in → "Set up this server" → model endpoint vs stub → passphrase → This-server checklist (honest absent-golden, live probe, done dots) |
+| `TestCreateWizardLive` (b) | **one 4 GB VM** | 5-step wizard incl. the XSS name refusal, live model select, create progress, mid-job RELOAD → dashboard chip, RUNNING card |
+| `TestSandboxPageFlows` (c) | reuses (b)'s | Reveal/Hide, file named `<img src=x onerror=alert(1)>.png` end-to-end (text-render + dialog trap + encoded download href), delete confirm, logs, amber Stop, dashboard Start, final stop |
+| `TestServerPageFlows` (d) | no | model Test + Change modal prefill + two-step key arm, passphrase round trip (orig → temp → orig) with the session surviving, theme persistence, dev-build About honesty |
+
+Order matters: **(b) and (c) share one fixture in one process** — run the
+whole suite unfiltered (no `-run` that drops (b)). (a) and (d) are VM-free by
+construction (they never seed a golden image and never post a VM verb).
+
+Cross-cutting pins every tab enforces: the **air-gap rule** (every http(s)
+request the page made must hit the panel's own host:port) and the **JS-dialog
+tripwire** (any `alert()`/`prompt()` firing fails the scenario — that is the
+XSS pin's teeth). Every step writes a screenshot `NN-<slug>.png`.
+
+## Running
+
+Gate (mandatory): without `ASB_BROWSER_E2E=1` the whole suite prints why it
+is skipped and exits 0.
+
+VM-free subset (safe anywhere a browser is allowed, ~250 MB peak):
+
+```sh
+cd tests/browser
+ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 10m \
+  -run 'TestFirstRunSetup|TestServerPageFlows'
+```
+
+Full suite including the live create (boots ONE 4 GB sandbox VM; needs a
+built golden image and ≥ 5800 MB MemAvailable — the scenario self-gates and
+fails loudly naming the cause, never a soft skip). Controller recipe, as a
+systemd scope so the unit's lifecycle owns the VMs (run it with no other
+VMs on the host):
+
+```sh
+systemd-run --user --unit=asb-web-e2e --collect --pipe --wait \
+  --setenv=ASB_BROWSER_E2E=1 \
+  --setenv=ASB_GOLDEN_FROM=/home/agent/.local/share/agent-sandbox-e2e-live \
+  --property=WorkingDirectory=/home/agent/repos/agent-sandbox/tests/browser \
+  go test -count=1 -v -timeout 90m
+```
+
+`ASB_GOLDEN_FROM` points at a state dir holding `vm-golden-image.qcow2` +
+`vm-image.stamp` (+ `vm-base-image.qcow2` if present). The images are
+hardlinked into the fixture dir (same-filesystem; copy fallback) — the
+source dir is never written to and never booted from. Free host memory
+first (stop the live bash VM / other sandboxes), else (b) fails its memory
+gate by design.
+
+## Environment
+
+- `ASB_BROWSER_E2E=1` — enable the suite.
+- `ASB_BROWSER` — chrome executable; default
+  `~/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome` (verified on
+  this host). Flags: `--headless --no-sandbox --disable-gpu
+  --disable-dev-shm-usage`.
+- `ASB_SHOTS_DIR` — screenshot dir; default `/tmp/opencode/browser-shots`.
+
+## Selection strategy (documented decision)
+
+No `data-testid` attributes were added to the production UI. Every lookup is
+text-based through a small JS helper injected with each evaluation
+(`tests/browser/helpers.go`): buttons/links/tiles by their verbatim visible
+copy, cards scoped by `.card-title`, modal actions scoped to `.modal`,
+fields by their `.field-label`. The panel's copy strings ARE the contract
+(mockup digest), so pinning them in the acceptance gate is the point, not an
+incidental coupling.

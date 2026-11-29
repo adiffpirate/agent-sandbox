@@ -1,0 +1,980 @@
+// Package browser is the web panel's end-to-end browser harness (Plan C
+// Task 10) — the user's acceptance gate. It is its own Go module
+// (asb-tests-browser) so the daemon's module stays stdlib-only: chromedp is
+// allowed here and nowhere else, and a nested module is skipped by the root
+// `go test ./...` automatically.
+//
+// The scenarios themselves (the binding names from decision 10) live in
+// browser_test.go: (a) TestFirstRunSetup, (b) TestCreateWizardLive,
+// (c) TestSandboxPageFlows, (d) TestServerPageFlows. This file holds only
+// the harness: the fixture (fresh state dir + stub model endpoint + the real
+// agentsandboxd), the Chrome launcher, the text-based DOM selectors, the
+// per-step screenshots, and the air-gap / JS-dialog traps.
+//
+// NEVER boot VMs from a non-VM scenario: (a) and (d) are VM-free by design
+// (no golden image seeded, no sandbox created). (b) and (c) boot one 4 GB
+// sandbox each and are gated by MemAvailable + ASB_GOLDEN_FROM — see
+// browser_test.go's header for the controller contract.
+package browser
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
+	rt "github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
+)
+
+// --------------------------- environment -------------------------------
+
+const (
+	// defaultChromeRel is the cached Playwright Chromium verified launching
+	// on this host (decision 10). ASB_BROWSER overrides it.
+	defaultChromeRel = ".cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
+	// defaultShotsDir: every step's screenshot lands here (evidence for
+	// Plan C's acceptance gate; live-matrix row 12 cites the paths).
+	defaultShotsDir = "/tmp/opencode/browser-shots"
+
+	stubModelA = "stub-model-a"
+	stubModelB = "stub-model-b"
+
+	// vmMemFloorMB: scenario (b) boots one 4 GB sandbox VM. The honest
+	// self-gate fails fast (never a soft skip) when the host cannot show
+	// this much free memory — the controller must free host memory first.
+	vmMemFloorMB = 5800
+)
+
+// enabled reports whether the whole suite was asked for. The gate keeps
+// `go test ./...` honest on hosts that must not run browsers.
+func enabled() bool { return os.Getenv("ASB_BROWSER_E2E") == "1" }
+
+func gate(t *testing.T) {
+	t.Helper()
+	if !enabled() {
+		t.Skip("browser e2e gated: set ASB_BROWSER_E2E=1 (see tests/browser/README.md)")
+	}
+}
+
+func chromePath() string {
+	if p := os.Getenv("ASB_BROWSER"); p != "" {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return defaultChromeRel // stat check in chromeAllocator reports this
+	}
+	return filepath.Join(home, defaultChromeRel)
+}
+
+// repoRoot resolves the appliance repo root from this file
+// (<root>/tests/browser/helpers.go), like tests/e2e/harness.go does.
+func repoRoot() (string, error) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("cannot locate harness source")
+	}
+	return filepath.Dir(filepath.Dir(filepath.Dir(thisFile))), nil
+}
+
+// buildDaemon compiles the real agentsandboxd once (plain `go build -o`, no
+// ldflags: the version stays "dev", which scenario (d) pins in the About
+// card). The output goes to a temp dir; the repo tree stays clean.
+func buildDaemon() (string, error) {
+	root, err := repoRoot()
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp("", "asb-web-e2e-bin-")
+	if err != nil {
+		return "", err
+	}
+	bin := filepath.Join(dir, "agentsandboxd")
+	cmd := exec.Command("go", "build", "-o", bin, "./cmd/agentsandboxd")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build agentsandboxd: %w: %s", err, out)
+	}
+	return bin, nil
+}
+
+// shotsDir is the screenshot target (ASB_SHOTS_DIR overrides); the helper
+// creates it and never fatals on screenshot failures.
+var (
+	shotsOnce sync.Once
+	shotsErr  error
+	shotsPath string
+	shotSeq   atomic.Uint32
+)
+
+func shotsDir() (string, error) {
+	shotsOnce.Do(func() {
+		shotsPath = os.Getenv("ASB_SHOTS_DIR")
+		if shotsPath == "" {
+			shotsPath = defaultShotsDir
+		}
+		shotsErr = os.MkdirAll(shotsPath, 0755)
+	})
+	return shotsPath, shotsErr
+}
+
+// ------------------------------ stub LLM --------------------------------
+
+// stubLLM is the in-test OpenAI-compatible endpoint. probeModels only ever
+// GETs /v1/models, and it ignores whatever the model's answer body looks
+// like beyond {"data":[{id}…]} — two canned model names are all the panel's
+// probes and the wizard's model select need.
+func stubLLMHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{
+			{"id": stubModelA, "object": "model"},
+			{"id": stubModelB, "object": "model"},
+		}})
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	return mux
+}
+
+// ------------------------------ fixture ---------------------------------
+
+// modelCfg, when given, is pre-written into the fixture's config.json
+// BEFORE the daemon boots (decision: config.json is pre-written only where
+// a scenario needs the endpoint set before the UI touches it — (b)/(d)).
+// The port is always the fixture's stub endpoint; host defaults to
+// 127.0.0.1.
+type modelCfg struct {
+	host string
+	key  string
+}
+
+type fixture struct {
+	name      string // scenario label for log lines
+	stateDir  string
+	panelPort int
+	baseURL   string
+	stub      *httptest.Server
+	stubPort  int
+	daemon    *exec.Cmd
+	logPath   string
+	client    *http.Client // jar-backed; carries the Go-side session
+	pass      string       // set by bootstrapPassphrase (teardown re-uses it)
+}
+
+// startFixture brings up: a fresh state dir on REAL disk (under
+// ~/.local/share — /tmp is a small tmpfs here, and (b)/(c) hardlink
+// multi-gigabyte qcow2 images into it), the stub LLM, and the daemon as OUR
+// child process on a reserved port. Callers own teardown (deferred in each
+// VM-free test; TestMain tears down the shared VM fixture).
+func startFixture(t *testing.T, name string, cfg *modelCfg) *fixture {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("home dir: %v", err)
+	}
+	shareDir := filepath.Join(home, ".local", "share")
+	if err := os.MkdirAll(shareDir, 0700); err != nil {
+		t.Fatalf("mkdir %s: %v", shareDir, err)
+	}
+	stateDir, err := os.MkdirTemp(shareDir, "asb-web-e2e-")
+	if err != nil {
+		t.Fatalf("state dir: %v", err)
+	}
+
+	stub := httptest.NewServer(stubLLMHandler())
+	stubPort := stub.Listener.Addr().(*net.TCPAddr).Port
+
+	panelPort, err := reservePort()
+	if err != nil {
+		stub.Close()
+		t.Fatalf("panel port: %v", err)
+	}
+
+	if cfg != nil {
+		// Same JSON shape internal/config writes (snake_case keys); the
+		// daemon's Load() fills every other field with its defaults.
+		host := cfg.host
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		body := map[string]any{
+			"panel_port": panelPort,
+			"model_host": host,
+			"model_port": stubPort,
+		}
+		if cfg.key != "" {
+			body["model_key"] = cfg.key
+		}
+		raw, _ := json.MarshalIndent(body, "", "  ")
+		if err := os.WriteFile(filepath.Join(stateDir, "config.json"), append(raw, '\n'), 0600); err != nil {
+			stub.Close()
+			t.Fatalf("write config.json: %v", err)
+		}
+	}
+
+	logPath := filepath.Join(stateDir, "agentsandboxd.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		stub.Close()
+		t.Fatalf("log file: %v", err)
+	}
+	daemon := exec.Command(daemonBinary, "serve", "--state", stateDir, "--panel-port", strconv.Itoa(panelPort))
+	daemon.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // own process group: one kill reaps children
+	daemon.Stdout, daemon.Stderr = logFile, logFile
+	if err := daemon.Start(); err != nil {
+		stub.Close()
+		t.Fatalf("start agentsandboxd: %v", err)
+	}
+
+	f := &fixture{
+		name:      name,
+		stateDir:  stateDir,
+		panelPort: panelPort,
+		baseURL:   fmt.Sprintf("http://127.0.0.1:%d", panelPort),
+		stub:      stub,
+		stubPort:  stubPort,
+		daemon:    daemon,
+		logPath:   logPath,
+	}
+	jar, _ := cookiejar.New(nil)
+	f.client = &http.Client{Jar: jar, Timeout: 30 * time.Second}
+
+	if err := f.waitReady(30 * time.Second); err != nil {
+		f.teardown()
+		t.Fatalf("agentsandboxd (%s) did not become ready: %v (daemon log: %s)", name, err, logPath)
+	}
+	t.Logf("%s fixture: panel %s state %s (stub LLM %s, daemon log %s)", name, f.baseURL, stateDir, stub.URL, logPath)
+	return f
+}
+
+// teardown stops sandboxes (so the daemon's pidfile-tracked helpers die),
+// then the daemon's process group, then anything still naming OUR state dir
+// (VM helpers boot detached; the match string is this fixture's unique dir,
+// so no foreign process can be touched — in particular the golden SOURCE
+// dir is never in anyone's cmdline).
+func (f *fixture) teardown() {
+	if f == nil {
+		return
+	}
+	if f.pass != "" {
+		for _, sb := range f.state().Sandboxes {
+			if sb.Status == "on" {
+				_, _, _ = f.api(http.MethodPost, "/api/sandboxes/"+url.PathEscape(sb.ID)+"/stop", nil)
+			}
+		}
+		time.Sleep(2 * time.Second)
+	}
+	stopGroup(f.daemon)
+	f.daemon = nil
+	killProcsMatching(f.stateDir)
+	if f.stub != nil {
+		f.stub.Close()
+		f.stub = nil
+	}
+	_ = os.RemoveAll(f.stateDir)
+}
+
+func (f *fixture) panelHost() string { return fmt.Sprintf("127.0.0.1:%d", f.panelPort) }
+
+func (f *fixture) waitReady(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var last error
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(f.baseURL + "/api/health")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if resp.StatusCode < 500 {
+				return nil
+			}
+			last = fmt.Errorf("%s: %s", resp.Status, f.tail())
+		} else {
+			last = err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return last
+}
+
+func (f *fixture) tail() string {
+	raw, err := os.ReadFile(f.logPath)
+	if err != nil {
+		return "(no log)"
+	}
+	const max = 800
+	if len(raw) > max {
+		raw = raw[len(raw)-max:]
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// api drives the daemon with the jar-backed Go client (own session, kept
+// separate from the browser's). Mutations carry the CSRF header like every
+// browser call does.
+func (f *fixture) api(method, path string, body any) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, f.baseURL+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("X-Requested-With", "fetch")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, out, err
+}
+
+// bootstrapPassphrase uses the first-run bootstrap route (allowed only
+// while no passphrase exists) — the same write the first-run UI makes.
+func (f *fixture) bootstrapPassphrase(t *testing.T, passphrase string) {
+	t.Helper()
+	code, body, err := f.api(http.MethodPost, "/api/server/passphrase", map[string]any{"passphrase": passphrase})
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("bootstrap passphrase = %d (%v): %s (daemon log tail: %s)", code, err, body, f.tail())
+	}
+	f.pass = passphrase
+}
+
+// clientSignIn signs the GO client in (its own session; the browser keeps
+// its own). Used by the state-polling helpers below.
+func (f *fixture) clientSignIn(t *testing.T) {
+	t.Helper()
+	code, body, err := f.api(http.MethodPost, "/api/session", map[string]any{"passphrase": f.pass})
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("go-side sign-in = %d (%v): %s", code, err, body)
+	}
+}
+
+// --------------------------- state polling ------------------------------
+
+type sandboxRow struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Status       string `json:"status"`
+	Agent        string `json:"agent"`
+	AgentWebPort int    `json:"agentWebPort"`
+}
+
+type jobRow struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	SandboxID string `json:"sandboxId"`
+}
+
+type thinState struct {
+	Sandboxes []sandboxRow `json:"sandboxes"`
+	Jobs      []jobRow     `json:"jobs"`
+	Golden    struct {
+		Present bool `json:"present"`
+	} `json:"golden"`
+}
+
+type jobSnapshot struct {
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	SandboxID string   `json:"sandboxId"`
+	Status    string   `json:"status"`
+	Error     string   `json:"error"`
+	Steps     []string `json:"steps"`
+	Logs      []string `json:"logs"`
+}
+
+func (f *fixture) state() thinState {
+	var st thinState
+	code, body, err := f.api(http.MethodGet, "/api/state", nil)
+	if err == nil && code == http.StatusOK {
+		_ = json.Unmarshal(body, &st)
+	}
+	return st
+}
+
+// waitSandboxStatus polls GET /api/state until the named sandbox reaches
+// `want` ("on"/"off") with no live job of its own. On timeout it pulls every
+// job snapshot it ever saw for that sandbox, so the failure names the
+// server's own sentence instead of shrugging.
+func (f *fixture) waitSandboxStatus(t *testing.T, name, want string, timeout time.Duration) sandboxRow {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	seen := map[string]bool{}
+	var last string
+	for {
+		st := f.state()
+		var sb *sandboxRow
+		for i := range st.Sandboxes {
+			if st.Sandboxes[i].Name == name {
+				sb = &st.Sandboxes[i]
+			}
+		}
+		busy := false
+		if sb != nil {
+			for _, j := range st.Jobs {
+				if j.SandboxID == sb.ID {
+					busy = true
+					seen[j.ID] = true
+				}
+			}
+			if sb.Status == want && !busy {
+				return *sb
+			}
+			last = fmt.Sprintf("status=%s busy=%v", sb.Status, busy)
+		} else {
+			last = "sandbox missing from state"
+		}
+		if time.Now().After(deadline) {
+			var details []string
+			for id := range seen {
+				code, body, err := f.api(http.MethodGet, "/api/jobs/"+url.PathEscape(id), nil)
+				var snap jobSnapshot
+				if err == nil && code == http.StatusOK {
+					_ = json.Unmarshal(body, &snap)
+					details = append(details, fmt.Sprintf("job %s kind=%s status=%s error=%q", snap.ID, snap.Kind, snap.Status, snap.Error))
+				}
+			}
+			b, _ := json.Marshal(st)
+			t.Fatalf("sandbox %q never reached %q within %s (%s; last state: %s; jobs: %s; daemon log tail: %s)",
+				name, want, timeout, last, b, strings.Join(details, "; "), f.tail())
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// postJobQuiet starts a job verb and waits for its terminal snapshot
+// (teardown paths: errors are returned, not fatal).
+func (f *fixture) postJobQuiet(path string, body any, timeout time.Duration) error {
+	code, raw, err := f.api(http.MethodPost, path, body)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Job jobSnapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || env.Job.ID == "" {
+		return fmt.Errorf("POST %s = %d: %s", path, code, raw)
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		code, raw, err := f.api(http.MethodGet, "/api/jobs/"+url.PathEscape(env.Job.ID), nil)
+		var snap jobSnapshot
+		if err == nil && code == http.StatusOK && json.Unmarshal(raw, &snap) == nil && snap.Status != "running" {
+			if snap.Status == "error" {
+				return fmt.Errorf("job %s: %s", snap.ID, snap.Error)
+			}
+			return nil
+		}
+		time.Sleep(1 * time.Second)
+	}
+	return fmt.Errorf("job %s did not finish within %s", env.Job.ID, timeout)
+}
+
+// ------------------------- VM self-gates & golden ------------------------
+
+// memAvailableMB reads /proc/meminfo the way the daemon's own budget does.
+func memAvailableMB() (int, error) {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
+			fields := strings.Fields(rest)
+			if len(fields) == 0 {
+				break
+			}
+			kb, err := strconv.Atoi(fields[0])
+			if err != nil {
+				return 0, fmt.Errorf("parse MemAvailable %q: %w", rest, err)
+			}
+			return kb / 1024, nil
+		}
+	}
+	return 0, fmt.Errorf("MemAvailable not found in /proc/meminfo")
+}
+
+// seedGolden hardlinks the built golden image into the fixture state dir
+// (copy fallback: never silently skip; cross-filesystem links fail loudly
+// into the copy path). It is seeded into an ALREADY STARTED fixture dir —
+// golden presence is re-read per request/verb, not at boot.
+//
+// The source dir is read (and hardlinked FROM) only: nothing in this
+// harness ever writes into ASB_GOLDEN_FROM, and VM scenarios are the only
+// ones that run qemu at all.
+func seedGolden(t *testing.T, stateDir string) {
+	t.Helper()
+	src := os.Getenv("ASB_GOLDEN_FROM")
+	if src == "" {
+		t.Fatalf("no golden image — run with ASB_GOLDEN_FROM pointing at a built state dir")
+	}
+	for _, name := range []string{"vm-golden-image.qcow2", "vm-image.stamp"} {
+		if _, err := os.Stat(filepath.Join(src, name)); err != nil {
+			t.Fatalf("ASB_GOLDEN_FROM=%s has no %s — build a golden image first (%v)", src, name, err)
+		}
+	}
+	names := []string{"vm-golden-image.qcow2", "vm-image.stamp"}
+	if _, err := os.Stat(filepath.Join(src, "vm-base-image.qcow2")); err == nil {
+		names = append(names, "vm-base-image.qcow2")
+	}
+	for _, name := range names {
+		from, to := filepath.Join(src, name), filepath.Join(stateDir, name)
+		if err := os.Link(from, to); err == nil {
+			continue
+		}
+		if err := copyFile(from, to); err != nil {
+			t.Fatalf("seed golden %s from %s: %v", name, src, err)
+		}
+	}
+	t.Logf("golden seeded from %s into %s", src, stateDir)
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+func stopGroup(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	pid := cmd.Process.Pid
+	_ = syscall.Kill(-pid, syscall.SIGTERM) // the daemon's own group
+	done := make(chan struct{})
+	go func() { _, _ = cmd.Process.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		<-done
+	}
+}
+
+// killProcsMatching SIGKILLs only processes whose cmdline names OUR fixture
+// state dir (qemu/virtiofsd/haproxy helpers outlive the daemon by design).
+// The guard below keeps a wrong/empty path from matching the world.
+func killProcsMatching(stateDir string) {
+	if len(stateDir) < 20 || !strings.Contains(stateDir, "asb-web-e2e-") {
+		return
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil || !strings.Contains(string(raw), stateDir) {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		fmt.Printf("killing leftover fixture process %d: %s\n", pid, strings.ReplaceAll(string(raw), "\x00", " "))
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+func reservePort() (int, error) {
+	// The sandbox port families and the defaults, kept off-limits.
+	reserved := map[int]bool{7678: true, 8080: true}
+	for slot := 0; slot < 10; slot++ {
+		for _, base := range []int{2222, 11434, 9090, 19090, 5000, 14000} {
+			reserved[base+slot*10] = true
+		}
+	}
+	for attempt := 0; attempt < 50; attempt++ {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		if !reserved[port] {
+			return port, nil
+		}
+	}
+	return 0, fmt.Errorf("could not reserve a free host port")
+}
+
+// ------------------------------- browser --------------------------------
+
+// daemonBinary is compiled once by TestMain (buildDaemon).
+var daemonBinary string
+
+func chromeAllocator(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	bin := chromePath()
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("chrome binary %s unreadable: %v (override the path with ASB_BROWSER)", bin, err)
+	}
+	// The brief's flag set exactly: headless, no-sandbox, disable-gpu,
+	// disable-dev-shm-usage. These map onto the same command-line flags.
+	return chromedp.NewExecAllocator(context.Background(),
+		chromedp.ExecPath(bin),
+		chromedp.NoFirstRun,
+		chromedp.NoDefaultBrowserCheck,
+		chromedp.Headless,
+		chromedp.NoSandbox,
+		chromedp.DisableGPU,
+		chromedp.Flag("disable-dev-shm-usage", true),
+	)
+}
+
+// browserTab wraps one chromedp target with the two traps decision 10 pins:
+// the air-gap request audit (every http(s) request must hit the panel's own
+// host:port) and the JS-dialog tripwire (any alert/prompt firing fails the
+// scenario — that is the XSS pin's teeth).
+type browserTab struct {
+	t         *testing.T
+	ctx       context.Context
+	cancelTab context.CancelFunc
+	panelHost string
+
+	mu        sync.Mutex
+	offOrigin []string
+	dialogs   []string
+}
+
+func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserTab {
+	t.Helper()
+	tabCtx, cancelTab := chromedp.NewContext(allocCtx)
+	b := &browserTab{t: t, ctx: tabCtx, cancelTab: cancelTab, panelHost: panelHost}
+	chromedp.ListenTarget(tabCtx, func(ev any) {
+		switch e := ev.(type) {
+		case *network.EventRequestWillBeSent:
+			if e.Request == nil {
+				return
+			}
+			u, err := url.Parse(e.Request.URL)
+			if err != nil {
+				return
+			}
+			if u.Scheme != "http" && u.Scheme != "https" {
+				return // data:/about:/chrome: are not network fetches
+			}
+			if !strings.EqualFold(u.Host, b.panelHost) {
+				b.mu.Lock()
+				b.offOrigin = append(b.offOrigin, e.Request.URL)
+				b.mu.Unlock()
+			}
+		case *page.EventJavascriptDialogOpening:
+			b.mu.Lock()
+			b.dialogs = append(b.dialogs, fmt.Sprintf("%s dialog: %q", e.Type, e.Message))
+			b.mu.Unlock()
+			go func() { // dismiss so the renderer can finish; the test fails on it anyway
+				_ = chromedp.Run(tabCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+					return page.HandleJavaScriptDialog(false).Do(ctx)
+				}))
+			}()
+		}
+	})
+	return b
+}
+
+// jsHelpers is the text-based selector library. The panel deliberately owns
+// NO test-only attributes: every lookup is by the visible label/copy strings
+// the mockup digest pins, which is what the user sees and what the UI
+// contract promises. (Decision recorded in the task report: no data-testid
+// attributes added to production code.) It is re-injected with every
+// evaluation, so page reloads cannot lose it.
+const jsHelpers = `
+function norm(s){return (s==null?'':String(s)).replace(/\s+/g,' ').trim();}
+function all(sel){return Array.from(document.querySelectorAll(sel));}
+function matchEl(list,label,contains){return list.find(function(x){var t=norm(x.textContent);return contains?t.includes(label):t===label;});}
+function doClick(sel,label,contains){var el=matchEl(all(sel),label,contains);if(!el)return 'NOTFOUND:'+sel+':'+label;el.click();return 'OK';}
+function cardByTitle(title){return all('section.card').find(function(c){var t=c.querySelector('.card-title');return t&&norm(t.textContent)===title;});}
+function cardClick(title,label,contains){var c=cardByTitle(title);if(!c)return 'NOCARD:'+title;var el=matchEl(Array.from(c.querySelectorAll('button,a')),label,contains);if(!el)return 'NOBTN:'+title+':'+label;el.click();return 'OK';}
+function cardText(title){var c=cardByTitle(title);return c?norm(c.innerText):null;}
+function modalDo(label){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var el=matchEl(Array.from(m.querySelectorAll('button')),label,false);if(!el)return 'NOMODALBTN:'+label;el.click();return 'OK';}
+function modalText(){var m=document.querySelector('.modal');return m?norm(m.innerText):'';}
+function modalClass(){var m=document.querySelector('.modal');return m?String(m.className):'';}
+function fieldNode(label){return all('label.field').find(function(x){var s=x.querySelector('.field-label');return s&&norm(s.textContent)===label;});}
+function setField(label,value){var l=fieldNode(label);if(!l)return 'NOFIELD:'+label;var inp=l.querySelector('input,select,textarea');if(!inp)return 'NOINPUT:'+label;inp.value=String(value);inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));return 'OK';}
+function fieldValue(label){var l=fieldNode(label);if(!l)return null;var inp=l.querySelector('input,select,textarea');return inp?String(inp.value):null;}
+function fieldOptionLabels(label){var l=fieldNode(label);if(!l)return null;var sel=l.querySelector('select');return sel?Array.from(sel.options).map(function(o){return o.label;}):null;}
+function pickTile(title){var t=all('label.wiz-tile').find(function(x){var b=x.querySelector('.tile-title');return b&&norm(b.textContent)===title;});if(!t)return 'NOTILE:'+title;t.click();return 'OK';}
+function selectedTile(){var t=document.querySelector('label.wiz-tile.is-selected .tile-title');return t?norm(t.textContent):'';}
+function jsClick(sel){var el=document.querySelector(sel);if(!el)return 'NOEL:'+sel;el.click();return 'OK';}
+function attr(sel,name){var el=document.querySelector(sel);return el?String(el.getAttribute(name)):'NOATTR:'+sel;}
+`
+
+// js evaluates expr (with the helpers in scope) and returns the by-value
+// result. Fatal on any error, with an evidence screenshot.
+func (b *browserTab) js(expr string) any {
+	b.t.Helper()
+	out, err := b.jsErr(expr)
+	if err != nil {
+		b.shot("FAILED-js")
+		b.t.Fatalf("js eval failed (%s): %v", snippet(expr, 120), err)
+	}
+	return out
+}
+
+func (b *browserTab) jsErr(expr string) (any, error) {
+	var out any
+	full := "(function(){" + jsHelpers + "return (" + expr + ");})()"
+	return out, chromedp.Run(b.ctx, chromedp.Evaluate(full, &out))
+}
+
+// jsAsync awaits a promise-returning expression (the in-page auth pin).
+func (b *browserTab) jsAsync(expr string) any {
+	b.t.Helper()
+	var out any
+	full := "(function(){" + jsHelpers + "return (" + expr + ");})()"
+	err := chromedp.Run(b.ctx, chromedp.Evaluate(full, &out, func(p *rt.EvaluateParams) *rt.EvaluateParams {
+		return p.WithAwaitPromise(true)
+	}))
+	if err != nil {
+		b.shot("FAILED-js-async")
+		b.t.Fatalf("js async eval failed (%s): %v", snippet(expr, 120), err)
+	}
+	return out
+}
+
+func (b *browserTab) jsStr(expr string) string {
+	b.t.Helper()
+	v := b.js(expr)
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+// call runs a helper that returns 'OK' and fails on the helper's honest
+// NOTFOUND-style status.
+func (b *browserTab) call(expr, slug string) {
+	b.t.Helper()
+	res := b.jsStr(expr)
+	if res != "OK" {
+		b.shot("FAILED-" + slug)
+		b.t.Fatalf("page action failed: %s (expression: %s)", res, snippet(expr, 140))
+	}
+}
+
+func q(s string) string { return strconv.Quote(s) }
+
+func (b *browserTab) navigate(url string) {
+	b.t.Helper()
+	if err := chromedp.Run(b.ctx, chromedp.Navigate(url)); err != nil {
+		b.t.Fatalf("navigate %s: %v", url, err)
+	}
+}
+
+func (b *browserTab) reload() {
+	b.t.Helper()
+	if err := chromedp.Run(b.ctx, chromedp.Reload()); err != nil {
+		b.t.Fatalf("reload: %v", err)
+	}
+}
+
+func (b *browserTab) clickText(sel, label, slug string) {
+	b.call(fmt.Sprintf("doClick(%s,%s,false)", q(sel), q(label)), slug)
+}
+
+func (b *browserTab) clickTextLike(sel, needle, slug string) {
+	b.call(fmt.Sprintf("doClick(%s,%s,true)", q(sel), q(needle)), slug)
+}
+
+func (b *browserTab) cardAction(cardTitle, label, slug string) {
+	b.call(fmt.Sprintf("cardClick(%s,%s,false)", q(cardTitle), q(label)), slug)
+}
+
+func (b *browserTab) modalClick(label, slug string) {
+	b.call(fmt.Sprintf("modalDo(%s)", q(label)), slug)
+}
+
+func (b *browserTab) setField(label, value string) {
+	b.call(fmt.Sprintf("setField(%s,%s)", q(label), q(value)), "field-"+snippet(label, 20))
+}
+
+func (b *browserTab) pickTile(title string) {
+	b.call(fmt.Sprintf("pickTile(%s)", q(title)), "tile-"+snippet(title, 20))
+}
+
+func (b *browserTab) bodyText() (string, error) {
+	var out string
+	err := chromedp.Run(b.ctx, chromedp.Evaluate("document.body ? document.body.innerText : ''", &out))
+	return out, err
+}
+
+func (b *browserTab) wantText(needle, slug string) string {
+	return b.wantTextTimeout(needle, slug, 20*time.Second)
+}
+
+// wantTextTimeout waits for VISIBLE text (innerText skips hidden lines, so
+// an error line only satisfies once the UI reveals it). It returns the page
+// text at success and fails (with a screenshot) at the deadline.
+func (b *browserTab) wantTextTimeout(needle, slug string, timeout time.Duration) string {
+	b.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last string
+	for {
+		txt, err := b.bodyText()
+		if err == nil {
+			last = txt
+			if strings.Contains(txt, needle) {
+				return txt
+			}
+		}
+		if time.Now().After(deadline) {
+			b.shot("FAILED-" + slug)
+			b.t.Fatalf("text %q did not become visible within %s; page text:\n%s", needle, timeout, last)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// wantAbsent waits until `needle` is gone from the visible text.
+func (b *browserTab) wantAbsent(needle, slug string, timeout time.Duration) {
+	b.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last string
+	for {
+		txt, err := b.bodyText()
+		if err == nil {
+			last = txt
+			if !strings.Contains(txt, needle) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			b.shot("FAILED-" + slug)
+			b.t.Fatalf("text %q still visible after %s; page text:\n%s", needle, timeout, last)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// shot captures the viewport as NN-<slug>.png. It NEVER fatals: evidence
+// gathering must not change the verdict of the step it documents.
+func (b *browserTab) shot(slug string) string {
+	dir, err := shotsDir()
+	if err != nil {
+		b.t.Logf("screenshot %s skipped: %v", slug, err)
+		return ""
+	}
+	var buf []byte
+	if err := chromedp.Run(b.ctx, chromedp.CaptureScreenshot(&buf)); err != nil {
+		b.t.Logf("screenshot %s failed: %v", slug, err)
+		return ""
+	}
+	n := shotSeq.Add(1)
+	path := filepath.Join(dir, fmt.Sprintf("%02d-%s.png", n, slug))
+	if err := os.WriteFile(path, buf, 0644); err != nil {
+		b.t.Logf("screenshot %s write failed: %v", slug, err)
+		return ""
+	}
+	b.t.Logf("screenshot: %s", path)
+	return path
+}
+
+// setUploadFiles drives the hidden <input type=file> through CDP — exactly
+// the path the operator's picker takes (change event included), no production
+// affordances needed.
+func (b *browserTab) setUploadFiles(selector string, files []string) {
+	b.t.Helper()
+	var nodes []*cdp.Node
+	if err := chromedp.Run(b.ctx, chromedp.Nodes(selector, &nodes, chromedp.AtLeast(1))); err != nil {
+		b.shot("FAILED-upload-query")
+		b.t.Fatalf("find %s: %v", selector, err)
+	}
+	if err := chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		return dom.SetFileInputFiles(files).WithBackendNodeID(nodes[0].BackendNodeID).Do(ctx)
+	})); err != nil {
+		b.shot("FAILED-upload-set")
+		b.t.Fatalf("set files on %s: %v", selector, err)
+	}
+}
+
+// checkAirGap enforces the air-gap rule over everything the tab fetched:
+// any http(s) request outside the panel's own host:port fails the scenario.
+func (b *browserTab) checkAirGap() {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.offOrigin) > 0 {
+		b.shot("FAILED-airgap")
+		b.t.Fatalf("air-gap rule violated — these requests left the panel origin (%s):\n  %s",
+			b.panelHost, strings.Join(b.offOrigin, "\n  "))
+	}
+}
+
+// checkNoDialogs fails if any JS dialog ever fired (the XSS tripwire).
+func (b *browserTab) checkNoDialogs() {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.dialogs) > 0 {
+		b.shot("FAILED-dialog")
+		b.t.Fatalf("a JS dialog fired during the scenario (XSS tripwire):\n  %s", strings.Join(b.dialogs, "\n  "))
+	}
+}
+
+// signInUI drives the panel's own sign-in form (the browser session).
+func (b *browserTab) signInUI(passphrase string) {
+	b.t.Helper()
+	b.wantText("Sign in", "sign-in-screen")
+	b.setField("Passphrase", passphrase)
+	b.clickText("button", "Sign in", "sign-in-submit")
+}
+
+func snippet(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
