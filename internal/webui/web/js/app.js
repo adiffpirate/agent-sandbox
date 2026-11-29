@@ -1,39 +1,34 @@
-/* app.js — panel scaffold (Plan C Task 1).
+/* app.js — panel shell: theme, header, hash router, boot (Plan C Task 2).
 
-   What is real here: the shell, the theme toggle, the api.js client, and a
-   working sign-in against POST /api/session. What is NOT here yet, by plan:
-   the dashboard (Task 3), wizard (Task 4), sandbox page (Task 5), files and
-   logs (Task 6), this-server (Task 7) — js/views/* arrive with those tasks.
+   What is real here: the shell, the theme toggle, the api.js client, the
+   hash router, sign-in (js/views/signin.js) and the first-run setup screen
+   (js/views/first-run.js). What is NOT here yet, by plan: the dashboard
+   grid (Task 3), the create wizard (Task 4), the sandbox page (Task 5),
+   files and logs (Task 6) and the full This-server page (Task 7) — those
+   routes stand in with honest placeholders until their tasks land.
+
+   Router contract:
+   - #/        dashboard (placeholder until Task 3)
+   - #/server  this-server checklist skeleton (replaced by Task 7)
+   - #/new     create wizard placeholder (Task 4)
+   - #/signin  sign-in (guest-only)
+   - #/setup   first-run setup (guest-only; reached from the sign-in
+               screen's own entry point — unauthenticated GET /api/state
+               answers 401 and carries no firstRun flag, so the panel
+               cannot discover first run on its own; the setup routes
+               answer honestly if the machine is already configured)
+   Unknown hashes fall back to #/. Guest routes bounce to #/ when a session
+   is present; protected routes render sign-in when it is not (the hash
+   stays put, so a deep link survives the sign-in).
 
    XSS house rule (Task 10 pins it in the browser): dynamic values never
-   reach innerHTML. Everything below builds DOM nodes with createElement and
-   textContent; strings from the server (error messages, names) go through
-   text nodes only.
+   reach innerHTML; every builder here is el()/textContent from ui.js.
 */
 
 import { apiFetch, getState, ApiError } from "/js/api.js";
-
-/* ---------- tiny DOM helpers (textContent-only by construction) ---------- */
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function svgIcon(name) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "icon");
-  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", "#icon-" + name);
-  svg.appendChild(use);
-  return svg;
-}
-
-function clear(node) {
-  while (node.firstChild) node.removeChild(node.firstChild);
-}
+import { el, svgIcon, clear } from "/js/ui.js";
+import { renderSignIn } from "/js/views/signin.js";
+import { renderFirstRun } from "/js/views/first-run.js";
 
 /* --------------------------- theme toggle ------------------------------ */
 /* auto follows the OS; light/dark pin it. Choice persists in localStorage
@@ -91,6 +86,8 @@ function initTheme() {
 }
 
 /* --------------------------- header status ----------------------------- */
+/* "● ready — N sandboxes" (mockup digest, This-server header). The dot and
+   count only show once a session made GET /api/state readable. */
 
 function setStatus(state) {
   const span = document.getElementById("server-status");
@@ -103,79 +100,159 @@ function setStatus(state) {
   span.appendChild(document.createTextNode(" ready \u2014 " + count + (count === 1 ? " sandbox" : " sandboxes")));
 }
 
-/* ---------------- sign-in placeholder (Task 2 finishes this) ------------ */
-/* Rendered only when GET /api/state answers 401 (or firstRun sends us here
-   early). Honest error line; the message comes from the server envelope and
-   is inserted as a text node. */
+/* ------------------------------- session ------------------------------- */
+/* null: not fetched yet; false: no session (401); object: the GET /api/state
+   DTO, refreshed by boot() after every sign-in and setup. */
 
-function renderSignIn(note) {
-  const view = document.getElementById("view");
-  clear(view);
+let session = null;
 
-  const panel = el("section", "panel");
-  panel.appendChild(el("h1", "panel-title", "Sign in"));
-  if (note) panel.appendChild(el("p", "panel-note", note));
-  else panel.appendChild(el("p", "panel-note", "This is the home-server panel. Enter the household passphrase."));
+const ROUTES = {
+  "#/": { view: renderDashboard },
+  "#/server": { view: renderServer },
+  "#/new": { view: renderNew },
+  "#/signin": { view: renderSignIn, guest: true },
+  "#/setup": { view: renderFirstRun, guest: true },
+};
 
-  const field = el("label", "field");
-  field.appendChild(el("span", "field-label", "Passphrase"));
-  const input = document.createElement("input");
-  input.type = "password";
-  input.autocomplete = "current-password";
-  field.appendChild(input);
-  panel.appendChild(field);
+const ctx = {
+  note: "", // sign-in note override ("The session ended. Sign in again.")
+  afterSignIn() {
+    ctx.note = "";
+    if (currentHash() === "#/signin") history.replaceState(null, "", "#/");
+    boot();
+  },
+  afterSetup() {
+    history.replaceState(null, "", "#/server"); // land on the checklist
+    boot();
+  },
+};
 
-  const actions = el("div", "actions");
-  const button = el("button", "btn btn-primary", "Sign in");
-  button.type = "button";
-  actions.appendChild(button);
-  panel.appendChild(actions);
-
-  const errorLine = el("p", "error-line");
-  errorLine.hidden = true;
-  errorLine.setAttribute("role", "alert");
-  panel.appendChild(errorLine);
-  view.appendChild(panel);
-  input.focus();
-
-  async function submit() {
-    button.disabled = true;
-    errorLine.hidden = true;
-    try {
-      await apiFetch("/api/session", { method: "POST", body: { passphrase: input.value } });
-      boot(); // signed in: re-read state and render the right landing view
-    } catch (err) {
-      errorLine.textContent =
-        err instanceof ApiError ? err.message : "Could not reach the server.";
-      errorLine.hidden = false;
-      button.disabled = false;
-      input.focus();
-    }
-  }
-  button.addEventListener("click", submit);
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") submit();
-  });
+function currentHash() {
+  const hash = location.hash || "#/";
+  return ROUTES[hash] ? hash : "#/";
 }
 
-/* ------------------------- scaffold landing view ------------------------ */
-/* Shown once a session is confirmed, until the real views land. It says so
-   honestly instead of pretending the panel is finished. */
+function renderRoute() {
+  const route = ROUTES[currentHash()];
+  if (session === null) return; // boot() renders when the state arrives
+  if (session) {
+    setStatus(session);
+    if (route.guest) {
+      history.replaceState(null, "", "#/");
+      renderRoute();
+      return;
+    }
+    route.view(ctx);
+    return;
+  }
+  setStatus(null);
+  if (route.guest) route.view(ctx);
+  else renderSignIn(ctx); // hash stays put: the sign-in lands back on it
+}
 
-function renderScaffold(state) {
+/* ---------------- interim views (replaced by their own tasks) ----------- */
+
+/* #/ — the dashboard until Task 3 builds the card grid. */
+function renderDashboard() {
   const view = document.getElementById("view");
   clear(view);
+  const sandboxes = (session && session.sandboxes) || [];
+  if (!sandboxes.length) {
+    const panel = el("section", "panel");
+    panel.appendChild(el("h1", "panel-title", "Dashboard"));
+    panel.appendChild(el("p", "panel-note", "No sandboxes yet. \u201c+ New sandbox\u201d, top right, creates one."));
+    panel.appendChild(el("p", "panel-note", "The card grid and the create wizard arrive with the next tasks of this build."));
+    view.appendChild(panel);
+    return;
+  }
+  // Enough of Task 3 to prove the header and the DTO: one plain card each.
+  const grid = el("div", "grid");
+  for (const sb of sandboxes) {
+    const card = el("section", "card");
+    card.appendChild(el("h2", "card-title", sb.name));
+    card.appendChild(el("p", "card-desc", sb.agent + " \u00b7 " + (sb.status === "on" ? "running" : "stopped")));
+    grid.appendChild(card);
+  }
+  view.appendChild(grid);
+}
 
+/* #/server — the first-run/This-server checklist SKELETON. Task 7 replaces
+   this whole view with the real page (rebuild, model change, diagnostics);
+   this interim version only lights up the three setup facts the current
+   API can prove. */
+async function renderServer() {
+  const view = document.getElementById("view");
+  clear(view);
+  const panel = el("section", "panel");
+  panel.appendChild(el("h1", "panel-title", "This server"));
+
+  const golden = (session && session.golden) || {};
+  panel.appendChild(checkRow("icon-cpu", "System image",
+    golden.present && golden.stamp
+      ? "Built " + golden.stamp.built + " \u00b7 OpenCode " + golden.stamp.opencode + " \u00b7 Hermes " + golden.stamp.hermes
+      : "Not built yet.",
+    golden.present));
+
+  const modelRow = checkRow("icon-plug", "The model", "Asking the endpoint\u2026", false);
+  panel.appendChild(modelRow.node);
+
+  panel.appendChild(checkRow("icon-key", "Household passphrase",
+    "Set.", true));
+
+  panel.appendChild(el("p", "panel-note",
+    "This is the setup checklist skeleton; the full This-server page arrives with a later task of this build."));
+  view.appendChild(panel);
+
+  // GET /api/server/model/list answers {"models":[…]} when the endpoint
+  // speaks and {"manual":true} when it does not (unset or silent — the
+  // route does not tell the two apart, and the line says only what the
+  // probe found).
+  let line = "The endpoint is not answering.";
+  let done = false;
+  try {
+    const data = await apiFetch("/api/server/model/list");
+    if (data && Array.isArray(data.models)) {
+      line = "Answers \u00b7 " + data.models.length + (data.models.length === 1 ? " model" : " models") + " listed.";
+      done = true;
+    }
+  } catch { /* unreachable daemon mid-render: leave the honest default */ }
+  modelRow.desc.textContent = line;
+  modelRow.dot.className = "status-dot " + (done ? "is-live" : "is-stopped");
+}
+
+function checkRow(iconName, title, desc, done) {
+  const row = el("div", "card-row");
+  const tile = el("span", "icon-tile");
+  tile.appendChild(svgIcon(iconName));
+  row.appendChild(tile);
+  const body = el("span", "card-row-body");
+  body.appendChild(el("span", "card-title", title));
+  const descNode = el("span", "card-desc", desc);
+  body.appendChild(descNode);
+  row.appendChild(body);
+  const dot = el("span", "status-dot " + (done ? "is-live" : "is-stopped"));
+  row.appendChild(dot);
+  return { node: row, desc: descNode, dot };
+}
+
+/* #/new — the create wizard until Task 4. */
+function renderNew() {
+  const view = document.getElementById("view");
+  clear(view);
+  const panel = el("section", "panel");
+  panel.appendChild(el("h1", "panel-title", "New sandbox"));
+  panel.appendChild(el("p", "panel-note",
+    "The five-step create wizard arrives with the next task of this build."));
+  view.appendChild(panel);
+}
+
+/* Unreachable daemon (network error, not 401): state cannot be known. */
+function renderUnreachable(err) {
+  const view = document.getElementById("view");
+  clear(view);
   const card = el("section", "card");
-  card.appendChild(el("h2", null, "Panel shell ready"));
-  card.appendChild(el("p", null,
-    "Signed in. The dashboard, wizard and management views arrive in the next " +
-    "tasks of this plan; until then this placeholder stands in for them."));
-  const meta = el("p", "panel-note",
-    (state.sandboxes && state.sandboxes.length ? state.sandboxes.length : 0) +
-    " sandbox(es) registered" +
-    (state.jobs && state.jobs.length ? " \u00b7 " + state.jobs.length + " job(s) running" : ""));
-  card.appendChild(meta);
+  card.appendChild(el("h2", null, "Cannot reach the server"));
+  card.appendChild(el("p", null, err instanceof ApiError ? err.message : "Unknown error."));
   view.appendChild(card);
 }
 
@@ -183,36 +260,36 @@ function renderScaffold(state) {
 
 async function boot() {
   try {
-    const state = await getState();
-    setStatus(state);
-    if (state.firstRun) {
-      // First-run wizard is Task 2's job; be honest about it, but point at
-      // the bootstrap route that already works (POST /api/server/passphrase).
-      renderSignIn("This server has no passphrase yet. Setting one starts here \u2014 the full first-run checklist arrives with the next task.");
-      return;
-    }
-    renderScaffold(state);
+    session = await getState();
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      setStatus(null);
-      renderSignIn();
+      session = false;
+      renderRoute();
       return;
     }
-    const view = document.getElementById("view");
-    clear(view);
-    const card = el("section", "card");
-    card.appendChild(el("h2", null, "Cannot reach the server"));
-    card.appendChild(el("p", null, err instanceof ApiError ? err.message : "Unknown error."));
-    view.appendChild(card);
+    session = false;
+    setStatus(null);
+    renderUnreachable(err);
+    return;
   }
+  renderRoute();
 }
 
 // A 401 from ANY api.js call (session expired mid-use) drops the panel back
-// to sign-in without waiting for a manual reload.
+// to sign-in without waiting for a manual reload. The password-input check
+// (kept from Task 1) is the loop guard: if the screen the failing call came
+// from is itself a sign-in or first-run form, its own inline error line
+// stays visible and no re-render happens.
 window.addEventListener("asb:unauthorized", () => {
+  session = false;
   const view = document.getElementById("view");
-  if (view && !view.querySelector("input[type=password]")) renderSignIn("The session ended. Sign in again.");
+  if (view && !view.querySelector("input[type=password]")) {
+    ctx.note = "The session ended. Sign in again.";
+    renderSignIn(ctx);
+  }
 });
+
+window.addEventListener("hashchange", renderRoute);
 
 initTheme();
 boot();

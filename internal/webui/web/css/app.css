@@ -179,11 +179,16 @@ a { color: inherit; }
   border-bottom: 1px solid var(--line);
 }
 .wordmark { font-weight: 800; font-size: 15px; letter-spacing: -0.02em; }
+a.wordmark { text-decoration: none; color: inherit; }
 .topbar .status {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 11px; color: var(--muted);
 }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+/* Plain text header nav ("This server"); the dark chip carries the one
+   primary header action ("+ New sandbox"). */
+.nav-link { font-size: 12px; color: var(--muted); text-decoration: none; }
+.nav-link:hover { color: var(--ink); }
 .icon-btn {
   background: transparent; border: 1px solid var(--line);
   border-radius: var(--btn-radius);
@@ -316,6 +321,20 @@ input[type="password"], input[type="text"], select {
 }
 .actions { display: flex; gap: 8px; margin-top: 4px; }
 .error-line { color: var(--danger); font-size: 12px; margin-top: 10px; }
+
+/* Honest result lines (first-run save/test feedback): green = it answered,
+   red = the server's refusal sentence, muted = neutral status. */
+.result-line { font-size: 12px; margin-top: 10px; }
+.result-line.is-ok { color: var(--status-live); }
+.result-line.is-bad { color: var(--danger); }
+.result-line.is-muted { color: var(--muted); }
+
+/* Card grid (dashboard) and the checklist rows of the interim This-server
+   skeleton (Task 7 replaces the skeleton itself, not these primitives). */
+.grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.card-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.card-row:last-of-type { border-bottom: 0; }
+.card-row-body { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 
 /* ------------------------------- motion -------------------------------- */
 /* Motion is user-triggered only (digest); respect the OS preference. */
