@@ -84,12 +84,17 @@ func TestFirstRunSetup(t *testing.T) {
 	defer tab.cancelTab()
 
 	tab.navigate(fix.baseURL + "/")
-	// The guest sign-in screen. (Note: its top line honestly reads
-	// "The session ended. Sign in again." even on a cold first visit — the
-	// global 401 handler owns that copy. Pinned here is the entry point the
-	// scenario needs: the first-run link below it.)
+	// The guest sign-in screen. On a COLD first visit (no cookie ever) the
+	// panel shows its plain entry copy — nothing has "ended" — and the
+	// "The session ended. Sign in again." line is pinned ABSENT (it may
+	// only appear after a session this visit actually died). Pinned both
+	// ways, plus the first-run entry link below the note that the rest of
+	// the scenario walks through.
 	tab.wantText("Setting up this server for the first time?", "a-signin-screen")
+	tab.wantText("This is the home-server panel. Enter the household passphrase.", "a-cold-note")
+	tab.wantAbsent("The session ended. Sign in again.", "a-cold-no-ended-note", 3*time.Second)
 	tab.shot("a01-signin")
+	tab.shot("cold-signin")
 
 	// Task 2's behavior: a guest lands on SIGN-IN first; the setup screen is
 	// reached through its own link.

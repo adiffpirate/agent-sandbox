@@ -123,9 +123,19 @@ function setStatus(state) {
 
 /* ------------------------------- session ------------------------------- */
 /* null: not fetched yet; false: no session (401); object: the GET /api/state
-   DTO, refreshed by boot() after every sign-in and setup. */
+   DTO, refreshed by boot() after every sign-in and setup.
+   hadSession: this visit has at least one successful authenticated state
+   read behind it — the difference between "the session ended" and a cold
+   first visit that never had one. unreachableError: set when boot() could
+   not reach the daemon at all (network error, not a 401); it is STICKY
+   until a getState succeeds, so a later hashchange cannot quietly flip the
+   honest "Cannot reach the server" card into a sign-in screen that implies
+   we know the server is asking for a session when in fact we cannot talk
+   to it at all. */
 
 let session = null;
+let hadSession = false;
+let unreachableError = null;
 
 const ROUTES = {
   "#/": { view: renderDashboard },
@@ -169,6 +179,8 @@ const ctx = {
   setState(state) {
     session = state;
     ctx.state = state;
+    hadSession = true;
+    unreachableError = null;
     setStatus(state);
   },
   afterSignIn() {
@@ -204,6 +216,15 @@ function currentHash() {
 
 function renderRoute() {
   cleanupView();
+  if (unreachableError) {
+    // Sticky: while the daemon is unreachable we refuse to render ANY
+    // route — a sign-in screen would claim knowledge we cannot have.
+    // Only a successful getState (boot) lifts this.
+    setStatus(null);
+    ctx.state = null;
+    renderUnreachable(unreachableError);
+    return;
+  }
   const { route, params } = resolveRoute();
   if (session === null) return; // boot() renders when the state arrives
   if (session) {
@@ -238,14 +259,19 @@ function renderUnreachable(err) {
 async function boot() {
   try {
     session = await getState();
+    hadSession = true;
+    unreachableError = null;
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       session = false;
+      unreachableError = null;
       renderRoute();
       return;
     }
     session = false;
+    unreachableError = err; // sticky until the next successful getState
     setStatus(null);
+    ctx.state = null;
     cleanupView();
     renderUnreachable(err);
     return;
@@ -253,16 +279,22 @@ async function boot() {
   renderRoute();
 }
 
-// A 401 from ANY api.js call (session expired mid-use) drops the panel back
-// to sign-in without waiting for a manual reload. The password-input check
-// (kept from Task 1) is the loop guard: if the screen the failing call came
-// from is itself a sign-in or first-run form, its own inline error line
-// stays visible and no re-render happens.
+// A 401 from ANY api.js call drops the panel back to sign-in without waiting
+// for a manual reload — but the copy depends on what actually happened:
+// the "session ended" sentence is true only if this visit HAD a working
+// session (hadSession); a cold first visit sees the plain sign-in note.
+// While the initial boot fetch is still in flight (session === null) the
+// listener stays out of the way entirely — boot()'s own catch renders the
+// right screen, and there is no session that could have ended.
+// The password-input check (kept from Task 1) is the loop guard: if the
+// screen the failing call came from is itself a sign-in or first-run form,
+// its own inline error line stays visible and no re-render happens.
 window.addEventListener("asb:unauthorized", () => {
+  if (session === null) return;
   session = false;
   const view = document.getElementById("view");
   if (view && !view.querySelector("input[type=password]")) {
-    ctx.note = "The session ended. Sign in again.";
+    if (hadSession) ctx.note = "The session ended. Sign in again.";
     cleanupView(); // drop the dying view's EventSources and timers first
     mountResult(renderSignIn(ctx));
   }
