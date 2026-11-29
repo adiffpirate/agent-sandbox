@@ -1,0 +1,29 @@
+# agentsandboxd.service — systemd USER unit for the agent-sandbox appliance
+# daemon. install.sh drops this verbatim into ~/.config/systemd/user/ and
+# enables it with loginctl enable-linger, so the panel runs at boot without
+# anyone logging in. The unit file name is the update.UnitName contract from
+# internal/update/update.go — the self-update engine restarts exactly this
+# unit; internal/update/install_contract_test.go pins this file.
+#
+# KillMode=process is load-bearing: the daemon spawns qemu VMs that must
+# OUTLIVE daemon restarts. The self-update flow (internal/update) restarts
+# this unit while sandboxes keep running, and the Plan A execution rule for
+# this appliance is the same — killing the unit must stop only the daemon
+# process, never the whole cgroup's VMs.
+
+[Unit]
+Description=Agent sandbox appliance daemon (web panel)
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/agentsandboxd serve
+KillMode=process
+Restart=on-failure
+RestartSec=2
+# The daemon talks to Docker through DOCKER_HOST only when it is set. If you
+# run rootless Docker, uncomment this and point it at your rootless socket
+# (commonly /run/user/<uid>/docker.sock); %h is this user's home.
+# Environment=DOCKER_HOST=%h/.docker/run/docker.sock
+
+[Install]
+WantedBy=default.target

@@ -54,8 +54,19 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: agentsandboxd serve [--state DIR] [--panel-port N]")
+	usage := "usage: agentsandboxd serve [--state DIR] [--panel-port N]   or: agentsandboxd --version"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	// --version prints the ldflag build stamp and exits 0. It is the same
+	// stamp the API echoes as internal/api.Version (assigned below in the
+	// serve path); install.sh and the release tooling rely on it.
+	if args[0] == "--version" || args[0] == "-version" || args[0] == "version" {
+		fmt.Println(version)
+		return nil
+	}
+	if args[0] != "serve" {
+		return errors.New(usage)
 	}
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
