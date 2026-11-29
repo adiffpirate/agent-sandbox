@@ -94,10 +94,15 @@ func (h *handler) state(w http.ResponseWriter, _ *http.Request) {
 	hostname, _ := os.Hostname()
 	memMB, _ := vm.MemAvailableMB()
 	panelPort := 0
+	firstRun := h.deps.Cfg == nil
 	if h.deps.Cfg != nil {
+		// Both reads ride cfgMu so the DTO's firstRun flag and port cannot
+		// tear against a concurrent passphrase or boot-time edit commit.
+		cfgMu.Lock()
 		panelPort = h.deps.Cfg.PanelPort
+		firstRun = h.deps.Cfg.PassHash == ""
+		cfgMu.Unlock()
 	}
-	firstRun := h.deps.Cfg == nil || h.deps.Cfg.PassHash == ""
 	jobDTOs := make([]activeJobDTO, 0)
 	for _, snap := range h.svc.jobs.Active() {
 		jobDTOs = append(jobDTOs, activeJobDTO{

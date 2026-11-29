@@ -186,9 +186,13 @@ func (h *handler) setPassphrase(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "server_error", "Configuration is not available.")
 		return
 	}
+	// passphraseMu stays the bootstrap FLOW lock (one KDF-carrying
+	// check-and-set critical section, per TestPassphraseConcurrentBootstrap);
+	// the PassHash peek takes the leaf cfgMu. Lock order is always
+	// passphraseMu -> cfgMu (inside SetPassphrase), never the reverse.
 	passphraseMu.Lock()
 	defer passphraseMu.Unlock()
-	if h.srv.cfg.PassHash != "" {
+	if livePassHash(h.srv.cfg) != "" {
 		WriteError(w, http.StatusForbidden, "passphrase_set", "Passphrase already set.")
 		return
 	}
@@ -243,6 +247,13 @@ func (h *handler) saveModel(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "server_error", "Configuration is not available.")
 		return
 	}
+	// TOCTOU backstop, mirroring setPassphrase's self-refusal: a request
+	// admitted by the middleware's first-run exemption must not land a
+	// write if a bootstrap committed in between. The session check runs
+	// BEFORE cfgMu (Sessions takes its own lock; cfgMu holds none), and the
+	// PassHash re-check happens inside the same cfgMu section as the
+	// mutation, so the check-and-write is one critical section.
+	session := h.hasValidSession(r)
 	var body struct {
 		Host string `json:"host"`
 		Port int    `json:"port"`
@@ -265,10 +276,20 @@ func (h *handler) saveModel(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_key", err.Error())
 		return
 	}
+	cfgMu.Lock()
+	if !session && h.srv.cfg.PassHash != "" {
+		cfgMu.Unlock()
+		WriteError(w, http.StatusUnauthorized, "sign_in_required", "Sign in first.")
+		return
+	}
 	previous := *h.srv.cfg
 	h.srv.cfg.ModelHost, h.srv.cfg.ModelPort, h.srv.cfg.ModelKey = host, body.Port, body.Key
-	if err := h.srv.cfg.Save(filepath.Join(h.srv.stateDir, "config.json")); err != nil {
+	err := h.srv.cfg.Save(filepath.Join(h.srv.stateDir, "config.json"))
+	if err != nil {
 		*h.srv.cfg = previous // a failed save must not leave a half-edited config
+	}
+	cfgMu.Unlock()
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "server_error", err)
 		return
 	}
@@ -279,16 +300,24 @@ func (h *handler) saveModel(w http.ResponseWriter, r *http.Request) {
 // Every failure is reported to callers as "unreachable"; neither the key nor
 // the response body of a broken server is echoed.
 func probeModels(ctx context.Context, cfg *config.ServerConfig) ([]string, error) {
-	if cfg == nil || cfg.ModelHost == "" || cfg.ModelPort <= 0 {
+	if cfg == nil {
 		return nil, errors.New("model server is not configured")
 	}
-	url := "http://" + net.JoinHostPort(cfg.ModelHost, strconv.Itoa(cfg.ModelPort)) + "/v1/models"
+	// Snapshot the endpoint fields: a concurrent saveModel must not tear
+	// them while we build the URL or the Authorization header.
+	cfgMu.Lock()
+	host, port, key := cfg.ModelHost, cfg.ModelPort, cfg.ModelKey
+	cfgMu.Unlock()
+	if host == "" || port <= 0 {
+		return nil, errors.New("model server is not configured")
+	}
+	url := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/v1/models"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.ModelKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.ModelKey)
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := (&http.Client{Timeout: modelProbeTimeout}).Do(req)
 	if err != nil {
@@ -318,7 +347,9 @@ func probeModels(ctx context.Context, cfg *config.ServerConfig) ([]string, error
 func modelUnreachable(w http.ResponseWriter, cfg *config.ServerConfig) {
 	host, port := "", 0
 	if cfg != nil {
+		cfgMu.Lock()
 		host, port = cfg.ModelHost, cfg.ModelPort
+		cfgMu.Unlock()
 	}
 	message := fmt.Sprintf("Could not reach %s:%d. Check the address and that the model server is running.", host, port)
 	WriteError(w, http.StatusBadGateway, "model_unreachable", message)
@@ -410,7 +441,12 @@ func (h *handler) buildGolden(w http.ResponseWriter, r *http.Request) {
 	// refuses a global job while any sandbox job is in flight (and vice
 	// versa), atomically with registering the job. queueJob maps its
 	// ErrJobRunning to 409 "job_running".
-	buildCfg := *h.srv.cfg // body pins are per-build only, never persisted
+	// Copy the whole config under cfgMu so a concurrent saveModel or
+	// passphrase write cannot tear the snapshot; body pins are per-build
+	// only, never persisted.
+	cfgMu.Lock()
+	buildCfg := *h.srv.cfg
+	cfgMu.Unlock()
 	body.Pins.apply(&buildCfg)
 	j := queueJob(w, h.srv.jobs, "build", "", func(j *jobs.Job) error {
 		return h.srv.runBuild(j, &buildCfg, body.BackupFirst)

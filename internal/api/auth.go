@@ -39,6 +39,28 @@ const (
 	loginWindow = time.Minute
 )
 
+// cfgMu serializes every live read and write of the shared
+// *config.ServerConfig made from request goroutines inside this package:
+// the first-run gate's PassHash read (Auth.firstRun), the state DTO's
+// PassHash/PanelPort read, VerifyPassphrase's hash read, the model probe's
+// host/port/key read, the golden-build struct copy, SetPassphrase's
+// mutation+Save, and saveModel's read-modify-write+Save. It is a LEAF lock:
+// never held while acquiring another mutex, never across network or exec
+// calls (cfg.Save marshals to local disk and is fine inside). Expensive
+// work — the KDF, the hash comparison, model probes — runs on snapshots
+// copied under the lock, never on the live struct. Lock order anywhere it
+// nests is passphraseMu (bootstrap flow) -> cfgMu, never the reverse.
+var cfgMu sync.Mutex
+
+// livePassHash copies PassHash under cfgMu; the caller then compares or
+// splits the private copy, so a concurrent SetPassphrase cannot tear the
+// string header mid-use. cfg must not be nil.
+func livePassHash(cfg *config.ServerConfig) string {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	return cfg.PassHash
+}
+
 // pbkdf2 implements PBKDF2-HMAC-SHA256 (RFC 2898). It is deliberately local:
 // the control plane has no third-party dependencies.
 func pbkdf2(password, salt []byte, iterations, keyLen int) []byte {
@@ -81,13 +103,20 @@ func SetPassphrase(cfg *config.ServerConfig, stateDir, plaintext string) error {
 	if _, err := rand.Read(salt); err != nil {
 		return fmt.Errorf("generate salt: %w", err)
 	}
+	// The KDF runs outside cfgMu (it is the slow part); only the
+	// mutation+Save commit under it, with rollback on save failure.
 	hash := pbkdf2([]byte(plaintext), salt, passphraseIterations, passphraseHashBytes)
+	cfgMu.Lock()
 	previous := cfg.PassHash
 	cfg.PassHash = fmt.Sprintf("pbkdf2$%d$%s$%s", passphraseIterations,
 		base64.RawStdEncoding.EncodeToString(salt),
 		base64.RawStdEncoding.EncodeToString(hash))
-	if err := cfg.Save(filepath.Join(stateDir, "config.json")); err != nil {
+	err := cfg.Save(filepath.Join(stateDir, "config.json"))
+	if err != nil {
 		cfg.PassHash = previous
+	}
+	cfgMu.Unlock()
+	if err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
 	return nil
@@ -96,10 +125,14 @@ func SetPassphrase(cfg *config.ServerConfig, stateDir, plaintext string) error {
 // VerifyPassphrase checks a plaintext against the stored hash. Unknown tags
 // simply fail to verify, leaving room for future KDF formats.
 func VerifyPassphrase(cfg *config.ServerConfig, plaintext string) bool {
-	if cfg == nil || cfg.PassHash == "" {
+	if cfg == nil {
 		return false
 	}
-	parts := strings.Split(cfg.PassHash, "$")
+	hash := livePassHash(cfg)
+	if hash == "" {
+		return false
+	}
+	parts := strings.Split(hash, "$")
 	if len(parts) < 2 {
 		return false
 	}
@@ -344,9 +377,15 @@ func NewAuth(sessions *Sessions, cfg *config.ServerConfig) *Auth {
 	return &Auth{sessions: sessions, cfg: cfg}
 }
 
-// firstRun mirrors the GET /api/state flag (state.go): no passphrase stored.
+// firstRun mirrors the GET /api/state flag (state.go): no passphrase
+// stored. The read goes through cfgMu (livePassHash) because the first-run
+// gate is evaluated on request goroutines while a bootstrap write may be
+// committing.
 func (a *Auth) firstRun() bool {
-	return a.cfg == nil || a.cfg.PassHash == ""
+	if a.cfg == nil {
+		return true
+	}
+	return livePassHash(a.cfg) == ""
 }
 
 // Wrap implements Middleware.
@@ -413,6 +452,21 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// hasValidSession reports whether a request carries a live session cookie,
+// exactly as the middleware's check does (including the expiry slide). It
+// must never run under cfgMu: Sessions keeps its own lock and writes
+// sessions.json, and cfgMu is a leaf that holds no other mutex.
+func (h *handler) hasValidSession(r *http.Request) bool {
+	if h.deps.Sessions == nil {
+		return false
+	}
+	cookie, err := r.Cookie(cookieName)
+	if err != nil {
+		return false
+	}
+	return h.deps.Sessions.Valid(cookie.Value)
 }
 
 type statusResponse struct {
