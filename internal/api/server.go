@@ -88,6 +88,7 @@ var routes = map[string]routeBuilder{
 	"GET    /api/sandboxes/{id}/home-backups":    func(h *handler) http.HandlerFunc { return h.homeBackups },
 	"POST   /api/sandboxes/{id}/restore-home":    func(h *handler) http.HandlerFunc { return h.restoreHome },
 	"GET    /api/sandboxes/{id}/password":        func(h *handler) http.HandlerFunc { return h.password },
+	"GET    /api/sandboxes/{id}/logs":            func(h *handler) http.HandlerFunc { return h.sandboxLogs },
 	"GET    /api/sandboxes/{id}/files":           func(h *handler) http.HandlerFunc { return h.listFiles },
 	"GET    /api/sandboxes/{id}/files/content":   func(h *handler) http.HandlerFunc { return h.downloadFile },
 	"POST   /api/sandboxes/{id}/files":           func(h *handler) http.HandlerFunc { return h.uploadFile },
