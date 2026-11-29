@@ -54,10 +54,16 @@
    and returns one hook that closes the job EventSource and clears the
    tick/belt timers. All state lives in this closure; steps re-render from
    it, so Back/Next never reloads the page.
+
+   Shared controls (Task 4 review factoring): the tile pickers, the
+   domain-chip editor and labelled selects come from js/controls.js —
+   Task 5's sandbox-page "Internet change" and "Add-ons Manage" import the
+   SAME builders rather than forking this file.
 */
 
 import { apiFetch, getState, jobEventSource, ApiError } from "/js/api.js";
 import { el, svgIcon, clear } from "/js/ui.js";
+import { tileGroup, sitesEditor, selectField } from "/js/controls.js";
 
 const TITLES = ["Name", "Pick your assistant", "Internet", "Sizing", "Add-ons"];
 
@@ -80,19 +86,6 @@ function nameProblem(name) {
   if (!SLUG.test(slug)) {
     return "Use letters, digits, spaces or hyphens, and a letter or digit at each end.";
   }
-  return "";
-}
-
-// Loose client-side domain sanity. The server is the authority (its
-// WriteWhitelist only trims whitespace and de-dupes; the host proxy matches
-// whole hostnames or their suffixes), so we refuse only shapes that could
-// never work.
-const DOMAIN = /^[a-z0-9]([a-z0-9-]*\.)+[a-z0-9-]+$/;
-function domainProblem(entry) {
-  const value = entry.trim();
-  if (value === "") return "Type a site name first.";
-  if (/\s/.test(value) || value.includes("/")) return "That is not a site name. Try example.com.";
-  if (!DOMAIN.test(value.toLowerCase())) return "That does not look like a site name. Try example.com.";
   return "";
 }
 
@@ -131,12 +124,16 @@ export function renderWizard(ctx) {
   let modelLoading = false;
   let catalog = null; // null = not loaded; else the docker/images DTO
 
+  function closeJobSources() {
+    for (const es of sources) es.close();
+    sources.length = 0;
+  }
+
   function cleanup() {
     alive = false;
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
     if (beltTimer) { clearTimeout(beltTimer); beltTimer = null; }
-    for (const es of sources) es.close();
-    sources.length = 0;
+    closeJobSources();
   }
 
   const panel = el("section", "panel panel-wide");
@@ -152,24 +149,6 @@ export function renderWizard(ctx) {
     const marks = [];
     for (let i = 0; i < 5; i++) marks.push(i === step ? "●" : "○");
     return el("div", "wiz-dots", marks.join(" "));
-  }
-
-  // One selectable tile: a labelled native radio (keyboard-reachable), the
-  // selected one carrying the mockup's heavier border.
-  function tile(key, value, titleText, descText) {
-    const label = el("label", "wiz-tile" + (draft[key] === value ? " is-selected" : ""));
-    const input = document.createElement("input");
-    input.type = "radio";
-    input.name = "wiz-" + key;
-    input.checked = draft[key] === value;
-    input.addEventListener("change", () => {
-      draft[key] = value;
-      renderStep(); // sites controls / defaults follow the choice
-    });
-    label.appendChild(input);
-    label.appendChild(el("b", "tile-title", titleText));
-    label.appendChild(el("div", "tile-desc", descText));
-    return label;
   }
 
   /* --------------------------- step 1: Name --------------------------- */
@@ -194,12 +173,17 @@ export function renderWizard(ctx) {
   /* ------------------------ step 2: Assistant ------------------------- */
   /* Binding copy (wizard-v6-agentcopy.html, verbatim). */
   function stepAssistant() {
-    const row = el("div", "wiz-tiles");
-    row.appendChild(tile("agent", "opencode", "OpenCode",
-      "A coding agent made for software development."));
-    row.appendChild(tile("agent", "hermes", "Hermes",
-      "A general-purpose agent for chat, writing, questions and everyday tasks. Remembers you and your past conversations between sessions."));
-    panel.appendChild(row);
+    panel.appendChild(tileGroup({
+      name: "agent",
+      entries: [
+        { value: "opencode", title: "OpenCode",
+          desc: "A coding agent made for software development." },
+        { value: "hermes", title: "Hermes",
+          desc: "A general-purpose agent for chat, writing, questions and everyday tasks. Remembers you and your past conversations between sessions." },
+      ],
+      selected: draft.agent,
+      onSelect: (value) => { draft.agent = value; renderStep(); },
+    }));
     panel.appendChild(el("p", "panel-note",
       "You can switch assistants later \u2014 the folder stays."));
   }
@@ -208,76 +192,23 @@ export function renderWizard(ctx) {
   /* Option labels are spec §Shape binding copy; the one-line descriptions
      are unmocked and describe only what each mode does. */
   function stepInternet() {
-    const col = el("div", "wiz-tiles-col");
-    col.appendChild(tile("networkMode", "model-only", "Nothing but the model (default)",
-      "The assistant reaches the model server and nothing else."));
-    col.appendChild(tile("networkMode", "sites", "Only these sites",
-      "The assistant reaches the model server and the sites you list."));
-    col.appendChild(tile("networkMode", "all", "Everything",
-      "The assistant reaches any site on the internet."));
-    panel.appendChild(col);
-    if (draft.networkMode === "sites") panel.appendChild(sitesControls());
-  }
-
-  function sitesControls() {
-    const box = el("div", "wiz-sites");
-    const row = el("div", "wiz-inline");
-    const field = el("label", "field");
-    field.appendChild(el("span", "field-label", "Site address"));
-    const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "example.com";
-    input.autocomplete = "off";
-    field.appendChild(input);
-    row.appendChild(field);
-    const add = el("button", "btn btn-outline", "+ add site");
-    add.type = "button";
-    row.appendChild(add);
-    box.appendChild(row);
-
-    const chips = el("div", "chip-list");
-    for (const site of draft.domains) {
-      const chip = el("span", "chip-item", site);
-      const remove = el("button", "chip-x", "\u00d7");
-      remove.type = "button";
-      remove.setAttribute("aria-label", "Remove " + site);
-      remove.addEventListener("click", () => {
-        draft.domains = draft.domains.filter((s) => s !== site);
-        renderStep();
-      });
-      chip.appendChild(remove);
-      chips.appendChild(chip);
+    panel.appendChild(tileGroup({
+      name: "networkMode",
+      columns: true,
+      entries: [
+        { value: "model-only", title: "Nothing but the model (default)",
+          desc: "The assistant reaches the model server and nothing else." },
+        { value: "sites", title: "Only these sites",
+          desc: "The assistant reaches the model server and the sites you list." },
+        { value: "all", title: "Everything",
+          desc: "The assistant reaches any site on the internet." },
+      ],
+      selected: draft.networkMode,
+      onSelect: (value) => { draft.networkMode = value; renderStep(); },
+    }));
+    if (draft.networkMode === "sites") {
+      panel.appendChild(sitesEditor(() => draft.domains, () => renderStep()));
     }
-    box.appendChild(chips);
-
-    const line = el("p", "result-line is-muted");
-    line.hidden = true;
-    line.setAttribute("role", "status");
-    box.appendChild(line);
-
-    function addSite() {
-      const value = input.value.trim();
-      const problem = domainProblem(input.value);
-      if (problem) {
-        line.className = "result-line is-bad";
-        line.textContent = problem;
-        line.hidden = false;
-        return;
-      }
-      if (draft.domains.includes(value)) {
-        line.className = "result-line is-muted";
-        line.textContent = "That site is already on the list.";
-        line.hidden = false;
-        return;
-      }
-      draft.domains.push(value);
-      renderStep();
-    }
-    add.addEventListener("click", addSite);
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); addSite(); }
-    });
-    return box;
   }
 
   /* -------------------------- step 4: Sizing --------------------------- */
@@ -286,10 +217,15 @@ export function renderWizard(ctx) {
      names, or {"manual":true} when the endpoint is silent — then a
      type-a-name input with an honest helper line. */
   function stepSizing() {
-    const row = el("div", "wiz-tiles");
-    row.appendChild(tile("memory", "4G", "Standard", "4 GB \u00b7 suits most work"));
-    row.appendChild(tile("memory", "8G", "Large", "8 GB \u00b7 big builds, busy agents"));
-    panel.appendChild(row);
+    panel.appendChild(tileGroup({
+      name: "memory",
+      entries: [
+        { value: "4G", title: "Standard", desc: "4 GB \u00b7 suits most work" },
+        { value: "8G", title: "Large", desc: "8 GB \u00b7 big builds, busy agents" },
+      ],
+      selected: draft.memory,
+      onSelect: (value) => { draft.memory = value; renderStep(); },
+    }));
 
     if (!modelProbe && !modelLoading) loadModels();
     if (!modelProbe) {
@@ -298,18 +234,12 @@ export function renderWizard(ctx) {
       if (!draft.model) {
         draft.model = modelProbe.models.includes("code") ? "code" : modelProbe.models[0];
       }
-      const field = el("label", "field");
-      field.appendChild(el("span", "field-label", "Model"));
-      const select = document.createElement("select");
-      for (const name of modelProbe.models) {
-        const option = el("option", null, name);
-        option.value = name;
-        select.appendChild(option);
-      }
-      select.value = draft.model;
-      select.addEventListener("change", () => { draft.model = select.value; });
-      field.appendChild(select);
-      panel.appendChild(field);
+      panel.appendChild(selectField(
+        "Model",
+        modelProbe.models.map((name) => ({ value: name, label: name })),
+        draft.model,
+        (value) => { draft.model = value; },
+      ));
     } else {
       if (!draft.model) draft.model = "code"; // the server's own default
       const field = el("label", "field");
@@ -326,19 +256,15 @@ export function renderWizard(ctx) {
         " Type the model name here."));
     }
 
-    const rwField = el("label", "field");
-    rwField.appendChild(el("span", "field-label", "Folder writes"));
-    const rwSelect = document.createElement("select");
-    const writable = el("option", null, "assistant may change files");
-    writable.value = "rw";
-    const readOnly = el("option", null, "assistant cannot change files");
-    readOnly.value = "ro";
-    rwSelect.appendChild(writable);
-    rwSelect.appendChild(readOnly);
-    rwSelect.value = draft.workdirRO ? "ro" : "rw";
-    rwSelect.addEventListener("change", () => { draft.workdirRO = rwSelect.value === "ro"; });
-    rwField.appendChild(rwSelect);
-    panel.appendChild(rwField);
+    panel.appendChild(selectField(
+      "Folder writes",
+      [
+        { value: "rw", label: "assistant may change files" },
+        { value: "ro", label: "assistant cannot change files" },
+      ],
+      draft.workdirRO ? "ro" : "rw",
+      (value) => { draft.workdirRO = value === "ro"; },
+    ));
 
     panel.appendChild(el("p", "panel-note",
       "All of this can be changed later without losing anything."));
@@ -635,6 +561,7 @@ export function renderWizard(ctx) {
       jobSettled = true;
       creating = false;
       stopProgressTimers();
+      closeJobSources(); // terminal NOW: an open EventSource auto-reconnects
       progressNodes.fill.style.width = "100%";
       progressNodes.caption.textContent =
         "Step " + total + " of " + total + ": " + (steps[steps.length - 1] || "Sandbox ready") +
@@ -646,6 +573,11 @@ export function renderWizard(ctx) {
       jobSettled = true;
       creating = false;
       stopProgressTimers();
+      // Review I-1: this phase does NOT navigate, so the stream must die
+      // here — closed, it cannot auto-reconnect into a terminal-frame loop
+      // that outlives "Try again". ("Open dashboard" still cleans up via
+      // the route hook; sources is already empty by then.)
+      closeJobSources();
       showCreateFailure(snap, steps, total);
       return;
     }
