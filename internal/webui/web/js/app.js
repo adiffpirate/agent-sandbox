@@ -1,14 +1,15 @@
-/* app.js — panel shell: theme, header, hash router, boot (Plan C Task 2).
+/* app.js — panel shell: theme, header, hash router, boot (Plan C Tasks 2-3).
 
    What is real here: the shell, the theme toggle, the api.js client, the
-   hash router, sign-in (js/views/signin.js) and the first-run setup screen
-   (js/views/first-run.js). What is NOT here yet, by plan: the dashboard
-   grid (Task 3), the create wizard (Task 4), the sandbox page (Task 5),
-   files and logs (Task 6) and the full This-server page (Task 7) — those
-   routes stand in with honest placeholders until their tasks land.
+   hash router, sign-in (js/views/signin.js), the first-run setup screen
+   (js/views/first-run.js) and the dashboard grid (js/views/dashboard.js).
+   What is NOT here yet, by plan: the create wizard (Task 4), the sandbox
+   page (Task 5), files and logs (Task 6) and the full This-server page
+   (Task 7) — those routes stand in with honest placeholders until their
+   tasks land.
 
    Router contract:
-   - #/        dashboard (placeholder until Task 3)
+   - #/        dashboard (console grid, js/views/dashboard.js)
    - #/server  this-server checklist skeleton (replaced by Task 7)
    - #/new     create wizard placeholder (Task 4)
    - #/signin  sign-in (guest-only)
@@ -21,6 +22,12 @@
    is present; protected routes render sign-in when it is not (the hash
    stays put, so a deep link survives the sign-in).
 
+   Cleanup contract (plan decision 2): a view may return a cleanup function;
+   the router calls it before rendering any next view (and when a 401 swaps
+   in the sign-in screen). Views that hold EventSources or poll timers MUST
+   return one — the dashboard does. Views that return anything else (or
+   nothing) are fine.
+
    XSS house rule (Task 10 pins it in the browser): dynamic values never
    reach innerHTML; every builder here is el()/textContent from ui.js.
 */
@@ -29,6 +36,7 @@ import { apiFetch, getState, ApiError } from "/js/api.js";
 import { el, svgIcon, clear } from "/js/ui.js";
 import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
+import { renderDashboard } from "/js/views/dashboard.js";
 
 /* --------------------------- theme toggle ------------------------------ */
 /* auto follows the OS; light/dark pin it. Choice persists in localStorage
@@ -116,6 +124,15 @@ const ROUTES = {
 
 const ctx = {
   note: "", // sign-in note override ("The session ended. Sign in again.")
+  state: null, // the live GET /api/state DTO; renderRoute refreshes it per route
+  // A view that learns fresher state (the dashboard's job polling) hands it
+  // here so the header status and the next route render stay in step — this
+  // updates the shell's copy WITHOUT re-rendering the current view.
+  setState(state) {
+    session = state;
+    ctx.state = state;
+    setStatus(state);
+  },
   afterSignIn() {
     ctx.note = "";
     if (currentHash() === "#/signin") history.replaceState(null, "", "#/");
@@ -127,12 +144,28 @@ const ctx = {
   },
 };
 
+/* The router owns at most one view cleanup (see the cleanup contract in the
+   header). It runs before every route render and before the 401 sign-in
+   swap, so a view's EventSources and poll timers die with its DOM. */
+let viewCleanup = null;
+
+function cleanupView() {
+  const fn = viewCleanup;
+  viewCleanup = null;
+  if (fn) fn();
+}
+
+function mountResult(result) {
+  viewCleanup = typeof result === "function" ? result : null;
+}
+
 function currentHash() {
   const hash = location.hash || "#/";
   return ROUTES[hash] ? hash : "#/";
 }
 
 function renderRoute() {
+  cleanupView();
   const route = ROUTES[currentHash()];
   if (session === null) return; // boot() renders when the state arrives
   if (session) {
@@ -142,39 +175,17 @@ function renderRoute() {
       renderRoute();
       return;
     }
-    route.view(ctx);
+    ctx.state = session;
+    mountResult(route.view(ctx));
     return;
   }
   setStatus(null);
-  if (route.guest) route.view(ctx);
-  else renderSignIn(ctx); // hash stays put: the sign-in lands back on it
+  ctx.state = session;
+  if (route.guest) mountResult(route.view(ctx));
+  else mountResult(renderSignIn(ctx)); // hash stays put: the sign-in lands back on it
 }
 
 /* ---------------- interim views (replaced by their own tasks) ----------- */
-
-/* #/ — the dashboard until Task 3 builds the card grid. */
-function renderDashboard() {
-  const view = document.getElementById("view");
-  clear(view);
-  const sandboxes = (session && session.sandboxes) || [];
-  if (!sandboxes.length) {
-    const panel = el("section", "panel");
-    panel.appendChild(el("h1", "panel-title", "Dashboard"));
-    panel.appendChild(el("p", "panel-note", "No sandboxes yet. \u201c+ New sandbox\u201d, top right, creates one."));
-    panel.appendChild(el("p", "panel-note", "The card grid and the create wizard arrive with the next tasks of this build."));
-    view.appendChild(panel);
-    return;
-  }
-  // Enough of Task 3 to prove the header and the DTO: one plain card each.
-  const grid = el("div", "grid");
-  for (const sb of sandboxes) {
-    const card = el("section", "card");
-    card.appendChild(el("h2", "card-title", sb.name));
-    card.appendChild(el("p", "card-desc", sb.agent + " \u00b7 " + (sb.status === "on" ? "running" : "stopped")));
-    grid.appendChild(card);
-  }
-  view.appendChild(grid);
-}
 
 /* #/server — the first-run/This-server checklist SKELETON. Task 7 replaces
    this whole view with the real page (rebuild, model change, diagnostics);
@@ -269,6 +280,7 @@ async function boot() {
     }
     session = false;
     setStatus(null);
+    cleanupView();
     renderUnreachable(err);
     return;
   }
@@ -285,7 +297,8 @@ window.addEventListener("asb:unauthorized", () => {
   const view = document.getElementById("view");
   if (view && !view.querySelector("input[type=password]")) {
     ctx.note = "The session ended. Sign in again.";
-    renderSignIn(ctx);
+    cleanupView(); // drop the dying view's EventSources and timers first
+    mountResult(renderSignIn(ctx));
   }
 });
 

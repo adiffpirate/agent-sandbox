@@ -336,6 +336,43 @@ input[type="password"], input[type="text"], select {
 .card-row:last-of-type { border-bottom: 0; }
 .card-row-body { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 
+/* --------------------------- dashboard (Task 3) ------------------------- */
+/* Console grid (mockup choice A). Anchor-styled buttons need the link
+   reset; the oversized Open (choice C's trick) is the one filled accent. */
+a.btn { text-decoration: none; display: inline-block; text-align: center; }
+.card-dash { display: flex; flex-direction: column; gap: 8px; }
+.card-dash .card-title { margin: 0; }
+/* Status semantics (digest): mono line, filled green/amber dot running,
+   hollow muted dot stopped. */
+.dash-meta {
+  display: flex; align-items: center; gap: 6px;
+  font-family: var(--font-mono); font-size: 11px;
+  color: var(--status-stopped);
+}
+.dash-meta.is-running { color: var(--status-live); }
+/* Live job chip: household word + the job's latest step (SSE-fed). */
+.dash-job { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.btn-open { width: 100%; margin-top: auto; padding: 12px; font-size: 14px; }
+.dash-ghost {
+  border-style: dashed;
+  align-items: center; justify-content: center;
+  color: var(--muted); text-decoration: none;
+  font-weight: 600; font-size: 12px;
+  min-height: 110px;
+}
+/* Server-wide jobs (build/pull): honest strip explaining why start/stop
+   would be refused while one runs (Plan B carry-in (b)). */
+.job-strip {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--card-radius);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.job-strip p { margin: 0; }
+.job-strip p + p { margin-top: 4px; }
+
 /* ------------------------------- motion -------------------------------- */
 /* Motion is user-triggered only (digest); respect the OS preference. */
 @media (prefers-reduced-motion: reduce) {

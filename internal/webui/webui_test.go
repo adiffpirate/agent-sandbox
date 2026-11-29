@@ -61,6 +61,7 @@ func TestAppAssetsServeWithTheirTypes(t *testing.T) {
 		"/js/ui.js":              "text/javascript",
 		"/js/views/signin.js":    "text/javascript",
 		"/js/views/first-run.js": "text/javascript",
+		"/js/views/dashboard.js": "text/javascript",
 	}
 	for target, want := range wants {
 		rec := get(t, h, target)
