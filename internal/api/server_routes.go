@@ -370,6 +370,35 @@ func (h *handler) saveModel(w http.ResponseWriter, r *http.Request) {
 	writeStatus(w)
 }
 
+// modelEndpointDTO is GET /api/server/model's stable shape. The This-server
+// card and its Change dialog need the endpoint (host, port) and the fact of a
+// key; the key's VALUE never travels to the browser, so the dialog's key
+// field starts empty and the honest copy says what an empty save does (the
+// POST replaces the key wholesale, so empty clears — see saveModel).
+type modelEndpointDTO struct {
+	ModelHost string `json:"modelHost"`
+	ModelPort int    `json:"modelPort"`
+	KeySet    bool   `json:"keySet"`
+}
+
+func (h *handler) getModel(w http.ResponseWriter, _ *http.Request) {
+	cfg := h.srv.cfg
+	if cfg == nil {
+		cfg = h.deps.Cfg
+	}
+	host, port, key := "", 0, ""
+	if cfg != nil {
+		cfgMu.Lock()
+		host, port, key = cfg.ModelHost, cfg.ModelPort, cfg.ModelKey
+		cfgMu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, modelEndpointDTO{
+		ModelHost: host,
+		ModelPort: port,
+		KeySet:    key != "",
+	})
+}
+
 // probeModels asks an OpenAI-compatible /v1/models endpoint for model ids.
 // Every failure is reported to callers as "unreachable"; neither the key nor
 // the response body of a broken server is echoed.

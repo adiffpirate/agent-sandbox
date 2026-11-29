@@ -79,6 +79,7 @@ var routes = map[string]routeBuilder{
 	"POST   /api/sandboxes/{id}/rotate-password": func(h *handler) http.HandlerFunc { return h.rotatePassword },
 	"POST   /api/server/passphrase":              func(h *handler) http.HandlerFunc { return h.setPassphrase },
 	"POST   /api/server/change-passphrase":       func(h *handler) http.HandlerFunc { return h.changePassphrase },
+	"GET    /api/server/model":                   func(h *handler) http.HandlerFunc { return h.getModel },
 	"POST   /api/server/model":                   func(h *handler) http.HandlerFunc { return h.saveModel },
 	"POST   /api/server/model/test":              func(h *handler) http.HandlerFunc { return h.testModel },
 	"GET    /api/server/model/list":              func(h *handler) http.HandlerFunc { return h.listModels },
