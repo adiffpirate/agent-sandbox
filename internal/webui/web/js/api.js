@@ -1,9 +1,11 @@
 /* api.js — the single API client for the whole panel.
 
    House rules (pinned by Task 10's browser tests and review):
-   - Every fetch the panel makes goes through this file. A view calling
-     fetch() directly is a defect: it would skip the session cookie, the
-     CSRF header, or the error envelope.
+   - Every request the panel makes to the API goes through this file. A view
+     calling fetch()/XMLHttpRequest directly is a defect: it would skip the
+     session cookie, the CSRF header, or the error envelope. (Uploads use XHR
+     THROUGH this file — uploadFile() — because fetch cannot report upload
+     progress; that is the one allowed XHR, and it obeys the same contract.)
    - No dynamic value ever reaches innerHTML anywhere in the panel. Server
      strings (sandbox names, model names, image names, error messages, file
      names) enter the DOM only via textContent or attribute setters. This
@@ -45,14 +47,33 @@ export class ApiError extends Error {
 
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// isRawBody reports bodies the transport must hand to fetch untouched (see
+// apiFetch). A Blob/File, ArrayBuffer, or typed-array view already IS the
+// bytes; JSON-stringifying one would silently replace the payload with "{}".
+function isRawBody(value) {
+  if (typeof value === "string") return true;
+  if (typeof FormData !== "undefined" && value instanceof FormData) return true;
+  if (typeof Blob !== "undefined" && value instanceof Blob) return true;
+  if (value instanceof ArrayBuffer) return true;
+  if (ArrayBuffer.isView(value)) return true; // Uint8Array et al.
+  return false;
+}
+
 export async function apiFetch(path, opts = {}) {
   const method = opts.method || "GET";
   const headers = { ...(opts.headers || {}) };
   if (MUTATING.has(method)) headers["X-Requested-With"] = "fetch";
 
   let body = opts.body;
-  if (body !== undefined && typeof body !== "string" && !(body instanceof FormData)) {
-    headers["Content-Type"] = "application/json";
+  // Bodies that are already data ride to the server untouched: string,
+  // FormData, Blob/File, ArrayBuffer, and typed-array views must NOT be
+  // JSON-stringified (that would send "{}" in place of the file). Only
+  // plain objects get JSON encoding — and then only a Content-Type the
+  // caller did NOT set is defaulted to JSON. Binary callers set their own
+  // Content-Type (or none, e.g. FormData where the browser adds the
+  // multipart boundary).
+  if (body !== undefined && !isRawBody(body)) {
+    if (headers["Content-Type"] === undefined) headers["Content-Type"] = "application/json";
     body = JSON.stringify(body);
   }
 
@@ -98,4 +119,51 @@ export async function startJob(path, body = {}) {
 // close() it when the view unmounts.
 export function jobEventSource(id) {
   return new EventSource("/api/jobs/" + encodeURIComponent(id) + "/events");
+}
+
+// uploadFile sends a raw body (Blob/File/ArrayBuffer/typed-array view) with
+// upload progress — the plan's "fetch PUT→POST raw body with XHR progress"
+// (decision 5; the real route is POST /api/sandboxes/{id}/files?path=…, so
+// POST is the default and opts.method can override it). It is the ONLY
+// sanctioned XMLHttpRequest in the panel and it obeys apiFetch's contract:
+// same-origin cookie (XHR's default credential behavior for same-origin),
+// the CSRF header on this mutating call, and the error envelope becomes an
+// ApiError carrying the server's honest message. onProgress, if given, is
+// called as onProgress(loaded, total) as bytes leave. The caller sets
+// Content-Type through opts.headers when the route wants one; upload
+// progress only exists on XHR, which is why this is not a fetch.
+export function uploadFile(path, body, onProgress, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(opts.method || "POST", path, true);
+    xhr.setRequestHeader("X-Requested-With", "fetch");
+    for (const [name, value] of Object.entries(opts.headers || {})) {
+      xhr.setRequestHeader(name, value);
+    }
+    if (typeof onProgress === "function") {
+      xhr.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable) onProgress(event.loaded, event.total);
+      });
+    }
+    xhr.addEventListener("load", () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { data = null; }
+      if (xhr.status >= 400 || xhr.status === 0) {
+        if (xhr.status === 401) {
+          window.dispatchEvent(new CustomEvent("asb:unauthorized"));
+        }
+        const envelope = data && data.error ? data.error : {};
+        reject(new ApiError(xhr.status, envelope.code, envelope.message));
+        return;
+      }
+      resolve(data);
+    });
+    xhr.addEventListener("error", () => {
+      reject(new ApiError(0, "network_error", "The server is unreachable. Is it running?"));
+    });
+    xhr.addEventListener("abort", () => {
+      reject(new ApiError(0, "aborted", "The upload was cancelled."));
+    });
+    xhr.send(body);
+  });
 }

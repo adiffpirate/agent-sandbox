@@ -12,6 +12,10 @@ try {
   if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
 } catch (e) { /* private mode etc.: fall back to prefers-color-scheme */ }
 </script>
+<!-- Stylesheet AFTER the theme pre-apply above: the cascade only needs
+     data-theme by the time app.css is evaluated, so setting it first
+     guarantees the first styled paint already carries the chosen theme. -->
+<link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
 

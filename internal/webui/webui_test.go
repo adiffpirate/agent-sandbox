@@ -44,6 +44,9 @@ func TestRootServesEmbeddedShell(t *testing.T) {
 	if !strings.Contains(body, `src="/js/app.js"`) {
 		t.Errorf("GET /: body does not load /js/app.js as the module entry: %q", body)
 	}
+	if !strings.Contains(body, `href="/css/app.css"`) {
+		t.Errorf("GET /: body does not link the stylesheet /css/app.css (the token system would be inert): %q", body)
+	}
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
 		t.Errorf("GET /: Cache-Control = %q, want no-cache", cc)
 	}
