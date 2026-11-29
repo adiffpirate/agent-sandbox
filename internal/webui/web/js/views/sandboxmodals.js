@@ -430,15 +430,20 @@ export function createSandboxModals(page) {
           radio.checked = draft.file === name;
           radio.addEventListener("change", () => {
             draft.file = name;
-            // Own-node wiring: armed only with a choice AND a stopped box.
-            act.disabled = !page.isRunning();
+            // Own-node wiring: choosing arms Restore ONLY while the box is
+            // stopped (the route 409s a live one); the redraw path also
+            // pins the empty-choice case.
+            act.disabled = page.isRunning();
           });
           row.appendChild(radio);
           row.appendChild(el("span", null, name));
           bodyBox.appendChild(row);
         }
         act.hidden = false;
-        act.disabled = !page.isRunning() || draft.file === "";
+        // Review fix: the route REQUIRES the sandbox stopped — Restore is
+        // enabled iff a backup is chosen AND the box is not running (the
+        // first cut had this polarity inverted).
+        act.disabled = page.isRunning() || draft.file === "";
       }
     }
 

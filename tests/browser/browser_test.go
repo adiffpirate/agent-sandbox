@@ -450,22 +450,48 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.shot("c08-logs-refreshed")
 
 	// Home-backup restore (spec: home backups are "restorable from the
-	// sandbox page"). Back to the sandbox page, open the Reset card's
-	// second verb, and pin the HONEST render for a sandbox that was never
-	// reset: the empty state the modal ships verbatim (the DTO carries bare
-	// names and none exist — the modal must not invent any) plus the
-	// route's real gate while the sandbox runs ("Stop the sandbox before
-	// restoring." — what restoreHome 409s). Close with Cancel and pin the
-	// modal is gone; the Stop flow below continues FROM the sandbox page.
+	// sandbox page"). Seed two honest archives where the homeBackups route
+	// reads them (stateDir/instances/<id>/home-backups/<stamp>.tar.gz —
+	// exact PathsFor shape; bytes are irrelevant, the pin is the LISTING
+	// and the gate). Then, with the sandbox RUNNING, pin: both names render
+	// as text, newest first (the handler's reverse sort reaches the DOM),
+	// the honest stop-first gate note shows, and — the pin the first cut
+	// shipped INVERTED and unexercised — choosing a radio does NOT arm
+	// Restore while running (the route 409s a live sandbox). Restore is
+	// never clicked here; the armed side is pinned at the very end of (c),
+	// after the final stop. The empty-state literal from the first cut
+	// cannot coexist with seeded files on this sandbox — that copy stays
+	// reviewer-read; listing + gate polarity is the live pin.
+	olderBackup := "2026-01-02T15-04-05Z.tar.gz"
+	newerBackup := "2026-01-02T15-04-06Z.tar.gz"
+	hbDir := filepath.Join(fix.stateDir, "instances", vmSandboxID, "home-backups")
+	if err := os.MkdirAll(hbDir, 0700); err != nil {
+		t.Fatalf("seed home-backups dir: %v", err)
+	}
+	for _, name := range []string{olderBackup, newerBackup} {
+		if err := os.WriteFile(filepath.Join(hbDir, name), []byte("asb e2e home-backup seed\n"), 0600); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
 	tab.call(`jsClick('.back-link')`, "c-back-for-restore")
 	tab.wantTextTimeout("Stop sandbox", "c-at-sandbox-page", 30*time.Second)
 	tab.cardAction("Reset to clean state", "Restore a backup", "c-open-restore-modal")
-	tab.wantTextTimeout("No home backups yet. Reset with 'Back up the assistant's home first' ticked to make one.", "c-restore-empty", 10*time.Second)
-	tab.wantTextTimeout("Stop the sandbox before restoring.", "c-restore-stop-note", 10*time.Second)
-	if cls := tab.jsStr(`modalClass()`); cls == "" {
-		t.Fatal("the Restore-a-backup modal never mounted")
+	tab.wantTextTimeout(newerBackup, "c-restore-list-newer", 10*time.Second)
+	tab.wantTextTimeout(olderBackup, "c-restore-list-older", 10*time.Second)
+	if ok := tab.js(fmt.Sprintf(`(function(){var m=document.querySelector('.modal');var ls=m?Array.from(m.querySelectorAll('.img-row span')).map(function(s){return norm(s.textContent);}):[];return ls.length===2&&ls[0]===%s&&ls[1]===%s;})()`, q(newerBackup), q(olderBackup))); ok != true {
+		listed := tab.jsStr(`Array.from(document.querySelectorAll('.modal .img-row span')).map(function(s){return s.textContent;}).join('|')`)
+		t.Fatalf("the restore modal does not list %s then %s as text (rows: %q)", newerBackup, olderBackup, listed)
 	}
-	tab.shot("c08b-restore-empty")
+	tab.wantTextTimeout("Stop the sandbox before restoring.", "c-restore-stop-note", 10*time.Second)
+	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "true" {
+		t.Fatalf(`Restore is not disabled before any choice while the sandbox runs (disabled=%q, want "true")`, dis)
+	}
+	tab.call(`(function(){document.querySelector('.modal .img-row input[type=radio]').click();return 1;})()`, "c-choose-while-running")
+	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "true" {
+		tab.shot("FAILED-c-restore-gate-running")
+		t.Fatalf(`choosing a backup armed Restore WHILE THE SANDBOX RUNS (disabled=%q, want "true" — the route 409s a live restore)`, dis)
+	}
+	tab.shot("c08b-restore-gated-running")
 	tab.modalClick("Cancel", "c-close-restore-modal")
 	for goneAt := time.Now().Add(10 * time.Second); ; {
 		if tab.js(`!document.querySelector('.modal')`) == true {
@@ -510,6 +536,36 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.reload()
 	tab.wantTextTimeout("STOPPED · opencode", "c-final-stopped", 30*time.Second)
 	tab.shot("c13-final-stopped")
+
+	// Restore gate, LEGAL side: with the sandbox stopped (as it is now —
+	// that final stop doubles as this setup), entering the sandbox page and
+	// choosing a seeded backup ARMS Restore. It is then cancelled, NEVER
+	// clicked: a live restore would boot a VM, which this scenario is not
+	// authorized to do — enabling is the pin, exercising the verb is not.
+	tab.navigate(fix.baseURL+"#/s/"+url.PathEscape(vmSandboxID))
+	tab.wantTextTimeout("Restore a backup", "c-restore-page-reentered", 30*time.Second)
+	tab.cardAction("Reset to clean state", "Restore a backup", "c-open-restore-armed-modal")
+	tab.wantTextTimeout(newerBackup, "c-restore-list-armed", 10*time.Second)
+	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "true" {
+		t.Fatalf(`Restore should start disabled (no choice yet) even when stopped (disabled=%q)`, dis)
+	}
+	tab.call(`(function(){document.querySelector('.modal .img-row input[type=radio]').click();return 1;})()`, "c-choose-while-stopped")
+	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "false" {
+		tab.shot("FAILED-c-restore-armed")
+		t.Fatalf(`Restore stayed disabled with the sandbox STOPPED and a backup chosen (disabled=%q, want "false")`, dis)
+	}
+	tab.shot("c14-restore-armed")
+	tab.modalClick("Cancel", "c-close-restore-armed-modal")
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-restore-armed-modal-open")
+			t.Fatal("the armed restore modal did not close on Cancel")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 
 	tab.checkNoDialogs() // the XSS tripwire across the whole (c) walk
 	tab.checkAirGap()
