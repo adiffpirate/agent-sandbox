@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -146,7 +148,7 @@ func TestFilesAndLogsRoundTrip(t *testing.T) {
 	}
 	t.Logf("logs route returned %d tail(s) including a non-empty boot console", len(logResp.Logs))
 
-	// Delete: the guest loses the file and the content route goes 404.
+	// Delete: the content route goes 404 and the host-side file is gone.
 	code, body = filesCall(t, http.MethodDelete, filesPath+"?path=e2e-marker.txt", nil)
 	var del struct {
 		OK bool `json:"ok"`
@@ -155,12 +157,23 @@ func TestFilesAndLogsRoundTrip(t *testing.T) {
 	if !del.OK {
 		t.Fatalf("delete response = %s", body)
 	}
+	if _, err := os.Stat(filepath.Join(sb.Folder, "e2e-marker.txt")); !os.IsNotExist(err) {
+		t.Fatalf("API delete left the host-side file: %v", err)
+	}
+
+	// Guest visibility of the host-side delete: virtiofsd runs with no
+	// --cache flag (the bash reference start_virtiofsd passes none either),
+	// i.e. auto coherence — a directory listing cached in the guest can stay
+	// stale, so `cat` right after the DELETE may still hit the cached file.
+	// That is bash-era parity behavior, not a production bug; the test drops
+	// the guest caches (root, test-only) and only then demands ENOENT.
+	guestExec(t, r, "root", "sync && echo 2 > /proc/sys/vm/drop_caches")
 	out, err := guestExecResult(r, "agent", "cat "+guestFile)
 	if err == nil {
-		t.Fatalf("guest still reads the deleted file: %q", out)
+		t.Fatalf("guest still reads the deleted file after drop_caches: %q", out)
 	}
 	if !strings.Contains(out, "No such file") {
-		t.Fatalf("guest cat after delete (err %v) = %q, want the missing-file complaint", err, out)
+		t.Fatalf("guest cat after delete+drop_caches (err %v) = %q, want the missing-file complaint", err, out)
 	}
 	if code, body = filesCall(t, http.MethodGet, filesPath+"/content?path=e2e-marker.txt", nil); code != http.StatusNotFound {
 		t.Fatalf("content GET after delete = %d: %s, want 404", code, body)

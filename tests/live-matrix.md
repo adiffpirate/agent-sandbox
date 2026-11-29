@@ -84,6 +84,15 @@ edited by hand except the generated fixture's own `config.json`.
    exactly this way at 177.29s with the scenario itself complete; the rerun
    passed. While the suite runs, monitor only via the harness log copies under
    `/tmp/opencode/e2e-live-logs` and never type the state-dir path literally.
+10. **Virtiofs delete visibility.** The Go port launches virtiofsd exactly
+    like the bash reference (`start_virtiofsd`, no `--cache` flag → auto
+    coherence), so a host-side delete in the shared folder can remain
+    invisible to a live guest until the guest's dentry/page caches are
+    dropped or the VM restarts — bash-era parity behavior, not a Go bug. The
+    files scenario therefore asserts host-side removal with a direct
+    `os.Stat` from the test process, then drops the guest caches as root
+    (`sync && echo 2 > /proc/sys/vm/drop_caches`, a test-only step) before
+    requiring the guest `cat` to return ENOENT.
 
 ## Production bugs found by the live run (fixed with unit regressions)
 
