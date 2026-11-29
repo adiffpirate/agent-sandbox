@@ -39,6 +39,8 @@ const CARD_WORDS = {
 const SERVER_WORDS = {
   pull: "pulling a Docker image",
   build: "rebuilding the system image",
+  "update-check": "checking for updates",
+  "update-install": "installing an update",
 };
 
 function cardWord(kind) {

@@ -1,6 +1,7 @@
-/* server.js — the #/server This-server page (Plan C Task 7): the six cards,
+/* server.js — the #/server This-server page (Plan C Tasks 7+8): the six cards,
    the Rebuild dialog, the Docker image manager, the model change dialog, the
-   passphrase change dialog, and the inline long-action block.
+   passphrase change dialog, the About & updates flow, and the inline
+   long-action block.
 
    Card inventory, order and one-liners are BINDING copy from the mockup
    digest §This server (ground truth: this-server.html): System image · The
@@ -20,7 +21,8 @@
    Data flow (same pattern as the dashboard and the sandbox page, per plan
    decision 2 — and the cleanup contract from app.js):
    - GET /api/state is the job truth (state.jobs, running only): a job with an
-     EMPTY sandboxId is server-wide (kind build/pull) and gets the digest's
+     EMPTY sandboxId is server-wide (kind build/pull/update-check/
+     update-install) and gets the digest's
      long-action block inline on this page — header, progress bar, step
      caption with the binding "usually takes 15–25 minutes…" duration for a
      rebuild, and the mono log tail — followed over SSE and re-attached on
@@ -31,6 +33,21 @@
      GET /api/server/model (host, port, keySet — never the key), GET
      /api/server/docker/images ({"available":…, "images":[…]}), GET
      /api/server/model/list (the endpoint probe) feed the cards.
+   - POST /api/server/update {"action":"check"|"install"} (Plan C Task 8)
+     queues a global-barrier job (kind update-check/update-install, empty
+     sandboxId) with the standard {"job":…} envelope, so the inline block
+     narrates it and it re-attaches on reload like every other long action.
+     The check's verdict is cached server-side and surfaces in the
+     diagnostics "update" section: {current, latest?, upToDate, checkedAt?}
+     — latest and checkedAt stay absent until a check has succeeded. The
+     About card renders the version line, the Check for updates verb, and
+     once a check found a newer release "Latest: vX · this server runs vY"
+     plus Install update (amber confirm: the server restarts for a few
+     seconds, sandboxes keep running). A dev build says "Development
+     build — no update check." with Check disabled — the honest verdict
+     the check job itself gives if asked. Install refusals ("Check for an
+     update first.", "This version is already the latest.") surface in the
+     dialog's error line.
    - POST /api/server/build answers 409 sandboxes_running naming the running
      sandboxes unless stopAll is sent: the dialog surfaces that sentence
      verbatim and reveals the second verb "Stop them and rebuild" (spec:
@@ -68,10 +85,14 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const JOB_HEAD = {
   build: "Rebuilding system image",
   pull: "Pulling a Docker image",
+  "update-check": "Checking for updates",
+  "update-install": "Installing the update",
 };
 const JOB_DONE = {
   build: "System image rebuilt.",
   pull: "Docker image pulled.",
+  "update-check": "Update check finished.",
+  "update-install": "Update installed \u2014 the server restarts.",
 };
 // Sandbox-owned jobs, for the honest "what else is happening here" strip.
 const SANDBOX_WORDS = {
@@ -307,6 +328,9 @@ export function renderServer(ctx) {
         if (job.kind === "pull") {
           catalog = null;
           loadCatalog(); // the pool changed
+        }
+        if (job.kind === "update-check" || job.kind === "update-install") {
+          loadDetails(); // the About card re-reads its verdict (and version)
         }
       }
     };
@@ -549,18 +573,96 @@ export function renderServer(ctx) {
   }
 
   function aboutCard() {
+    // The About & updates card (Plan C Task 8). The version line is the
+    // daemon's real build stamp (diagnostics "version"); the update verdict
+    // comes from the diagnostics "update" section, which the server fills
+    // only after a successful check job. A dev build cannot compare itself
+    // against a release, so the card says that and Check stays disabled —
+    // the same verdict the check job gives when forced.
     const version = diag && diag.version ? diag.version : "unknown";
+    const dev = !!(diag && diag.version === "dev");
+    const upd = (diag && diag.update) || null;
     const extra = el("div");
-    extra.appendChild(el("p", "panel-note", "Updates arrive with the next release of the app."));
-    const check = button("Check", "btn-outline");
-    check.disabled = true;
+    const line = errorLine();
+    if (dev) {
+      extra.appendChild(el("p", "panel-note", "Development build \u2014 no update check."));
+    } else if (upd && upd.latest) {
+      if (upd.upToDate) {
+        const verdict = el("p", "result-line is-ok", "This is the latest version.");
+        verdict.setAttribute("role", "status");
+        extra.appendChild(verdict);
+      } else {
+        const verdict = el("p", "result-line",
+          "Latest: " + upd.latest + " \u00b7 this server runs " + upd.current);
+        verdict.setAttribute("role", "status");
+        extra.appendChild(verdict);
+      }
+    } else if (diag) {
+      extra.appendChild(el("p", "panel-note", "Not checked for updates yet."));
+    } else {
+      extra.appendChild(el("p", "panel-note", "Reading the server\u2019s version\u2026"));
+    }
+    extra.appendChild(line);
+
+    const actions = [];
+    const check = button("Check for updates", "btn-outline");
+    check.disabled = dev || serverJobRunning();
+    check.addEventListener("click", async () => {
+      check.disabled = true;
+      try {
+        await startJob("/api/server/update", { action: "check" });
+        if (!alive) return;
+        line.hidden = true;
+        loadState(); // the inline block narrates the job; the belt lands the verdict
+      } catch (err) {
+        if (!alive) return;
+        check.disabled = dev || serverJobRunning();
+        line.textContent = message(err);
+        line.hidden = false;
+        loadState();
+      }
+    });
+    actions.push(check);
+
+    if (!dev && upd && upd.latest && !upd.upToDate) {
+      const install = button("Install update", "btn-outline");
+      install.disabled = serverJobRunning();
+      install.addEventListener("click", () => installDialog(upd));
+      actions.push(install);
+    }
     return mgmtCard({
       icon: "info",
       title: "About & updates",
       desc: "app " + version,
       extra,
-      actions: [check],
+      actions,
     }).card;
+  }
+
+  /* Install update: the amber card semantics — a restart pause, not data
+     loss. The VMs live in separate processes (qemu is started detached,
+     the host helpers are pidfile-tracked daemons) and the unit's
+     KillMode=process leaves them running across the daemon's restart; the
+     panel re-reads them from pidfiles when the server is back. Every
+     sentence here says only what that means. */
+  function installDialog(upd) {
+    const line = errorLine();
+    const body = [
+      el("p", "card-desc", "Install " + upd.latest + " on this server (it now runs " + upd.current + ")."),
+      el("p", "panel-note",
+        "The download is checked against the release\u2019s SHA256SUMS.txt before anything is replaced. A mismatch changes nothing."),
+      el("p", "panel-note",
+        "The server restarts for a few seconds; sandboxes keep running \u2014 their VMs are separate processes. The panel reconnects them once the server is back."),
+      el("p", "panel-note", "While the update runs, rebuilds, pulls and sandbox start/stop wait."),
+      line,
+    ];
+    let dialog = null;
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => dialog.close());
+    const go = button("Install update", "btn-outline");
+    go.addEventListener("click", () =>
+      runJob(dialog, "/api/server/update", { action: "install" }, line, [go]));
+    dialog = openModal({ title: "Install the update", variant: "card-amber", body, actions: [cancel, go] });
   }
 
   function chipBox(labels) {
