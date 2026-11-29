@@ -768,6 +768,95 @@ func TestSerializedBootsEnforceMemory(t *testing.T) {
 	}
 }
 
+// TestAddonSettingsRoutes: create accepts addons into settings; PATCH
+// persists an addons change without ever bouncing a live instance; unknown
+// add-on names, invalid image names and images on a disabled add-on are all
+// refused with the route's bad_request style.
+func TestAddonSettingsRoutes(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name":   "Docker Demo",
+		"agent":  "opencode",
+		"addons": map[string]any{"docker": map[string]any{"enabled": true, "images": []string{"alpine:3.20"}}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create with addons = %d %s", code, body)
+	}
+	var resp struct {
+		Sandbox sandbox.Sandbox `json:"sandbox"`
+		Job     jobs.Snapshot   `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	waitRouteJob(t, svc, resp.Job.ID)
+	addon := resp.Sandbox.Settings.Addons["docker"]
+	if !addon.Enabled || len(addon.Images) != 1 || addon.Images[0] != "alpine:3.20" {
+		t.Fatalf("create response addons = %#v, want the docker add-on with alpine:3.20", resp.Sandbox.Settings.Addons)
+	}
+	if got, err := svc.reg.Get(resp.Sandbox.ID); err != nil || got.Settings.Addons["docker"].Images[0] != "alpine:3.20" {
+		t.Fatalf("addons were not persisted: %#v, %v", got, err)
+	}
+	if code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Bad Addon", "addons": map[string]any{"puzzle": map[string]any{"enabled": true}},
+	}); code != http.StatusBadRequest || errorCode(t, body) != "bad_request" {
+		t.Errorf("create with unknown add-on = %d %s, want 400 bad_request", code, body)
+	}
+
+	sb := resp.Sandbox
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true // live instance
+	for _, bad := range []any{
+		map[string]any{"addons": map[string]any{"puzzle": map[string]any{"enabled": true}}},
+		map[string]any{"addons": map[string]any{"docker": map[string]any{"enabled": true, "images": []string{"../x"}}}},
+		map[string]any{"addons": map[string]any{"docker": map[string]any{"enabled": false, "images": []string{"alpine:3.20"}}}},
+	} {
+		code, body = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", bad)
+		if code != http.StatusBadRequest || errorCode(t, body) != "bad_request" {
+			t.Errorf("PATCH %v = %d %s, want 400 bad_request", bad, code, body)
+		}
+	}
+	if got, err := svc.reg.Get(sb.ID); err != nil || len(got.Settings.Addons["docker"].Images) != 1 {
+		t.Fatalf("a refused PATCH changed the persisted addons: %#v, %v", got, err)
+	}
+
+	// The valid change lands on the LIVE sandbox with no bounce: no restart
+	// flag, no job, and neither stop nor run was called again.
+	code, body = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{
+		"addons": map[string]any{"docker": map[string]any{"enabled": true, "images": []string{"alpine:3.20", "golang:1.22"}}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH addons on live sandbox = %d %s", code, body)
+	}
+	var patchResp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &patchResp); err != nil {
+		t.Fatal(err)
+	}
+	if patchResp.Restart || patchResp.Job.ID != "" {
+		t.Fatalf("addons PATCH bounced the running sandbox: %s", body)
+	}
+	if ops.stops != 0 || ops.runs != 1 {
+		t.Errorf("addons change invoked the lifecycle: stops=%d runs=%d, want 0/1 (only the create job booted it)", ops.stops, ops.runs)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil || len(got.Settings.Addons["docker"].Images) != 2 || got.Settings.Addons["docker"].Images[1] != "golang:1.22" {
+		t.Fatalf("addons after PATCH = %#v, %v", got, err)
+	}
+
+	// Turning the add-on off with no images left is accepted and persisted.
+	code, body = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{
+		"addons": map[string]any{"docker": map[string]any{"enabled": false}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH addons off = %d %s", code, body)
+	}
+	if got, err := svc.reg.Get(sb.ID); err != nil || got.Settings.Addons["docker"].Enabled || len(got.Settings.Addons["docker"].Images) != 0 {
+		t.Fatalf("addons off not persisted: %#v, %v", got, err)
+	}
+}
+
 // TestRestoreRouteRefusesLiveAndBootsTemporarily: a live sandbox is refused
 // synchronously; otherwise the job boots without an agent, installs+extracts
 // the archive and leaves the sandbox stopped.

@@ -14,6 +14,7 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/build"
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/guest"
+	"github.com/adiffpirate/agent-sandbox/internal/hostdocker"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/orchestrator"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
@@ -278,15 +279,16 @@ func withJob(j *jobs.Job) map[string]any {
 }
 
 type createSandboxRequest struct {
-	Name        string   `json:"name"`
-	Folder      string   `json:"folder"`
-	Agent       string   `json:"agent"`
-	Model       string   `json:"model"`
-	Context     int      `json:"context"`
-	Memory      string   `json:"memory"`
-	NetworkMode string   `json:"networkMode"`
-	Domains     []string `json:"domains"`
-	WorkdirRO   bool     `json:"workdirRO"`
+	Name        string                   `json:"name"`
+	Folder      string                   `json:"folder"`
+	Agent       string                   `json:"agent"`
+	Model       string                   `json:"model"`
+	Context     int                      `json:"context"`
+	Memory      string                   `json:"memory"`
+	NetworkMode string                   `json:"networkMode"`
+	Domains     []string                 `json:"domains"`
+	WorkdirRO   bool                     `json:"workdirRO"`
+	Addons      map[string]sandbox.Addon `json:"addons"`
 }
 
 func orDefault(value, fallback string) string {
@@ -315,6 +317,37 @@ func validateSettings(s sandbox.Settings) (string, string) {
 	if s.ContextSize <= 0 {
 		return "invalid_context", "Context size must be positive."
 	}
+	return validateAddons(s.Addons)
+}
+
+// knownAddons are the add-ons this daemon understands; the settings API
+// refuses anything else so a typo can never look like a saved success.
+var knownAddons = map[string]bool{"docker": true}
+
+// validateAddons checks the add-on selection with the route's bad_request
+// code style: known names only, image names through the same guard the
+// docker routes use, and no images parked on a disabled add-on. Map
+// iteration is sorted so the reported offender is deterministic.
+func validateAddons(addons map[string]sandbox.Addon) (string, string) {
+	names := make([]string, 0, len(addons))
+	for name := range addons {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		addon := addons[name]
+		if !knownAddons[name] {
+			return "bad_request", fmt.Sprintf("Unknown add-on %q. The only add-on this server supports is \"docker\".", name)
+		}
+		if !addon.Enabled && len(addon.Images) > 0 {
+			return "bad_request", fmt.Sprintf("Add-on %q is off but still lists images. Clear the images or enable the add-on.", name)
+		}
+		for _, image := range addon.Images {
+			if err := hostdocker.ValidImageName(image); err != nil {
+				return "bad_request", err.Error()
+			}
+		}
+	}
 	return "", ""
 }
 
@@ -338,6 +371,7 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 		NetworkMode: orDefault(body.NetworkMode, "model-only"),
 		Domains:     body.Domains,
 		WorkdirRO:   body.WorkdirRO,
+		Addons:      body.Addons,
 	}
 	if code, message := validateSettings(settings); code != "" {
 		WriteError(w, http.StatusBadRequest, code, message)
@@ -552,13 +586,14 @@ func (h *handler) password(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchSettingsRequest struct {
-	Agent       *string   `json:"agent"`
-	Model       *string   `json:"model"`
-	Context     *int      `json:"context"`
-	Memory      *string   `json:"memory"`
-	NetworkMode *string   `json:"networkMode"`
-	Domains     *[]string `json:"domains"`
-	WorkdirRO   *bool     `json:"workdirRO"`
+	Agent       *string                   `json:"agent"`
+	Model       *string                   `json:"model"`
+	Context     *int                      `json:"context"`
+	Memory      *string                   `json:"memory"`
+	NetworkMode *string                   `json:"networkMode"`
+	Domains     *[]string                 `json:"domains"`
+	WorkdirRO   *bool                     `json:"workdirRO"`
+	Addons      *map[string]sandbox.Addon `json:"addons"`
 }
 
 // patchSettings persists first, then bounces only if this instance is live.
@@ -601,6 +636,11 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if body.WorkdirRO != nil {
 		settings.WorkdirRO = *body.WorkdirRO
 		bounce = true
+	}
+	if body.Addons != nil {
+		// Add-on selection only takes effect at the next boot (the sync step
+		// inside Run), so it deliberately never bounces a live instance.
+		settings.Addons = *body.Addons
 	}
 	if settings.Model == "" {
 		settings.Model = "code"

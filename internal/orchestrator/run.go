@@ -2,7 +2,9 @@
 package orchestrator
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/guest"
+	"github.com/adiffpirate/agent-sandbox/internal/hostdocker"
 	"github.com/adiffpirate/agent-sandbox/internal/net"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 	"github.com/adiffpirate/agent-sandbox/internal/vm"
@@ -43,7 +46,8 @@ type RunState struct {
 }
 
 // Pipeline seams. Production uses the real helpers; tests substitute recorders
-// so no daemon, VM or SSH connection is needed.
+// so no daemon, VM or SSH connection is needed. syncAddons/syncToRegistry let
+// add-on tests observe the docker sync without ever exec-ing the CLI.
 var (
 	ensureOverlay  = vm.EnsureOverlay
 	ensureUEFI     = vm.EnsureUEFICopies
@@ -55,6 +59,8 @@ var (
 	mountWorkdir   = guest.MountWorkdir
 	configureVMEnv = guest.ConfigureVMEnv
 	stopSleep      = time.Sleep
+	syncAddons     = SyncAddonsForBoot
+	syncToRegistry = hostdocker.SyncToRegistry
 )
 
 const (
@@ -148,9 +154,50 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 	} else {
 		emit("No network policy hook configured; skipping firewall setup")
 	}
+	// Docker add-on images are staged into the sandbox's local registry after
+	// the network and guest env are composed but before the agent starts:
+	// the agent's first `docker` call must find them, and a sync failure
+	// unwinds through fail() (StopAll) like any other late failure.
+	if err := syncAddons(sb, ports, st.Logf); err != nil {
+		return fail(err)
+	}
 	if st.StartAgent != nil {
 		if err := st.StartAgent(st.Guest, ports, env); err != nil {
 			return fail(err)
+		}
+	}
+	return nil
+}
+
+// SyncAddonsForBoot stages the Docker add-on's selected images into the
+// sandbox's local OCI registry (the hostdocker.SyncToRegistry pair of tag+
+// push calls). It is a no-op unless the add-on is enabled with images
+// selected; images already tagged for a loopback registry are skipped —
+// they are mirrors left by an earlier sync (the bash sync_docker grep of
+// 127.0.0.1). Images sync one at a time, and a docker CLI complaint about a
+// missing image gains the honest hint that the image must be pulled on this
+// server first.
+func SyncAddonsForBoot(sb *sandbox.Sandbox, ports sandbox.Ports, logf func(string)) error {
+	if sb == nil {
+		return nil
+	}
+	addon, ok := sb.Settings.Addons["docker"]
+	if !ok || !addon.Enabled || len(addon.Images) == 0 {
+		return nil
+	}
+	for _, image := range addon.Images {
+		if strings.HasPrefix(image, "127.0.0.1:") || strings.HasPrefix(image, "127.0.0.1/") {
+			continue
+		}
+		if logf != nil {
+			logf("Syncing docker image " + image)
+		}
+		if err := syncToRegistry(context.Background(), image, ports.Registry, logf); err != nil {
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "no such image") || strings.Contains(msg, "not found") {
+				return fmt.Errorf("image %s is not on this server — pull it on This server first: %w", image, err)
+			}
+			return fmt.Errorf("docker add-on sync of %s: %w", image, err)
 		}
 	}
 	return nil
