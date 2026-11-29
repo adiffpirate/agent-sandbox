@@ -1,352 +1,274 @@
 # agent-sandbox
 
-A lightweight, VM-based sandbox for running AI agents with strong isolation and air-gapped networking.
+A home-server appliance for running AI agents safely. One Go daemon turns a
+Ubuntu box into a small private cloud of VM sandboxes, each with its own
+assistant (OpenCode or Hermes), folder, and network policy — and everything
+about it is run from a web panel: no terminal, no flags, no config files.
 
-## Purpose
+Running AI agents directly on your computer is crazy: agents execute shell
+commands, edit files, and do whatever they want. agent-sandbox puts each one
+inside its own KVM virtual machine, shares only the one folder you give it,
+and — by default — lets it talk to exactly one thing: your own model
+endpoint.
 
-Running AI agents directly on your host system is crazy.
-Agents can execute arbitrary shell commands, modify or delete files, behave unpredictably, and overall just do whatever they want.
-
-> Beyond hallucinations, a compromised/malicious agent can just steal your entire data over the internet,
-> create backdoors on your machine, and so on...
-
-This project provides a controlled environment to:
-
-- Isolate agent execution inside a KVM virtual machine
-- Share only the current directory via virtiofs
-- Restrict network access to only a local LLM endpoint (opt-out, highly recommended)
-- Sync Docker images to a local registry for offline use. Docker will automatically use the registry via a [custom wrapper](https://github.com/adiffpirate/docker-wrapper-custom-registry)
-- Sync files and directories from host to VM via `agent-sandbox sync file`
-
-## Architecture
-
-The sandbox runs a headless Ubuntu Minimal VM using QEMU/KVM with the following components:
+## How it works
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                                                                         │
-│  ┌────────────────────────────────────────────────────┐                 │
-│  │            QEMU/KVM VM (Ubuntu Minimal)            │                 │
-│  │                                                    │                 │
-│  │  ┌──────────────┐   ┌────────────┐   ┌──────────┐  │                 │
-│  │  │  Agent*      │   │   Docker   │   │   SSH    │  │                 │
-│  │  │  (systemd)   │   │   Wrapper  │   │  :22     │  │                 │
-│  │  └──────┬───────┘   └──────┬─────┘   └─────▲────┘  │                 │
-│  │         │                  │               │       ├─────┐           │
-│  └─────────┼──────────────────┼───────────────┼───────┘     │           │
-│            │                  │               │             │           │
-│  ┌─────────▼────────┐ ┌───────▼──────┐ ┌──────┴───┐ ┌───────┴────────┐  │
-│  │    HAProxy       │ │  Registry    │ │   SSH    │ │  virtiofsd     │  │
-│  │    :11434        │ │  :5000       │ │  :2222   │ │  (shared dir)  │  │
-│  └────────┬─────────┘ └──────────────┘ └──────────┘ └────────────────┘  │
-│           │                                                             │
-│           │                  Host System                                │
-│           │                                                             │
-└───────────┼─────────────────────────────────────────────────────────────┘
-            │
-            │
-┌───────────▼────────────────────────────┐
-│  Local LLM  (e.g. Ollama / llama.cpp)  │
-│  :11434                                │
-└────────────────────────────────────────┘
+┌─────────────────────────────── home server (Ubuntu) ────────────────────────────┐
+│                                                                                 │
+│  agentsandboxd — one user-owned daemon + web panel (http://<host>:7678)          │
+│  It is the sole supervisor of everything below, per sandbox:                     │
+│                                                                                 │
+│  ┌─────────────────────────────────────────┐   ┌──────────────────────────────┐  │
+│  │ QEMU/KVM VM (Ubuntu Minimal)            │   │ your model endpoint          │  │
+│  │  one agent at a time (OpenCode|Hermes)  │◄─►│ (OpenAI-compatible, on your  │  │
+│  │  + Docker wrapper + SSH                 │   │  LAN, e.g. Ollama)           │  │
+│  └──────┬──────────┬───────────┬───────────┘   └──────────────▲───────────────┘  │
+│         │          │           │                              │                  │
+│  virtiofsd     HAProxy     registry (OCI)          host CONNECT/DNS proxy        │
+│  (folder in)   (the only   (images for the        (domain whitelist only)        │
+│                host agent   Docker add-on)                                         │
+│                listener)                                                           │
+└─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-(\* One agent per run: `run --agent opencode` (default) or `run --agent hermes`.)
+- **Sandboxes are named projects**, created in the panel. Each owns a folder
+  the panel creates for it (under `~/.local/share/agent-sandbox/projects/`)
+  and shares it into the VM at `/home/agent/workdir`; each has a stable
+  port family, its own secrets, and its own VM session disk. A sandbox keeps
+  its working state (assistant homes, installed packages, Hermes memory)
+  across stop/start/restart; only Reset, Rebuild, or Delete end it — each
+  offering a backup of the assistant's home first.
+- **A golden system image** is built once from the panel (This-server →
+  System image). Every sandbox boots a throwaway overlay on top of it, so a
+  sandbox can always be returned to a clean state.
+- **The agent experience is a web UI you open and sign in to** — OpenCode or
+  Hermes, one at a time per sandbox, always on the sandbox's one published
+  address. Two sign-ins exist on purpose: the household passphrase for the
+  panel, the agent's own password for its UI.
+- **Air-gapped by default**: sandbox network mode "Nothing but the model"
+  (the default) gives the VM no internet at all — only the model endpoint,
+  the local image registry, and the shared folder.
 
-### Key Design Decisions
+## Host requirements
 
-- **Golden image system**: The VM is built once (`agent-sandbox build`) and reused across sessions. Each run creates a throwaway overlay on top of the golden image for clean state isolation.
-- **Network isolation**: A HAProxy instance proxies LLM API calls from the VM to the host. An OCI registry runs locally for Docker image pulls. Network is restricted by default to only these services.
-- **File sharing**: The current working directory is mounted into the VM at `/home/agent/workdir` via virtiofs. The golden image carries a `nofail` fstab entry for it, so the share is also back after a guest reboot. `--workdir-ro` is enforced twice: virtiofsd runs with `--readonly` (the enforcement point, which the guest cannot bypass) and the guest mount is remounted `ro` so the mode is visible inside the VM too.
-- **Two agents, one at a time, one port**: the golden image carries both [OpenCode V2](https://opencode.ai) and [Hermes Agent](https://github.com/NousResearch/hermes-agent). `agent-sandbox run --agent opencode|hermes` starts exactly one of them as a `systemd` service inside the VM (default: `opencode`); the other is stopped and disabled. Whichever one runs is published on the same port, so the URL never changes: OpenCode serves `opencode serve` over a password-protected HTTP endpoint; Hermes is driven through the browser UI [hermes-webui](https://github.com/nesquena/hermes-webui) (a community project) with its own sign-in.
-- **Minimal base image**: Ubuntu Minimal (`ubuntu-24.04-minimal-cloudimg`), which ships cloud-init, OpenSSH, `netplan` and a virtual kernel, but no snapd, docs, editors or toolchain. The golden image adds only `git rsync nftables ripgrep vim-tiny apparmor docker.io python3-venv libatomic1` plus the OpenCode binary and the pinned Hermes Agent + hermes-webui installs.
+Ubuntu 22.04 or 24.04, one service user, KVM-capable CPU (`/dev/kvm`).
+Reference hardware: ≥ 8 cores and ≥ 10 GB RAM to run the Standard (4 GB)
+sandboxes comfortably — the daemon refuses to start a VM the host cannot
+afford and says so in a human sentence.
 
-## Installation
-
-### Host prerequisites
-
-The host needs QEMU, UEFI firmware, and a way to talk to `/dev/kvm`:
+## Install (once, as root)
 
 ```bash
-# Debian / Ubuntu
-sudo apt install -y curl openssh-client xorriso qemu-system-x86 qemu-utils \
-                    virtiofsd uidmap ovmf moreutils haproxy socat rsync python3
-
-# the OCI registry used for `sync docker`
-curl -L https://github.com/distribution/distribution/releases/download/v3.1.0/registry_3.1.0_linux_amd64.tar.gz -o /tmp/registry.tar.gz
-tar -xzf /tmp/registry.tar.gz -C "/tmp" && sudo install -m 0755 /tmp/registry /usr/local/bin/registry
-# no sudo? ~/.local/bin/registry is picked up as well
+curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | sudo -E bash -s - $(whoami)
 ```
 
-`ensure_prereqs` prints exactly what is missing before it touches anything, and `agent-sandbox`
-finds UEFI firmware (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd` on Debian/Ubuntu, combined
-`OVMF.fd` on Alpine/openSUSE) and `virtiofsd` (`/usr/bin`, `/usr/lib/qemu`, `/usr/libexec`) itself.
+The one-liner:
 
-KVM access:
+1. installs the host prereqs with apt (qemu-system-x86, qemu-utils, ovmf,
+   virtiofsd, haproxy, socat, xorriso, uidmap, rsync, python3,
+   netcat-openbsd, openssh-client, curl) and adds your user to the `kvm`
+   group;
+2. drops the **sha256-verified** daemon binary and the OCI registry binary
+   into `~/.local/bin` — owned by you, never root;
+3. installs a systemd **user** unit (`agentsandboxd.service`) with
+   `KillMode=process` (VMs outlive daemon restarts), enables it, turns on
+   lingering so it runs at boot without a login, and prints the panel URL.
+
+Add `--with-docker` to also install Docker and add the service user to the
+`docker` group — say it plainly: **that group is root-equivalent on this
+host**; anything the agent user's processes can reach through Docker can act
+as root on this machine. Decide on purpose. (The Docker *add-on* for
+sandboxes needs it; nothing else does. If you run rootless Docker, set
+`DOCKER_HOST` in the user unit — `install.sh` names the line.)
+
+After this, nothing else ever needs root: the daemon runs as your user
+service, and it self-updates from the panel without sudo.
+
+## First run — all in the browser
+
+Open the URL the installer printed: `http://<this-server>:7678/`.
+
+1. The panel asks you to **set up the server**: enter where your model server
+   lives (host, port, optional API key — **Test connection** proves it), then
+   choose the **household passphrase** — the one password everyone in the
+   house uses for this page.
+2. **This server** then shows the setup checklist: prereq probes, the model
+   (live probe answers), and the system image. Press **Build** on the System
+   image card. Building provisions one VM headlessly and **takes 15–25
+   minutes**; the progress view shows steps, an honest estimate, and the log
+   tail, and it keeps working when you navigate away or close the tab.
+
+If the machine already carries a **Go-built** system image (an upgraded
+appliance), the checklist says the image is ready and you can skip straight
+to creating sandboxes. A bash-era image is never mixed in: the daemon
+recognises it, says so, and asks for that one rebuild.
+
+## Every day
+
+- **+ New sandbox** — a 5-step wizard: Name, Assistant (OpenCode: *a coding
+  agent made for software development*; Hermes: *a general-purpose agent for
+  chat, writing, questions and everyday tasks*), Internet
+  (*Nothing but the model* / *Only these sites* / *Everything*), Sizing
+  (Standard 4 GB / Large 8 GB) + model, Add-ons (Docker, off by default).
+  Creating runs as a live job and lands on the sandbox's card.
+- **Open assistant** — on a running card, one filled button; it opens the
+  agent's own web UI (sign in with that sandbox's agent password, revealed
+  from the sandbox page).
+- **Files** — browse, upload (≤ 2 GiB per file), download, delete the folder
+  the assistant works in. **Activity & logs** — boot console, proxy,
+  registry, and network tails.
+- **Stop · Start · Restart** — Stop says it plainly: *The assistant goes
+  offline. Nothing is lost.* Restart bounces the sandbox in place (session
+  state survives). Memory-tight host? Starting refuses and names what to
+  stop first.
+- **Change anytime** — internet mode and domain chips, assistant
+  (OpenCode ⇄ Hermes, the folder stays), Docker add-on images, agent
+  password (Reveal · Copy · Change).
+- **This server** — the model (Test/Change), Docker images (pull by name on
+  the host), system image (Rebuild, with the honest "everything restarts
+  fresh" confirmation and a backup-every-home checkbox), household
+  passphrase, health & diagnostics, About & updates.
+
+## Keeping it up to date
+
+This-server → **About & updates** → **Check for updates** → **Install
+update**. The daemon downloads the release asset, verifies its **sha256**
+against `SHA256SUMS.txt`, swaps its own user-owned binary, and restarts the
+user unit. The panel is down for a few seconds; **running sandboxes keep
+running** — their VMs are separate processes (`KillMode=process`), and the
+panel reconnects them when it is back. Updates only work when the daemon
+runs as the installed user service (plain dev runs say so honestly). Host
+prereq changes: re-run the install one-liner.
+
+## Building from source
+
+Go 1.23, stdlib only. Release build (the version stamp is a single seam —
+stamp `main.version` and nothing else; `internal/api/version.go` explains
+why stamping any other place silently breaks `--version`, the About card,
+and self-update):
 
 ```bash
-sudo usermod -aG kvm $USER          # then start a new login session
-# nested virtualisation inside a cloud VM also needs the host module option:
-#   options kvm_intel nested=1   (or kvm_amd)
+go build -ldflags "-X main.version=vX.Y.Z" -o agentsandboxd ./cmd/agentsandboxd
 ```
 
-Without `/dev/kvm` access everything still works, just emulated:
+Run `./agentsandboxd --version` to check the stamp; `agentsandboxd serve`
+runs the panel in the foreground (dev only — do not run it beside the
+installed service).
 
-```bash
-SANDBOX_ACCEL=tcg agent-sandbox build
-```
+## Testing
 
-### Install the command
+- **Unit tests** (hermetic; no VM can boot in unit mode): `go test ./...`
+- **Live VM matrix** (boots real VMs; run on a free host, results recorded
+  honestly in [`tests/live-matrix.md`](tests/live-matrix.md)):
 
-```bash
-curl -L https://github.com/adiffpirate/agent-sandbox/raw/refs/heads/main/agent-sandbox -o ~/.local/bin/agent-sandbox
-chmod +x ~/.local/bin/agent-sandbox
-```
+  ```bash
+  E2E_LIVE=1 DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock go test -count=1 ./tests/e2e/
+  ```
 
-Verify it is on your `PATH` by running it without arguments (it prints usage and exits).
+  Caveat, recorded in the matrix: scenario 8 (`TestBackupRestoreRoundTrip`)
+  is host-capacity-blocked on 8 GB no-swap machines (the backup/restore
+  streams OOM a 4 GB guest); pass
+  `-skip TestBackupRestoreRoundTrip` there. Everything else is green.
+- **Browser acceptance suite** (its own Go module — the root suite never
+  compiles it; full recipe in [`tests/browser/README.md`](tests/browser/README.md)):
 
-## Usage
+  ```bash
+  cd tests/browser
+  ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 10m \
+    -run 'TestFirstRunSetup|TestServerPageFlows'   # VM-free subset
+  ```
 
-### Build the golden image
+  The full suite (a)→(d) also drives one real 4 GB create; run it with
+  `ASB_GOLDEN_FROM=<state dir with a built golden image>` on a memory-free
+  host (it self-gates and fails loudly otherwise). **Screenshots caution:**
+  the shots dir of a full run can contain a revealed disposable-VM agent
+  password — look before you publish a shots directory.
 
-```bash
-agent-sandbox build [--vm-memory <size>] [--vm-threads <count>] [--local-llm-host <ip>] [--local-llm-port <port>]
-```
+## FAQ
 
-Downloads the Ubuntu Minimal cloud image, then boots it once with cloud-init to install
-`git rsync nftables ripgrep vim-tiny apparmor docker.io python3-venv libatomic1`, the OpenCode V2
-binary, the Hermes Agent (official pinned source installer, self-contained toolchain under
-`~/.hermes`) plus the pinned hermes-webui checkout under `/opt/hermes-webui`, and the Docker
-registry wrapper. Snapd and the apt caches are removed again, so the base stays small.
+- **Leftovers from the bash era.** The bash script and its per-directory
+  instances are retired. To reclaim the disk:
 
-Pin agent releases with the environment:
+  ```bash
+  rm -rf ~/.local/share/agent-sandbox/instances/<old>
+  ```
 
-```bash
-OPENCODE_VERSION=2.2.7 HERMES_VERSION=v2026.9.24 HERMES_WEBUI_VERSION=v0.52.735 \
-  EXTRA_PACKAGES="build-essential python3-pip" agent-sandbox build
-```
+  (The panel deliberately does not offer a purge button for these — recorded
+  product ruling; this line is the affordance.)
+- **Migrating from the bash era.** No state migrates. The system image
+  counts only when its stamp says the Go daemon built it (`builder=go`) — a
+  bash-era golden image is detected and refused as a mixed-engine image, so
+  the checklist asks for the one rebuild. Re-create sandboxes in the wizard:
+  the shared folder of a Go-era sandbox is a fresh one, so bring the old
+  files along by moving them into the new sandbox's folder (or upload them
+  through the Files page). **Passwords do not carry over** — every agent
+  password and the household passphrase are set fresh.
+- **A sandbox is stuck at "STOPPED" after a crash?** Stop, then Start; the
+  session disk survives. Diagnostics on This-server list what the daemon can
+  and cannot reach.
 
-(Empty `HERMES_VERSION` follows the Hermes installer's own stable channel.)
+## Hardening (parity with the bash-era guarantees — all enforced by the Go daemon)
 
-The build is headless: the guest console (including all of cloud-init's output) is
-written to `~/.local/share/agent-sandbox/build-serial.log`, and provisioning counts as
-successful only when the guest prints the `agent-sandbox-provision-ok` marker from its
-last `runcmd` step *and* the Hermes install prints its `AS-HERMES-VERSION` marker
-(cloud-init does not stop at a failed `runcmd` entry, so the version line is the proof).
-If a marker is missing, `build` prints the tail of the console log, throws the half-built
-image away and exits non-zero. Raise `BUILD_TIMEOUT` (seconds, default 2400) on a slow machine.
+What the system image and every running sandbox enforce:
 
-### Run the agent
+- **Base image**: Ubuntu Minimal cloud image — no snapd, no docs, no build
+  toolchain; agents are fetched and **pinned at build time** (pins are
+  edited only in the Rebuild dialog's advanced section). Provisioning counts
+  as successful only when the guest prints both proof markers
+  (`agent-sandbox-provision-ok` + `AS-HERMES-VERSION`) on the serial
+  console; a half-built image is thrown away, never adopted — and a failed
+  rebuild never destroys the last good image (stash + quarantine rules in
+  `internal/build`).
+- **Accounts (guest)**: the base image's default user is locked with
+  `nologin`; SSH accepts only `agent` and `root`, publickey only,
+  `MaxAuthTries 3`, no password auth, no tunneling.
+- **Agents (guest)**: exactly one agent unit runs per VM, as an
+  unprivileged systemd service with `ProtectSystem=full`,
+  `ProtectKernelTunables`, `ProtectKernelLogs`, `PrivateTmp`; their
+  passwords live in root-owned guest env files the agent user cannot read.
+- **Identity**: the guest agent account is pinned to uid 1001 / gid 1002,
+  and virtiofsd maps it onto the host user (`--uid-map=:1001:<host uid>:1:`)
+  — writes in the shared folder land on the host owned by you, and the VM
+  can never touch anything else on the host.
+- **Secrets (host)**: each sandbox keeps its agent passwords and model key
+  in a `0600` `.env` inside its instance dir — never in the shared folder,
+  never printed by any log tail. The panel returns the agent password only
+  to an explicit single-sandbox reveal, never re-populates key fields on
+  read, and update downloads are sha256-verified before the swap.
+- **Network (VM)**: QEMU's user-mode NIC runs with `restrict=on` — no
+  outbound connection exists except the explicit `hostfwd`/`guestfwd`
+  channels (SSH, the agent port, the model proxy, the registry, the
+  whitelist proxy). Model-only mode (the default) leaves the VM with just
+  the model endpoint, the registry and the folder.
+- **Guest firewall (sites mode)**: the nftables ruleset sets input policy
+  `drop`, DNATs outbound 80/443 to the host's domain-whitelist proxy, masks
+  `systemd-resolved` and pins `resolv.conf` — and it **fails closed**: if
+  the ruleset does not load and verify, the daemon refuses to start the
+  agent ("Refusing to start the agent with no firewall in place").
+- **One host listener**: QEMU binds every hostfwd to `127.0.0.1`; HAProxy
+  is the single host listener for each sandbox's agent port (published on
+  the LAN behind the agent's own sign-in), and its health check refuses
+  connections when nothing runs. The panel itself listens on one port
+  (default 7678).
+- **Panel perimeter**: one household passphrase (PBKDF2-HMAC-SHA256,
+  200 000 iterations, salted) gates the whole app; the LAN is the boundary
+  and the panel speaks plain HTTP — HTTPS and remote access are explicit
+  non-goals. Sessions ride an HttpOnly SameSite=Lax cookie with a 30-day
+  sliding expiry; sign-in is rate-limited (5 attempts/minute/IP, `429 Too
+  many attempts. Wait a minute.`); every mutating API request must carry
+  the `X-Requested-With` header (CSRF double-submit), enforced centrally.
+- **Honest budget**: starting a sandbox sums running VMs against the host's
+  `MemAvailable` with headroom and refuses with a sentence naming what to
+  stop; the golden build gates on ≥ 4.6 GB free before it touches anything.
 
-```bash
-agent-sandbox run [--agent <opencode|hermes>] [--model <model>] [--context-size <size>] [--vm-memory <size>] [--vm-threads <count>] [--local-llm-host <ip>] [--local-llm-port <port>] [--restrict-network on|off] [--dns-whitelist <domains>] [--workdir-ro]
-```
-
-Starts the VM, mounts the current directory, and starts one agent as a `systemd` service in the
-guest: `opencode.service` (default) or `hermes-webui.service` (`--agent hermes`). The other
-agent's unit is stopped and disabled, so switching agents on a running instance is just a rerun
-with a different `--agent`.
-`run` ends with the address to connect to and copy-pasteable commands; it never prints the
-password, because that lives in the settings file described below.
-
-**Note**: `agent-sandbox build` must be run before `run`. `--agent hermes` additionally
-requires a golden image built with Hermes (the image stamp must carry a `hermes=` line);
-older images say so and ask for a rebuild.
-
-### Settings: `.env`
-
-`run` writes a `.env` file for the instance in its own directory under
-`~/.local/share/agent-sandbox/instances/<id>/.env` (mode `0600`) and reads it on every run, so
-that file — not a flag — is where the secrets live:
-
-```bash
-# API key sent to the LLM at --local-llm-host. Leave empty for an LLM that needs no key.
-LLM_API_KEY=
-
-# Password for the OpenCode UI and API (Basic auth user 'opencode').
-OPENCODE_PASSWORD=<generated on the first run>
-
-# Password for the Hermes web UI sign-in (username 'admin').
-HERMES_PASSWORD=<generated on the first run>
-```
-
-The instance id comes from the directory you run in, so each project has its own settings file,
-and `agent-sandbox status` shows which id belongs to which directory:
-
-```bash
-INST=$(agent-sandbox status | awk '$2=="on"{print $1; exit}')
-ENV_FILE=~/.local/share/agent-sandbox/instances/$INST/.env
-```
-
-- **`LLM_API_KEY`** is injected into the in-VM OpenCode config as
-  `providers.local.settings.apiKey`, which is the key the agent sends to `--local-llm-host`
-  (Hermes gets the same key through its service env file and `~/.hermes/config.yaml`, which
-  `run` points at the in-VM proxy `http://10.0.2.100:11434/v1`).
-  An empty value keeps the placeholder `local` that keyless servers use. Only
-  letters, digits and `. _ : + / = -` are accepted, because the value ends up in JSON.
-- **`OPENCODE_PASSWORD`** signs the browser UI, the HTTP API and the OpenCode CLI. A blank
-  value means "generate a new one", never "run without a password".
-- **`HERMES_PASSWORD`** signs the Hermes web UI (username `admin`). Same generated-when-blank
-  rule; the other agent's password is left untouched, so switching back and forth keeps both.
-
-**Edit the file, then rerun `agent-sandbox run` in the same directory** — a rerun with a new
-password restarts the agent's service with it, so the new password works and the old one stops
-working. `run` prints the file's path and stops if the value is unusable (it never prints the
-values). The file stays on the host: it is not part of the shared workdir, so nothing inside the
-VM can read it. `clean` keeps it; `purge` deletes it along with the instance. Older releases kept
-the generated password in `instances/<id>/opencode.env`; the first run moves it into `.env` and
-deletes that file.
-
-### Connect to OpenCode
-
-HAProxy publishes the agent's port on `0.0.0.0` and OpenCode guards it with Basic auth
-(username `opencode`, the password from that `.env`), so all of the routes below work from the host
-and from any other machine on the network. Replace `9805` with the port `run` prints.
-
-**In a browser** — open `http://<host address>:9805`; the same address works on the host itself
-and on any other machine (that is how you reach it from a laptop or a phone). The app offers a
-pairing link or a password: pick **Use password**, set "Server address" to the URL you opened,
-and "Password" to `OPENCODE_PASSWORD` — there is no user name in that form.
-
-**Over the HTTP API** — OpenCode answers its usual V2 API inside the guest:
-
-```bash
-INST=$(agent-sandbox status | awk '$2=="on"{print $1; exit}')
-PW=$(sed -n 's/^OPENCODE_PASSWORD=//p' ~/.local/share/agent-sandbox/instances/$INST/.env)
-API=http://<host address>:9805                 # the address 'run' prints
-AUTH="opencode:$PW"
-JSON='content-type: application/json'
-
-SESSION=$(curl -s -u "$AUTH" -H "$JSON" -X POST -d '{"title":"my-task"}' "$API/api/session" \
-           | sed -n 's/.*"id":"\(ses_[^"]*\)".*/\1/p' | head -1)
-curl -s -u "$AUTH" -H "$JSON" -X POST -d '{"text":"fix the build"}' \
-           "$API/api/session/$SESSION/prompt" > /dev/null
-curl -s -u "$AUTH" "$API/api/session/$SESSION/message"          # assistant replies
-```
-
-**With the OpenCode CLI inside the VM** (`--server` points the CLI at the running
-`opencode.service` on port `19805` instead of starting its own):
-
-```bash
-agent-sandbox ssh agent \
-  "cd /home/agent/workdir && OPENCODE_PASSWORD=$PW opencode --server http://10.0.2.15:19805 run 'fix the build'"
-```
-
-Inside the VM use the VM's own address (`run` prints it), because the published port is not
-reachable from the guest itself. A CLI on **another** machine can call
-`OPENCODE_PASSWORD=$PW opencode --server http://<host address>:9805 api <operation>`, but it
-cannot open a session there: a session is bound to a directory that has to exist inside the VM,
-so the browser is the remote UI.
-
-Each session works in `/home/agent/workdir` inside the VM, which is the directory
-you ran `agent-sandbox run` from: a tool call that writes a file produces that
-file on the host, owned by your own uid. `GET /openapi.json` on the same port
-documents the whole API.
-
-### Connect to Hermes
-
-`run --agent hermes` publishes the Hermes web UI on the **same port as OpenCode**
-(`9805` in the examples above; exactly one agent runs at a time, so they share it). The Hermes
-web UI guards everything except `/health` with its own sign-in page — username `admin`, the
-`HERMES_PASSWORD` from the settings file:
-
-- **In a browser**: `http://<host address>:<agent port>`, sign in, chat. The chat runs
-  against the same host LLM endpoint; `run` patches `~/.hermes/config.yaml` inside the VM to
-  route the model through the in-VM proxy (`http://10.0.2.100:11434/v1`).
-- **Readiness/health**: `curl http://<host address>:<agent port>/health` (no auth needed;
-  while OpenCode runs instead, that port speaks OpenCode's API rather than this).
-- **CLI inside the VM**: `agent-sandbox ssh agent "hermes -z 'say hello'"` — the one-shot CLI
-  needs no web login; it reads the same in-VM config. `hermes memory status` shows the
-  built-in memory stores (initialized at build under `~/.hermes`).
-- **Service**: `agent-sandbox ssh root 'systemctl status hermes-webui'`; logs at
-  `/home/agent/.local/state/hermes-webui/webui.log`.
-
-### Sync
-
-```bash
-agent-sandbox sync docker [filter_regex]
-agent-sandbox sync file <host_path>[:<vm_path>]
-```
-
-**`docker`** — Pushes local Docker images matching the filter regex to the sandbox's internal registry
-so the VM can pull them without internet access. This needs a local `docker` CLI and daemon;
-images that already live in the registry (`127.0.0.1:<port>/...`) are skipped. Inside the VM the
-`docker` command is a wrapper that rewrites unqualified image names to `10.0.2.100:5000`, so
-`docker pull alpine:3.20` resolves against the registry you just synced into.
-
-**`file`** — Copies files or directories from the host into the VM with `rsync` (incremental).
-It adds and updates files; it never deletes inside the VM (`rsync` runs without `--delete`).
-If only `<host_path>` is provided, `<vm_path>` defaults to the same path
-(with `/home/<user>/...` translated to `/home/agent/...`).
-Paths under `/home` and `/tmp` use the `agent` user; all other paths use `root`.
-
-### SSH into the VM
-
-```bash
-agent-sandbox ssh [agent/root] [command]
-```
-
-Opens an interactive shell or runs a command inside the VM.
-
-### Other commands
-
-```bash
-agent-sandbox status    # Show running daemon processes
-agent-sandbox stop      # Stop all daemons
-agent-sandbox clean     # Stop VM and remove session overlay (keeps golden image)
-agent-sandbox purge     # Delete everything including the golden image
-```
-
-### Run options
-
-| Flag | Default | Description |
-|---|---|---|
-| `--agent` | `opencode` | Which agent to start: `opencode` or `hermes` (needs a Hermes-carrying golden image) |
-| `--model` | `code` | Model served by the local LLM endpoint |
-| `--context-size` | `124000` | Context window advertised to OpenCode (output limit is half; Hermes ignores it) |
-| `--vm-memory` | `4G` | VM RAM (e.g. 4G, 8G) |
-| `--vm-threads` | 80% of host | VM CPU threads |
-| `--local-llm-host` | `192.168.0.210` | Where the host-side HAProxy forwards the VM's LLM traffic (any host on your network that speaks OpenAI-compatible HTTP; `LOCAL_LLM_HOST` overrides) |
-| `--local-llm-port` | `8080` | Host port for LLM proxy |
-| `--restrict-network` | `on` | Restrict VM network to only LLM and registry |
-| `--dns-whitelist` | – | Comma-separated domains allowed through, e.g. `github.com,npmjs.org`. Remembered per working directory: later runs of the same directory keep it until `purge` or a new `--dns-whitelist` |
-| `--workdir-ro` | `off` | Mount the shared workdir read-only |
-
-### Build options
-
-| Flag | Default | Description |
-|---|---|---|
-| `--vm-memory` | `4G` | VM RAM while cloud-init provisions the golden image |
-| `--vm-threads` | 80% of host | VM CPU threads while building |
-| `--local-llm-host` | `192.168.0.210` | Host IP for the LLM proxy |
-| `--local-llm-port` | `8080` | Recorded as the LLM proxy port |
-
-### Hardening
-
-What the golden image and a running instance enforce:
-
-- **Base image**: Ubuntu Minimal — no snapd (purged at build), no docs/man pages, no build toolchain, volatile journald capped at 64 MB. The agent account is pinned to uid 1001 / gid 1002 (`VM_AGENT_UID`/`VM_AGENT_GID`) and the build aborts if that did not happen.
-- **Accounts**: a default user inherited from the base image is locked with `nologin`; SSH accepts only `agent` and `root`, publickey only, `MaxAuthTries 3`, no password/keyboard-interactive auth, no TCP forwarding or tunnels. Root has a random password that exists for the serial console only.
-- **Agents**: OpenCode and Hermes each run as an unprivileged `systemd` service with
-  `ProtectSystem=full`, `ProtectKernelTunables`, `ProtectKernelLogs`, `PrivateTmp`; inside the
-  VM their passwords live in root-owned `0600` env files (`/etc/opencode/server.env`,
-  `/etc/hermes/webui.env`) that the agent user cannot read. Free upstream models are disabled
-  (`OPENCODE_DISABLE_FREE_MODELS=1`). Exactly one agent unit is enabled at a time; `run` stops
-  and disables the other.
-- **Secrets**: `LLM_API_KEY`, `OPENCODE_PASSWORD` and `HERMES_PASSWORD` live in a `0600` `.env` inside the instance
-  directory on the host (`~/.local/share/agent-sandbox/instances/<id>/.env`), never in the shared
-  workdir, so nothing inside the VM can read that file. `run` never prints any of them.
-  `LLM_API_KEY` is injected into the agent's own `opencode.json`
-  (`providers.local.settings.apiKey`), because that is where OpenCode reads provider credentials:
-  an agent that can read its own config can see the key it already uses against the LLM host.
-- **Outer network layer**: QEMU's user-mode NIC runs with `restrict=on`, so the guest cannot open any outbound connection that is not one of the explicit `hostfwd`/`guestfwd` channels (SSH, the shared agent web port, the LLM proxy, the registry, the whitelist proxy).
-- **Guest firewall** (when `--dns-whitelist` is set): applied by `/usr/local/bin/agent-sandbox-firewall.sh apply`, which **fails closed** — if the nftables ruleset does not load, `agent-sandbox run` stops instead of starting an agent with no policy. The ruleset sets `input` policy `drop` (accepting only loopback, established flows, DHCP renewals, Docker-bridge DNS and the host-forwarded SSH and agent ports) and DNATs every outbound 80/443 to the host's domain-whitelist proxy. `systemd-resolved` is masked and `/etc/resolv.conf` is made immutable so nothing can reopen DNS; AAAA queries are answered with NODATA because only IPv4 is proxied. `dns-proxy` and the ruleset are systemd units, so the policy survives a VM reboot.
-- **Identity mapping**: virtiofsd maps the guest's pinned agent ids onto the host user (`--uid-map=:1001:<host uid>:1:`), which is what makes writes in `/home/agent/workdir` land on the host owned by you. If you change `VM_AGENT_UID`/`VM_AGENT_GID`, rebuild the golden image.
-- **Host side**: QEMU binds the shared agent port to `127.0.0.1` only; HAProxy is the single host listener and publishes it on `0.0.0.0`, behind the active agent's own sign-in (Basic auth for OpenCode, web login for Hermes). Exactly one agent unit runs, so one process owns the port end to end; with nothing running, HAProxy's health check fails and connections are refused.
-
-Notes:
-
-- The DNAT design needs a default route in the guest; QEMU's DHCP lease supplies an address but no router, so the policy script installs `default via 10.0.2.2` itself. With `restrict=on` that route cannot reach the internet on its own.
-- **DNS only works with `--dns-whitelist`**: the guest's `dns-proxy` unit forwards name queries to the host proxy, which resolves them on the host. QEMU's built-in user-mode resolver is unusable here, because it would have to reach the host's own resolver and a `systemd-resolved` stub lives on loopback. Without a whitelist the VM gets the LLM proxy, the registry and the shared workdir, and `run` says so. Removing the whitelist (`purge`, or a run without it) runs `agent-sandbox-firewall.sh remove`, which un-masks `systemd-resolved` and hands the VM a plain `/etc/resolv.conf` again.
-- **Firmware**: the VM boots UEFI (OVMF). The Debian/Ubuntu split pair is attached the way EDK2 expects: the code image read-only, and a per-instance copy of `OVMF_VARS_4M.fd` as the **writable variable store**. If a host only has a single combined image, that image is attached as one writable drive instead. This matters: with no writable variable store EDK2 falls back to putting its `NvVars` file on the first filesystem the *firmware* can write to, and a VM's firmware can see the virtiofs share, so that file used to turn up inside your project directory. QEMU is also started from the sandbox state directory, so any relative-path artefact stays there. Set `OVMF_CODE_SOURCE`/`OVMF_VARS_SOURCE` to use different firmware files; the copies are re-synced from their sources whenever they no longer match.
-- Add a toolchain at build time with `EXTRA_PACKAGES=...`; drop `ProtectSystem=full` in the unit writers (`opencode_unit_text`, `hermes_unit_text`) if a session must write outside the workdir.
+Live proof of these guarantees on real hardware (this machine) is recorded
+in [`tests/live-matrix.md`](tests/live-matrix.md) — including the
+security-relevant rows: the API basics row (401s, CSRF refusal), the
+whitelist round trip (github.com allowed, example.com refused, model-only
+blocks both), the memory refusal message, and the Docker add-on running
+`docker run --rm alpine:3.20` inside a fully offline guest. The browser
+suite additionally pins that **no panel page ever fetches anything outside
+its own origin** (the air-gap rule), that injected markup in names and file
+names renders as harmless text, and that a JS dialog never fires anywhere
+in the UI.

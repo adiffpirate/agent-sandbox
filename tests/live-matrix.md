@@ -24,6 +24,11 @@ edited by hand except the generated fixture's own `config.json`.
 | E2E ports | slot bases 2222/11434/9090/19090/5000/14000 were verified free |
 | Host rootless docker | live: the rootless dockerd systemd --user unit is active and its socket is `/run/user/1001/docker.sock`; `DOCKER_HOST=unix:///run/user/1001/docker.sock docker images` lists images, but the CLI's own `rootless` context default (`~/.docker/run/docker.sock`) misses the socket, so the harness/daemon env must export that `DOCKER_HOST` (row 10's pull job failing is the honest guard) |
 
+Panel UI flows are a separate suite: the chromedp harness in
+`tests/browser/` (its own nested Go module) — environment, gates and the
+controller run recipe live in `tests/browser/README.md`; its evidence row
+is row 12 below.
+
 ## Adaptations made for this machine
 
 1. **Memory budget fixture.** With 4.27 GB available, `CanStart`'s 85% rule
@@ -131,6 +136,7 @@ edited by hand except the generated fixture's own `config.json`.
 | 9 | `TestRebuildFlow` | PASS | 170.07s | re-run 2026-11-28 after the final-review fixes (the row's first full build+boot with the gate in place; pre-fix 167.48s): the build's memory gate passed at 6.0 GB free before any backup/stop/boot; 409 `sandboxes_running` names the live sandbox; `stopAll` rebuild does the suite's second full provision; session overlay wiped, folder file kept, next start recreates a non-empty overlay |
 | 10 | `TestDockerAddonEndToEnd` | PASS | 17.78s | `POST /api/server/docker/pull` of `alpine:3.20` reaches `done`; create (model-only, 4 G) with `addons.docker` echoes the selection; boot-time sync pushed it to the slot registry; inside the model-only guest (no internet) `docker run --rm alpine:3.20 echo offline-ok` answers `offline-ok` and `docker images --format …` lists `10.0.2.100:5000/alpine:3.20` — daemon env must export `DOCKER_HOST=unix:///run/user/1001/docker.sock` (see Environment facts); standalone run 19.79s, full-suite run 17.78s |
 | 11 | `TestFilesAndLogsRoundTrip` | PASS | 15.98s | files upload → guest sees the marker in `/home/agent/workdir` (virtiofs) → byte-identical download → listing entry with exact size → `.evil` upload 400 → `logs` route returns a non-empty `boot` tail (names only from boot/proxy/registry/fs/net) → delete → host file gone, guest (after `drop_caches`, see adaptation 10) reports it gone, content GET 404; standalone 16.01s, full-suite 15.98s |
+| 12 | `browser panel flows (a)-(d)` | see notes | — | tests/browser chromedp suite; screenshots `/tmp/opencode/browser-shots/<runid>/`; run 2026-11-29 12:54 UTC (dir `20261129-125440Z`, log `/tmp/opencode/planc-browser2.log`): (a) `TestFirstRunSetup` PASS 1.26s and (d) `TestServerPageFlows` PASS 4.10s, with the air-gap and dialog-tripwire pins on both; (b) `TestCreateWizardLive` FAIL 483.85s — the live create job ended `error` with the server's own sentence "VM SSH did not come up" (fixture torn down by the (b)-failure safety net), and (c) `TestSandboxPageFlows` then failed only its ordering precondition by design. A green (b)/(c) evidence run **PENDING-controller-update**: task 11 added the header-Restart step to (c) (shot `…-c01b-restarted.png`), so the recorded green run post-dates it; the controller fills the final durations and run dir at plan close (never fabricated here) |
 
 Scenario-end audit (harness `auditScenario`, registered before any sandbox
 so it runs last via LIFO cleanups, and runs even when the scenario failed
@@ -169,14 +175,21 @@ the documented host-capacity block (three post-Plan-A reruns all `oom-kill`
 in the restore phase on this 7.8 G no-swap host — see Known host side
 effect); rows 10–11 also ran standalone green (19.79s / 16.01s).
 
+Suite is now browser-covered: plan C's acceptance adds the chromedp panel
+suite in `tests/browser/` (row 12) — first-run, wizard-live-create, sandbox
+page (incl. the task-11 Restart verb) and server page flows, screenshots as
+evidence — run per `tests/browser/README.md`.
+
 ## Known host side effect (recorded after the final review)
 
 During the first e2e window, a leaked 4 G test VM (the `internal/api`
 harness leak, see adaptation 5) co-existed with the 3 G bash VM and a 4 G
 golden-build VM; the 7.8 G host over-committed and the bash sandbox VM
 `inst-6ae3f257` died — likely OOM-killed (no harness audit ever matched it:
-its cmdline names the bash state dir, outside the audit's scope). It can be
-restarted with `./agent-sandbox run` in its project directory. The Go side
+its cmdline names the bash state dir, outside the audit's scope). It could
+be restarted with `./agent-sandbox run` in its project directory
+(historical: Plan C's final commit deleted the bash script, so that path no
+longer exists — the Go panel now owns this machine). The Go side
 can no longer cause this: `POST /api/server/build` now gates on
 `vm.MemAvailableMB() >= 4600 MB` (`buildMemoryFloorMB`, internal/api) before
 any backup, stop or boot.
