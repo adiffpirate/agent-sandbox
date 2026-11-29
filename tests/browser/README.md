@@ -26,7 +26,18 @@ construction (they never seed a golden image and never post a VM verb).
 Cross-cutting pins every tab enforces: the **air-gap rule** (every http(s)
 request the page made must hit the panel's own host:port) and the **JS-dialog
 tripwire** (any `alert()`/`prompt()` firing fails the scenario — that is the
-XSS pin's teeth). Every step writes a screenshot `NN-<slug>.png`.
+XSS pin's teeth — asserted in ALL four scenarios, not just (c)).
+Request-audit pins too: the logs Refresh proof in (c) demands a second
+`GET .../logs` within 3 s of the button click. Every step writes a
+screenshot `NN-<slug>.png` into `$ASB_SHOTS_DIR/<runid>/` (runid = UTC
+stamp taken at TestMain start), so consecutive runs never interleave
+mixed evidence in one directory; old run dirs are kept.
+
+**Caution:** the screenshots dir of a full (b)/(c) run can contain a
+REVEALED disposable VM password (`c02-password-revealed.png`-style shots
+are intentional — the secret belongs to a throwaway fixture sandbox and
+dies with the fixture dir at teardown). Look before you publish a shots
+dir.
 
 ## Running
 

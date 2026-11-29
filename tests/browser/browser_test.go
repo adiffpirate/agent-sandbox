@@ -55,13 +55,23 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	daemonBinary = bin
-	code := m.Run()
-	if vmFixture != nil {
-		fmt.Println("browser e2e: tearing down the shared VM fixture")
-		vmFixture.teardown()
-		vmFixture = nil
-	}
-	_ = os.RemoveAll(filepath.Dir(daemonBinary))
+	runID = time.Now().UTC().Format("20060102-150405Z")
+	// Teardown is deferred, not inline: a test panic must not leave a
+	// running 4 GB VM plus its fixture dir behind (the t.Cleanup safety
+	// net in (b) fires on panic/failure inside the test, since Go >=1.14
+	// runs cleanups even when a test panics; this catches a fixture that
+	// outlived a clean-but-failed run).
+	code := func() int {
+		defer func() {
+			if vmFixture != nil {
+				fmt.Println("browser e2e: tearing down the shared VM fixture")
+				vmFixture.teardown()
+				vmFixture = nil
+			}
+			_ = os.RemoveAll(filepath.Dir(daemonBinary))
+		}()
+		return m.Run()
+	}()
 	os.Exit(code)
 }
 
@@ -135,7 +145,10 @@ func TestFirstRunSetup(t *testing.T) {
 	tab.wantText("The one password for this page", "a-passphrase-card")
 	tab.shot("a06-checklist")
 
-	tab.checkAirGap() // (a) is the full first-run render: the air-gap pin rides it
+	// (a) is the full first-run render: the air-gap pin and the JS-dialog
+	// tripwire ride every scenario, not just (c).
+	tab.checkAirGap()
+	tab.checkNoDialogs()
 }
 
 // ----------------------- (b) create wizard, live VM ----------------------
@@ -162,6 +175,18 @@ func TestCreateWizardLive(t *testing.T) {
 	// needs it before boot).
 	fix := startFixture(t, "wizard", &modelCfg{key: "test-key"})
 	vmFixture = fix // survives this test for (c); TestMain tears it down
+	// Safety net: if (b) fails or panics, (c) cannot proceed and the shared
+	// fixture must not outlive the run (a live 4 GB VM otherwise). Go
+	// >= 1.14 runs t.Cleanup even when a test panics — this reaps the VM
+	// before the process dies; the TestMain defer covers clean-but-failed.
+	t.Cleanup(func() {
+		if t.Failed() && vmFixture != nil {
+			fmt.Println("browser e2e: scenario (b) failed — tearing down the shared VM fixture now")
+			vmFixture.teardown()
+			vmFixture = nil
+			vmSandboxID = ""
+		}
+	})
 	seedGolden(t, fix.stateDir)
 	fix.bootstrapPassphrase(t, vmPass)
 	fix.clientSignIn(t) // the Go-side polling session (the browser has its own)
@@ -265,6 +290,7 @@ func TestCreateWizardLive(t *testing.T) {
 
 	// The sandbox stays running on purpose: scenario (c) drives it.
 	tab.checkAirGap()
+	tab.checkNoDialogs()
 }
 
 // ----------------------- (c) sandbox page flows --------------------------
@@ -302,7 +328,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	revealed := ""
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		revealed = tab.jsStr(`(function(){var c=cardByTitle('Password');var d=c&&c.querySelector('.card-desc');return d?norm(d.textContent):'';})()`)
+		revealed = tab.jsStr(`(function(){var c=cardByTitle('Password');var d=c&&c.querySelector('.card-desc, .mono-value');return d?norm(d.textContent):'';})()`)
 		if revealed != "" && !strings.Contains(revealed, "•") {
 			break
 		}
@@ -362,7 +388,11 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.wantTextTimeout("Nothing here yet. Upload a file to share it with the assistant.", "c-listing-empty", 30*time.Second)
 	tab.shot("c06-listing-empty")
 
-	// Logs: the boot console must be there and non-trivial; Refresh works.
+	// Logs: the boot console must be there and non-trivial; Refresh is a
+	// real pin — the request audit proves the click re-fetched
+	// GET .../logs (a second matching request lands within 3 s; the view's
+	// 10 s auto-refresh is the only other source of that URL, so a hit in
+	// this window is button-driven).
 	tab.clickText("a", "Activity & logs", "c-open-logs")
 	tab.wantTextTimeout("System startup", "c-log-tab", 30*time.Second)
 	tabs := tab.js(`document.querySelectorAll('.log-tab').length`)
@@ -373,8 +403,17 @@ func TestSandboxPageFlows(t *testing.T) {
 		t.Fatalf("boot console log length = %v, want > 50", n)
 	}
 	tab.shot("c07-logs")
+	beforeLogsGETs := tab.requestCount("/logs")
 	tab.clickText("button", "Refresh", "c-logs-refresh")
-	time.Sleep(1 * time.Second)
+	refreshDeadline := time.Now().Add(3 * time.Second)
+	for tab.requestCount("/logs") < beforeLogsGETs+1 {
+		if time.Now().After(refreshDeadline) {
+			tab.shot("FAILED-c-logs-refresh")
+			t.Fatalf("Refresh issued no second GET .../logs (count stayed %d; audit had %d requests)",
+				beforeLogsGETs, tab.requestCount(""))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	if n := tab.js(`(function(){var b=document.querySelector('.logs-tail');return b?b.textContent.length:0;})()`); !(n.(float64) > 50) {
 		t.Fatalf("after Refresh, boot console log length = %v, want > 50", n)
 	}
@@ -555,6 +594,7 @@ func TestServerPageFlows(t *testing.T) {
 	tab.shot("d11-about-dev")
 
 	tab.checkAirGap()
+	tab.checkNoDialogs()
 }
 
 // formEncodeQueryValue reproduces what the panel's URLSearchParams does to

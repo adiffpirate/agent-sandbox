@@ -121,20 +121,29 @@ func buildDaemon() (string, error) {
 }
 
 // shotsDir is the screenshot target (ASB_SHOTS_DIR overrides); the helper
-// creates it and never fatals on screenshot failures.
+// creates it and never fatals on screenshot failures. Each TESTMAIN run
+// writes into its own $ASB_SHOTS_DIR/<runid>/ subdir (UTC stamp), so
+// consecutive runs keep distinct evidence instead of interleaving NN
+// counters over the same files.
 var (
 	shotsOnce sync.Once
 	shotsErr  error
 	shotsPath string
 	shotSeq   atomic.Uint32
+	runID     string // set by TestMain; empty only outside a test run
 )
 
 func shotsDir() (string, error) {
 	shotsOnce.Do(func() {
-		shotsPath = os.Getenv("ASB_SHOTS_DIR")
-		if shotsPath == "" {
-			shotsPath = defaultShotsDir
+		base := os.Getenv("ASB_SHOTS_DIR")
+		if base == "" {
+			base = defaultShotsDir
 		}
+		id := runID
+		if id == "" {
+			id = time.Now().UTC().Format("20060102-150405Z")
+		}
+		shotsPath = filepath.Join(base, id)
 		shotsErr = os.MkdirAll(shotsPath, 0755)
 	})
 	return shotsPath, shotsErr
@@ -183,6 +192,7 @@ type fixture struct {
 	stubPort  int
 	daemon    *exec.Cmd
 	logPath   string
+	logFile   *os.File     // parent's copy of the daemon log fd; closed on teardown
 	client    *http.Client // jar-backed; carries the Go-side session
 	pass      string       // set by bootstrapPassphrase (teardown re-uses it)
 }
@@ -248,6 +258,7 @@ func startFixture(t *testing.T, name string, cfg *modelCfg) *fixture {
 	daemon.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // own process group: one kill reaps children
 	daemon.Stdout, daemon.Stderr = logFile, logFile
 	if err := daemon.Start(); err != nil {
+		logFile.Close()
 		stub.Close()
 		t.Fatalf("start agentsandboxd: %v", err)
 	}
@@ -261,6 +272,7 @@ func startFixture(t *testing.T, name string, cfg *modelCfg) *fixture {
 		stubPort:  stubPort,
 		daemon:    daemon,
 		logPath:   logPath,
+		logFile:   logFile,
 	}
 	jar, _ := cookiejar.New(nil)
 	f.client = &http.Client{Jar: jar, Timeout: 30 * time.Second}
@@ -293,6 +305,10 @@ func (f *fixture) teardown() {
 	stopGroup(f.daemon)
 	f.daemon = nil
 	killProcsMatching(f.stateDir)
+	if f.logFile != nil {
+		_ = f.logFile.Close()
+		f.logFile = nil
+	}
 	if f.stub != nil {
 		f.stub.Close()
 		f.stub = nil
@@ -682,6 +698,21 @@ type browserTab struct {
 	mu        sync.Mutex
 	offOrigin []string
 	dialogs   []string
+	requests  []string // every http(s) request URL (audit trail; capped)
+}
+
+// requestCount counts recorded request URLs containing substr ("" counts
+// all) — the request-audit side of the pins (the logs Refresh proof).
+func (b *browserTab) requestCount(substr string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, u := range b.requests {
+		if strings.Contains(u, substr) {
+			n++
+		}
+	}
+	return n
 }
 
 func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserTab {
@@ -701,6 +732,11 @@ func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserT
 			if u.Scheme != "http" && u.Scheme != "https" {
 				return // data:/about:/chrome: are not network fetches
 			}
+			b.mu.Lock()
+			if len(b.requests) < 5000 {
+				b.requests = append(b.requests, e.Request.URL)
+			}
+			b.mu.Unlock()
 			if !strings.EqualFold(u.Host, b.panelHost) {
 				b.mu.Lock()
 				b.offOrigin = append(b.offOrigin, e.Request.URL)
@@ -971,10 +1007,12 @@ func (b *browserTab) signInUI(passphrase string) {
 	b.clickText("button", "Sign in", "sign-in-submit")
 }
 
+// snippet collapses whitespace and truncates to n RUNES (multibyte copy in
+// this UI — byte slicing would print broken characters).
 func snippet(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) <= n {
-		return s
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) <= n {
+		return string(r)
 	}
-	return s[:n] + "…"
+	return string(r[:n]) + "…"
 }
