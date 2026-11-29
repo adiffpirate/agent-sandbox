@@ -146,6 +146,28 @@ func TestRunStagesAddonsBetweenNetworkAndAgent(t *testing.T) {
 	}
 }
 
+// TestRunSkipsAddonsOnAgentlessTempBoots: backup/restore/golden-rebuild temp
+// boots set StartAgent=nil on purpose; they must never pay for — or fail on —
+// add-on sync, while the rest of the agentless pipeline still completes.
+func TestRunSkipsAddonsOnAgentlessTempBoots(t *testing.T) {
+	_, st := testState(t, true)
+	var s seamState
+	stubRunSeams(t, &s)
+	var calls []string
+	stubAddonSync(t, &calls, errors.New("sync seam must not run on an agentless boot"))
+	st.Network = func(guest.Runner) error { return nil }
+	st.StartAgent = nil
+	if err := Run(addonSandbox("alpine:3.20", "golang:1.22"), st); err != nil {
+		t.Fatalf("agentless temp boot failed: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("agentless temp boot synced add-on images: %q", calls)
+	}
+	if s.qemu != 1 || s.ssh != 1 || s.mount != 1 || s.env != 1 || s.agent != 0 {
+		t.Fatalf("agentless boot pipeline incomplete: %+v", s)
+	}
+}
+
 // TestRunStopsAllWhenAddonSyncFails: a missing host image must not leave a
 // half-booted sandbox — StopAll unwinds every stubbed daemon (their pidfiles
 // are gone and the stops were logged) before Run returns the wrapped hint,

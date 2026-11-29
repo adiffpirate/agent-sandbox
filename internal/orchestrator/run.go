@@ -157,11 +157,14 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 	// Docker add-on images are staged into the sandbox's local registry after
 	// the network and guest env are composed but before the agent starts:
 	// the agent's first `docker` call must find them, and a sync failure
-	// unwinds through fail() (StopAll) like any other late failure.
-	if err := syncAddons(sb, ports, st.Logf); err != nil {
-		return fail(err)
-	}
+	// unwinds through fail() (StopAll) like any other late failure. The gate
+	// is deliberate: a nil StartAgent marks the agentless temp boots of
+	// backup/restore/golden-rebuild, which must never pay for — or fail on —
+	// add-on sync while holding bootMu.
 	if st.StartAgent != nil {
+		if err := syncAddons(sb, ports, st.Logf); err != nil {
+			return fail(err)
+		}
 		if err := st.StartAgent(st.Guest, ports, env); err != nil {
 			return fail(err)
 		}
