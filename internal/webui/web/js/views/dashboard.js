@@ -151,6 +151,13 @@ export function renderDashboard(ctx) {
           start.disabled = false;
           card.appendChild(el("p", "error-line",
             err instanceof ApiError ? err.message : "Could not reach the server."));
+          // A refusal means this view's picture is stale (another tab owns
+          // the job, or a server-wide job appeared): re-read state so the
+          // card converges on the truth. The re-render then clears the
+          // error line once a busy chip / busy strip carries the why; if
+          // the state is unreachable too (same network failure), the
+          // re-render never happens and the sentence stays visible.
+          refresh();
         }
       });
       card.appendChild(start);

@@ -22,11 +22,13 @@
    is present; protected routes render sign-in when it is not (the hash
    stays put, so a deep link survives the sign-in).
 
-   Cleanup contract (plan decision 2): a view may return a cleanup function;
-   the router calls it before rendering any next view (and when a 401 swaps
-   in the sign-in screen). Views that hold EventSources or poll timers MUST
-   return one — the dashboard does. Views that return anything else (or
-   nothing) are fine.
+   Cleanup contract (plan decision 2): a view function must be SYNC and may
+   return a cleanup function directly; the router calls that hook before
+   rendering any next view (and when a 401 swaps in the sign-in screen). A
+   top-level `async` view CANNOT register cleanup — its Promise return value
+   is ignored and its EventSources/poll timers leak — so do async work
+   INSIDE the view and return the hook synchronously. Views that hold
+   EventSources or poll timers MUST return one — the dashboard does.
 
    XSS house rule (Task 10 pins it in the browser): dynamic values never
    reach innerHTML; every builder here is el()/textContent from ui.js.
@@ -190,10 +192,13 @@ function renderRoute() {
 /* #/server — the first-run/This-server checklist SKELETON. Task 7 replaces
    this whole view with the real page (rebuild, model change, diagnostics);
    this interim version only lights up the three setup facts the current
-   API can prove. */
-async function renderServer() {
+   API can prove. It obeys the cleanup contract itself: sync view, async
+   probe inside, a returned hook that stops the late probe from landing on
+   detached DOM (Task 2's noted minor, closed here for free). */
+function renderServer() {
   const view = document.getElementById("view");
   clear(view);
+  let alive = true;
   const panel = el("section", "panel");
   panel.appendChild(el("h1", "panel-title", "This server"));
 
@@ -217,18 +222,25 @@ async function renderServer() {
   // GET /api/server/model/list answers {"models":[…]} when the endpoint
   // speaks and {"manual":true} when it does not (unset or silent — the
   // route does not tell the two apart, and the line says only what the
-  // probe found).
-  let line = "The endpoint is not answering.";
-  let done = false;
-  try {
-    const data = await apiFetch("/api/server/model/list");
-    if (data && Array.isArray(data.models)) {
-      line = "Answers \u00b7 " + data.models.length + (data.models.length === 1 ? " model" : " models") + " listed.";
-      done = true;
-    }
-  } catch { /* unreachable daemon mid-render: leave the honest default */ }
-  modelRow.desc.textContent = line;
-  modelRow.dot.className = "status-dot " + (done ? "is-live" : "is-stopped");
+  // probe found). Async work stays INSIDE the sync view (cleanup contract).
+  (async () => {
+    let line = "The endpoint is not answering.";
+    let done = false;
+    try {
+      const data = await apiFetch("/api/server/model/list");
+      if (data && Array.isArray(data.models)) {
+        line = "Answers \u00b7 " + data.models.length + (data.models.length === 1 ? " model" : " models") + " listed.";
+        done = true;
+      }
+    } catch { /* unreachable daemon mid-render: leave the honest default */ }
+    if (!alive) return; // route changed mid-probe: the next view owns the DOM now
+    modelRow.desc.textContent = line;
+    modelRow.dot.className = "status-dot " + (done ? "is-live" : "is-stopped");
+  })();
+
+  return () => {
+    alive = false;
+  };
 }
 
 function checkRow(iconName, title, desc, done) {
