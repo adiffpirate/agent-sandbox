@@ -859,7 +859,7 @@ function all(sel){return Array.from(document.querySelectorAll(sel));}
 function matchEl(list,label,contains){return list.find(function(x){var t=norm(x.textContent);return contains?t.includes(label):t===label;});}
 function doClick(sel,label,contains){var el=matchEl(all(sel),label,contains);if(!el)return 'NOTFOUND:'+sel+':'+label;el.click();return 'OK';}
 function cardByTitle(title){return all('section.card').find(function(c){var t=c.querySelector('.card-title');return t&&norm(t.textContent)===title;});}
-function cardClick(title,label,contains){var c=cardByTitle(title);if(!c)return 'NOCARD:'+title;var el=matchEl(Array.from(c.querySelectorAll('button,a')),label,contains);if(!el)return 'NOBTN:'+title+':'+label;el.click();return 'OK';}
+function cardClick(title,label,contains){var c=cardByTitle(title);if(!c)return 'NOCARD:'+title;var el=matchEl(Array.from(c.querySelectorAll('button,a')),label,contains);if(!el)return 'NOBTN:'+title+':'+label;if(el.disabled)return 'DISABLED:'+title+':'+label+' (button exists but is disabled — the view is not ready; wait for a detail-rendered marker before clicking)';el.click();return 'OK';}
 function cardText(title){var c=cardByTitle(title);return c?norm(c.innerText):null;}
 function modalDo(label){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var el=matchEl(Array.from(m.querySelectorAll('button')),label,false);if(!el)return 'NOMODALBTN:'+label;el.click();return 'OK';}
 function modalText(){var m=document.querySelector('.modal');return m?norm(m.innerText):'';}
