@@ -5,13 +5,16 @@
    (js/views/first-run.js), the dashboard grid (js/views/dashboard.js),
    the five-step create wizard (js/views/wizard.js), the sandbox page
    (js/views/sandbox.js) and its files and logs sub-pages
-   (js/views/files.js, js/views/logs.js).
-   What is NOT here yet, by plan: the full This-server page (Task 7;
-   #/server rides the interim checklist skeleton meanwhile).
+   (js/views/files.js, js/views/logs.js), and the This-server page with its
+   rebuild dialog and Docker manager (js/views/server.js).
+   What is NOT here yet, by plan: the About card's update check (Task 8
+   wires the update engine to the placeholder that page shows today).
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
-   - #/server  this-server checklist skeleton (replaced by Task 7)
+   - #/server  this-server page (js/views/server.js): the six cards, the
+               rebuild dialog, the Docker image manager, the inline
+               long-action block for build/pull jobs
    - #/new     five-step create wizard (js/views/wizard.js)
    - #/s/<id>  sandbox page (js/views/sandbox.js); optional /files and
                /logs sub-hashes, id and sub passed to the view as
@@ -39,13 +42,14 @@
    reach innerHTML; every builder here is el()/textContent from ui.js.
 */
 
-import { apiFetch, getState, ApiError } from "/js/api.js";
+import { getState, ApiError } from "/js/api.js";
 import { el, svgIcon, clear } from "/js/ui.js";
 import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
 import { renderWizard } from "/js/views/wizard.js";
 import { renderSandbox } from "/js/views/sandbox.js";
+import { renderServer } from "/js/views/server.js";
 
 /* --------------------------- theme toggle ------------------------------ */
 /* auto follows the OS; light/dark pin it. Choice persists in localStorage
@@ -217,77 +221,6 @@ function renderRoute() {
   ctx.state = session;
   if (route.guest) mountResult(route.view(ctx, params));
   else mountResult(renderSignIn(ctx)); // hash stays put: the sign-in lands back on it
-}
-
-/* ---------------- interim views (replaced by their own tasks) ----------- */
-
-/* #/server — the first-run/This-server checklist SKELETON. Task 7 replaces
-   this whole view with the real page (rebuild, model change, diagnostics);
-   this interim version only lights up the three setup facts the current
-   API can prove. It obeys the cleanup contract itself: sync view, async
-   probe inside, a returned hook that stops the late probe from landing on
-   detached DOM (Task 2's noted minor, closed here for free). */
-function renderServer() {
-  const view = document.getElementById("view");
-  clear(view);
-  let alive = true;
-  const panel = el("section", "panel");
-  panel.appendChild(el("h1", "panel-title", "This server"));
-
-  const golden = (session && session.golden) || {};
-  panel.appendChild(checkRow("icon-cpu", "System image",
-    golden.present && golden.stamp
-      ? "Built " + golden.stamp.built + " \u00b7 OpenCode " + golden.stamp.opencode + " \u00b7 Hermes " + golden.stamp.hermes
-      : "Not built yet.",
-    golden.present));
-
-  const modelRow = checkRow("icon-plug", "The model", "Asking the endpoint\u2026", false);
-  panel.appendChild(modelRow.node);
-
-  panel.appendChild(checkRow("icon-key", "Household passphrase",
-    "Set.", true));
-
-  panel.appendChild(el("p", "panel-note",
-    "This is the setup checklist skeleton; the full This-server page arrives with a later task of this build."));
-  view.appendChild(panel);
-
-  // GET /api/server/model/list answers {"models":[…]} when the endpoint
-  // speaks and {"manual":true} when it does not (unset or silent — the
-  // route does not tell the two apart, and the line says only what the
-  // probe found). Async work stays INSIDE the sync view (cleanup contract).
-  (async () => {
-    let line = "The endpoint is not answering.";
-    let done = false;
-    try {
-      const data = await apiFetch("/api/server/model/list");
-      if (data && Array.isArray(data.models)) {
-        line = "Answers \u00b7 " + data.models.length + (data.models.length === 1 ? " model" : " models") + " listed.";
-        done = true;
-      }
-    } catch { /* unreachable daemon mid-render: leave the honest default */ }
-    if (!alive) return; // route changed mid-probe: the next view owns the DOM now
-    modelRow.desc.textContent = line;
-    modelRow.dot.className = "status-dot " + (done ? "is-live" : "is-stopped");
-  })();
-
-  return () => {
-    alive = false;
-  };
-}
-
-function checkRow(iconName, title, desc, done) {
-  const row = el("div", "card-row");
-  const tile = el("span", "icon-tile");
-  tile.appendChild(svgIcon(iconName));
-  row.appendChild(tile);
-  const body = el("span", "card-row-body");
-  body.appendChild(el("span", "card-title", title));
-  const descNode = el("span", "card-desc", desc);
-  body.appendChild(descNode);
-  row.appendChild(body);
-  const dot = el("span", "status-dot " + (done ? "is-live" : "is-stopped"));
-  row.appendChild(dot);
-  return { node: row, desc: descNode, dot };
 }
 
 /* Unreachable daemon (network error, not 401): state cannot be known. */

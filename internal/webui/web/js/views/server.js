@@ -1,0 +1,935 @@
+/* server.js — the #/server This-server page (Plan C Task 7): the six cards,
+   the Rebuild dialog, the Docker image manager, the model change dialog, the
+   passphrase change dialog, and the inline long-action block.
+
+   Card inventory, order and one-liners are BINDING copy from the mockup
+   digest §This server (ground truth: this-server.html): System image · The
+   model · Docker images · Household passphrase · Health & diagnostics ·
+   About & updates — each the same icon-card anatomy as the sandbox page
+   (36px tile + title/desc + outline actions), never orange (this page has no
+   primary filled action; the digest's "orange once per screen" means the
+   dashboard's Open).
+
+   First-run checklist (spec Goals: "the 'This server' page doubles as the
+   setup checklist"): cards never disappear. A card whose fact is not set yet
+   renders muted with a hollow dot and says what is missing, so a fresh
+   machine reads the page top-down as the order of work (image → model →
+   images → passphrase → health), and each card lights up (filled dot, real
+   values) as its prerequisite is met.
+
+   Data flow (same pattern as the dashboard and the sandbox page, per plan
+   decision 2 — and the cleanup contract from app.js):
+   - GET /api/state is the job truth (state.jobs, running only): a job with an
+     EMPTY sandboxId is server-wide (kind build/pull) and gets the digest's
+     long-action block inline on this page — header, progress bar, step
+     caption with the binding "usually takes 15–25 minutes…" duration for a
+     rebuild, and the mono log tail — followed over SSE and re-attached on
+     reload purely from state.jobs. There is no cancel route for a build or a
+     pull, so the block says honestly that it cannot be cancelled rather than
+     showing the mockup's Cancel affordance.
+   - GET /api/server/diagnostics (prereqs, golden stamp, disk, RAM, version),
+     GET /api/server/model (host, port, keySet — never the key), GET
+     /api/server/docker/images ({"available":…, "images":[…]}), GET
+     /api/server/model/list (the endpoint probe) feed the cards.
+   - POST /api/server/build answers 409 sandboxes_running naming the running
+     sandboxes unless stopAll is sent: the dialog surfaces that sentence
+     verbatim and reveals the second verb "Stop them and rebuild" (spec:
+     "refuses while any sandbox runs, after offering to stop them"). A 409
+     job_running — another global job, or a sandbox job holding the barrier —
+     surfaces its sentence the same way.
+   - POST /api/server/change-passphrase {current, next}: verified against the
+     stored hash; the caller's own session survives, every other browser's
+     session is revoked, and the card states exactly that.
+   - POST /api/server/model REPLACES the endpoint key wholesale, so an empty
+     key field CLEARS a key that is set (pinned by TestModelSaveEmptyKeyClears
+     in internal/api). The dialog cannot read the key back — the panel never
+     ships it to the browser — so the dialog says plainly what an empty field
+     does.
+   - The Rebuild dialog's advanced section edits the agent version pins. The
+     server accepts both spellings per field (internal/api buildPins):
+     opencode_pin/openCodePin, opencode_target/openCodeTarget,
+     hermes_pin/hermesPin, hermes_webui_pin/hermesWebuiPin. We send the
+     camelCase ones, and ONLY the fields the operator typed: an omitted field
+     keeps the configured pin, while an explicit "" clears it for that build.
+     Pins are per-build and are never persisted.
+
+   XSS house rule as everywhere: version strings, pin values, image names,
+   prereq names/help, sandbox names in the 409 sentence and every server
+   error message enter the DOM through el()/textContent only.
+*/
+
+import { apiFetch, getState, startJob, jobEventSource, ApiError } from "/js/api.js";
+import { el, svgIcon, clear, openModal, toast } from "/js/ui.js";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// The digest's long-action header words, and the done words for the toast
+// (same word through flow and toast).
+const JOB_HEAD = {
+  build: "Rebuilding system image",
+  pull: "Pulling a Docker image",
+};
+const JOB_DONE = {
+  build: "System image rebuilt.",
+  pull: "Docker image pulled.",
+};
+// Sandbox-owned jobs, for the honest "what else is happening here" strip.
+const SANDBOX_WORDS = {
+  create: "Setting up",
+  start: "Starting",
+  stop: "Stopping",
+  restart: "Restarting",
+  reset: "Resetting",
+  delete: "Deleting",
+  "rotate-password": "Changing the password",
+  restore: "Restoring",
+};
+
+// The API's availability sentence for a server with no Docker daemon, kept in
+// sync with internal/api dockerAbsentSentence (its contract wording).
+const DOCKER_ABSENT = "this server has no Docker daemon running \u2014 the Docker add-on needs it.";
+
+function errorLine() {
+  const line = el("p", "error-line");
+  line.hidden = true;
+  line.setAttribute("role", "alert");
+  return line;
+}
+
+function statusLine() {
+  const line = el("p", "result-line is-muted");
+  line.hidden = true;
+  line.setAttribute("role", "status");
+  return line;
+}
+
+function button(label, variant) {
+  const node = el("button", "btn " + variant, label);
+  node.type = "button";
+  return node;
+}
+
+// field builds one labelled input. A password input is never handed a stored
+// value, because the panel never reads a secret back.
+function field(labelText, type, placeholder) {
+  const node = el("label", "field");
+  node.appendChild(el("span", "field-label", labelText));
+  const input = document.createElement("input");
+  input.type = type;
+  input.autocomplete = "off";
+  if (placeholder) input.placeholder = placeholder;
+  node.appendChild(input);
+  return { node, input };
+}
+
+function checkbox(labelText, checked) {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  const label = el("label", "img-row");
+  label.appendChild(input);
+  label.appendChild(el("span", null, labelText));
+  return { label, input };
+}
+
+// humanDate turns the stamp's built= value into a readable date. The Go
+// builder writes RFC3339; if a value does not parse we show it verbatim —
+// an odd string from the stamp file beats a wrong pretty one.
+function humanDate(raw) {
+  if (!raw) return "";
+  const when = new Date(raw);
+  if (Number.isNaN(when.getTime())) return raw;
+  return MONTHS[when.getUTCMonth()] + " " + when.getUTCDate() + ", " + when.getUTCFullYear();
+}
+
+// mb reads megabytes the way an operator counts them: gigabytes with one
+// decimal above 1 GB, megabytes below.
+function mb(total) {
+  if (typeof total !== "number" || !Number.isFinite(total)) return "?";
+  if (Math.abs(total) >= 1024) {
+    const gb = total / 1024;
+    return (gb >= 10 ? Math.round(gb) : Math.round(gb * 10) / 10) + " GB";
+  }
+  return Math.round(total) + " MB";
+}
+
+function message(err) {
+  return err instanceof ApiError ? err.message : "Could not reach the server.";
+}
+
+export function renderServer(ctx) {
+  const view = document.getElementById("view");
+  clear(view);
+
+  let alive = true; // route-epoch guard: late arrivals die with the view
+  const sources = []; // live EventSource handles (all closed by cleanup)
+  let pollTimer = null; // 5s belt while any job runs
+
+  let state = ctx.state || { sandboxes: [], jobs: [] }; // GET /api/state DTO
+  let diag = null; // GET /api/server/diagnostics DTO
+  let endpoint = null; // GET /api/server/model DTO {modelHost, modelPort, keySet}
+  let catalog = null; // GET /api/server/docker/images DTO
+  let probe = null; // {answered, text}: the model/list verdict
+  let probing = false;
+  let modelLine = null; // {kind, text}: the last Test result
+  let passLine = null; // {kind, text}: the last passphrase-change result
+  let catalogLoading = false;
+
+  function cleanup() {
+    alive = false;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    for (const es of sources) es.close();
+    sources.length = 0;
+  }
+
+  /* ------------------------------ loading ------------------------------ */
+  // One re-read of state, then a full re-render: the single source of truth
+  // after any job event, any 409 surfacing, or the 5s belt.
+  async function loadState() {
+    if (!alive) return;
+    try {
+      const st = await getState();
+      if (!alive) return;
+      ctx.setState(st);
+      state = st;
+      render();
+    } catch {
+      // 401 already swapped the shell to sign-in; other errors: the next
+      // belt round or the next navigation tries again.
+    }
+  }
+
+  async function loadDetails() {
+    if (!alive) return;
+    try {
+      const [d, ep] = await Promise.all([
+        apiFetch("/api/server/diagnostics"),
+        apiFetch("/api/server/model"),
+      ]);
+      if (!alive) return;
+      diag = d;
+      endpoint = ep;
+      render();
+    } catch {
+      // The cards keep their honest "not read yet" lines; the belt or a
+      // navigation retries.
+    }
+  }
+
+  async function loadCatalog() {
+    if (catalogLoading) return;
+    catalogLoading = true;
+    try {
+      const data = await apiFetch("/api/server/docker/images");
+      if (alive) catalog = data || { available: false, error: DOCKER_ABSENT };
+    } catch (err) {
+      if (alive) catalog = { available: false, error: message(err) };
+    }
+    catalogLoading = false;
+    if (alive) render();
+  }
+
+  // The model/list probe answers {"models":[…]} when the endpoint speaks and
+  // {"manual":true} when it does not (unset or silent — the route does not
+  // tell the two apart, so the line says only what the probe found).
+  async function loadProbe() {
+    if (probing) return;
+    probing = true;
+    let verdict;
+    try {
+      const data = await apiFetch("/api/server/model/list");
+      if (data && Array.isArray(data.models)) {
+        const n = data.models.length;
+        verdict = { answered: true, text: "Answers \u00b7 " + n + (n === 1 ? " model" : " models") + " listed." };
+      } else {
+        verdict = { answered: false, text: "The endpoint is not answering." };
+      }
+    } catch {
+      verdict = { answered: false, text: "The endpoint is not answering." };
+    }
+    probing = false;
+    if (!alive) return;
+    probe = verdict;
+    render();
+  }
+
+  /* -------------------------- long-action block ------------------------- */
+  /* The digest's long-action pattern, mounted inline (not in a modal):
+     header + progress bar + step caption + mono log tail. */
+  function jobBlock(job) {
+    const block = el("div", "job-strip srv-job");
+    block.appendChild(el("h2", "card-title", JOB_HEAD[job.kind] || "Working"));
+    const caption = el("p", "panel-note");
+    block.appendChild(caption);
+    const bar = el("div", "progress");
+    const fill = el("div", "progress-fill");
+    fill.style.width = "0%";
+    bar.appendChild(fill);
+    block.appendChild(bar);
+    block.appendChild(el("p", "panel-note",
+      "You can leave this page; it keeps working." +
+      (job.kind === "build" ? " A rebuild cannot be cancelled once it starts." : "")));
+    block.appendChild(el("p", "panel-note",
+      "Sandboxes cannot start or stop until it finishes."));
+    const log = el("div", "log-block srv-job-log");
+    log.hidden = true;
+    block.appendChild(log);
+    follow(job, { caption, fill, log, kind: job.kind });
+    return block;
+  }
+
+  // Follow one job over SSE; on a terminal status close the stream (an open
+  // EventSource auto-reconnects and would loop on terminal frames), say what
+  // happened, and re-read the truth.
+  function follow(job, nodes) {
+    const es = jobEventSource(job.id);
+    sources.push(es);
+    es.onmessage = (event) => {
+      if (!alive) return;
+      let snap;
+      try {
+        snap = JSON.parse(event.data);
+      } catch {
+        return; // never act on a frame we cannot read
+      }
+      if (nodes) paintSnapshot(snap, nodes);
+      if (snap.status && snap.status !== "running") {
+        es.close();
+        if (snap.status === "error") {
+          toast(snap.error || "The server reported an error while working.");
+        } else if (JOB_DONE[job.kind]) {
+          toast(JOB_DONE[job.kind]);
+        }
+        loadState();
+        if (job.kind === "pull") {
+          catalog = null;
+          loadCatalog(); // the pool changed
+        }
+      }
+    };
+    // es.onerror stays unwired: EventSource reconnects, Subscribe replays the
+    // latest snapshot, and the 5s belt is the backstop.
+  }
+
+  function paintSnapshot(snap, nodes) {
+    const steps = snap.steps || [];
+    const total = Math.max(1, steps.length);
+    nodes.fill.style.width =
+      (snap.percent > 0 ? snap.percent : Math.round(((snap.step || 0) / total) * 100)) + "%";
+    const last = steps.length ? steps[steps.length - 1] : "";
+    nodes.caption.textContent = (snap.step || 0) > 0
+      ? "Step " + snap.step + " of " + total + ": " + last +
+        (nodes.kind === "build" ? " \u2014 usually takes 15\u201325 minutes." : ".")
+      : "\u2026";
+    nodes.log.textContent = (snap.logs || []).join("\n");
+    nodes.log.hidden = !snap.logs || snap.logs.length === 0;
+    nodes.log.scrollTop = nodes.log.scrollHeight;
+  }
+
+  /* ------------------------------- verbs ------------------------------- */
+  // Every job POST ends the same way: the refusal sentence (the 409s
+  // included) stays in the dialog, acceptance closes it and lets the inline
+  // block narrate the job.
+  async function runJob(dialog, path, body, line, buttons) {
+    for (const b of buttons) b.disabled = true;
+    try {
+      await startJob(path, body);
+      if (!alive) return;
+      dialog.close();
+      loadState();
+    } catch (err) {
+      for (const b of buttons) b.disabled = false;
+      line.textContent = message(err);
+      line.hidden = false;
+      loadState(); // our picture may be stale: converge on who owns a job
+      return err;
+    }
+    return null;
+  }
+
+  /* ----------------------------- the cards ----------------------------- */
+  function mgmtCard({ icon, title, desc, descClass = "", dot = null, chips = null, extra = null, actions = [] }) {
+    const card = el("section", "card mgmt-card");
+    const tile = el("span", "icon-tile");
+    tile.appendChild(svgIcon(icon));
+    card.appendChild(tile);
+    const body = el("div", "card-row-body");
+    body.appendChild(el("span", "card-title", title));
+    const descNode = el("span", "card-desc" + (descClass ? " " + descClass : ""), desc);
+    body.appendChild(descNode);
+    if (chips) body.appendChild(chips);
+    if (extra) body.appendChild(extra);
+    card.appendChild(body);
+    for (const action of actions) card.appendChild(action);
+    if (dot) card.appendChild(el("span", "status-dot " + dot));
+    return { card, descNode };
+  }
+
+  function actionButton(label, onClick, busy) {
+    const node = button(label, "btn-outline");
+    if (busy) node.disabled = true;
+    node.addEventListener("click", onClick);
+    return node;
+  }
+
+  // The checklist signal: a filled dot is set, a hollow one is not yet.
+  const doneDot = (ok) => (ok ? "is-live" : "is-stopped");
+
+  function serverJobRunning() {
+    return (state.jobs || []).some((j) => !j.sandboxId);
+  }
+
+  function golden() {
+    return (diag && diag.golden) || (state && state.golden) || {};
+  }
+
+  function systemImageCard() {
+    const goldenState = golden();
+    const stamp = goldenState.stamp || null;
+    const built = goldenState.present && stamp;
+    const parts = [];
+    if (built) parts.push("Built " + humanDate(stamp.built));
+    if (built && stamp.opencode) parts.push("OpenCode " + stamp.opencode);
+    if (built && stamp.hermes) parts.push("Hermes " + stamp.hermes);
+    const extra = el("div");
+    if (!goldenState.present) {
+      extra.appendChild(el("p", "panel-note",
+        "No system image yet \u2014 a sandbox cannot start until one is built. A build takes 15\u201325 minutes."));
+    } else if (!stamp) {
+      // The server says an image exists but could not read its provenance.
+      extra.appendChild(el("p", "panel-note", "The build stamp file could not be read."));
+    } else if (stamp.built && humanDate(stamp.built) === stamp.built) {
+      // Not a date we can read: say which string the server gave us.
+      extra.appendChild(el("p", "panel-note", "The build date is recorded as \u201c" + stamp.built + "\u201d."));
+    }
+    return mgmtCard({
+      icon: "cpu",
+      title: "System image",
+      desc: built ? parts.join(" \u00b7 ")
+        : goldenState.present ? "System image present \u2014 its build record could not be read." : "No system image yet.",
+      dot: doneDot(!!goldenState.present),
+      extra,
+      actions: [actionButton("Rebuild", () => rebuildDialog(), serverJobRunning())],
+    }).card;
+  }
+
+  function modelCard() {
+    const ep = endpoint;
+    const host = ep && ep.modelHost ? ep.modelHost : "";
+    const port = ep && ep.modelPort ? ep.modelPort : 0;
+    const set = !!(host && port);
+    const chips = ep && ep.keySet ? chipBox(["key set"]) : null;
+    const extra = el("div");
+    const probeLine = statusLine();
+    if (probe) {
+      probeLine.className = "result-line " + (probe.answered ? "is-ok" : "is-muted");
+      probeLine.textContent = probing ? "Asking the model endpoint\u2026" : probe.text;
+      probeLine.hidden = false;
+    } else {
+      probeLine.textContent = "Asking the model endpoint\u2026";
+      probeLine.hidden = false;
+    }
+    extra.appendChild(probeLine);
+    if (modelLine) {
+      const line = el("p", "result-line " + modelLine.kind, modelLine.text);
+      line.setAttribute("role", "status");
+      extra.appendChild(line);
+    }
+    return mgmtCard({
+      icon: "plug",
+      title: "The model",
+      desc: set ? host + ":" + port : "No model endpoint set yet.",
+      dot: doneDot(set),
+      chips,
+      extra,
+      actions: [
+        actionButton("Test", async () => {
+          modelLine = { kind: "is-muted", text: "Testing the saved endpoint\u2026" };
+          render();
+          try {
+            await apiFetch("/api/server/model/test", { method: "POST" });
+            modelLine = { kind: "is-ok", text: "Reached the model endpoint." };
+          } catch (err) {
+            modelLine = { kind: "is-bad", text: message(err) };
+          }
+          if (!alive) return;
+          probe = null;
+          loadProbe();
+        }, !set),
+        actionButton("Change", () => modelDialog(), false),
+      ],
+    }).card;
+  }
+
+  function dockerCard() {
+    let desc = "Reading the server\u2019s image list\u2026";
+    let ok = false;
+    if (catalog) {
+      if (catalog.available) {
+        const n = (catalog.images || []).length;
+        desc = n === 0 ? "No images on this server yet." : n + (n === 1 ? " image" : " images") + " available for sandboxes";
+        ok = n > 0;
+      } else {
+        desc = catalog.error || DOCKER_ABSENT;
+      }
+    }
+    return mgmtCard({
+      icon: "whale",
+      title: "Docker images",
+      desc,
+      dot: catalog ? doneDot(ok) : null,
+      actions: [actionButton("Manage", () => dockerDialog(), false)],
+    }).card;
+  }
+
+  function passphraseCard() {
+    const extra = el("div");
+    if (passLine) {
+      const line = el("p", "result-line " + passLine.kind, passLine.text);
+      line.setAttribute("role", "status");
+      extra.appendChild(line);
+    }
+    return mgmtCard({
+      icon: "key",
+      title: "Household passphrase",
+      desc: "The one password for this page",
+      dot: doneDot(true), // this page is behind it: it is always set here
+      extra,
+      actions: [actionButton("Change", () => passphraseDialog(), false)],
+    }).card;
+  }
+
+  // The prereq rows split three ways: everything, the failures that matter
+  // (advisory failures like docker are optional: only the add-on needs it).
+  function prereqRows() {
+    const rows = (diag && diag.prereqs) || [];
+    return {
+      all: rows,
+      failing: rows.filter((row) => !row.ok && !row.advisory),
+      advisory: rows.filter((row) => !row.ok && row.advisory),
+    };
+  }
+
+  function healthCard() {
+    if (!diag) {
+      return mgmtCard({
+        icon: "list",
+        title: "Health & diagnostics",
+        desc: "Reading the server\u2019s report\u2026",
+        actions: [actionButton("Details", () => detailsDialog(), false)],
+      }).card;
+    }
+    const rows = prereqRows();
+    const kvm = rows.all.find((row) => row.name === "/dev/kvm");
+    const green = rows.failing.length === 0;
+    const desc = green
+      ? "All good \u2014 " + (kvm && kvm.ok ? "KVM, " : "") +
+        "disk " + mb(diag.diskFreeMB) + " free, RAM " + mb(diag.memAvailableMB) + " free"
+      : rows.failing.length + (rows.failing.length === 1 ? " check" : " checks") + " not ready";
+    const extra = el("div");
+    for (const row of rows.failing) {
+      extra.appendChild(el("p", "card-problem", row.name + " \u2014 " + row.help));
+    }
+    if (green && rows.advisory.length) {
+      extra.appendChild(el("p", "panel-note",
+        rows.advisory.map((row) => row.name).join(", ") + " not found (optional)."));
+    }
+    return mgmtCard({
+      icon: "list",
+      title: "Health & diagnostics",
+      desc,
+      descClass: green ? "is-ok" : "is-bad",
+      dot: doneDot(green),
+      extra,
+      actions: [actionButton("Details", () => detailsDialog(), false)],
+    }).card;
+  }
+
+  function aboutCard() {
+    const version = diag && diag.version ? diag.version : "unknown";
+    const extra = el("div");
+    extra.appendChild(el("p", "panel-note", "Updates arrive with the next release of the app."));
+    const check = button("Check", "btn-outline");
+    check.disabled = true;
+    return mgmtCard({
+      icon: "info",
+      title: "About & updates",
+      desc: "app " + version,
+      extra,
+      actions: [check],
+    }).card;
+  }
+
+  function chipBox(labels) {
+    const box = el("div", "chip-list");
+    for (const label of labels) box.appendChild(el("span", "chip-item", label));
+    return box;
+  }
+
+  /* ------------------------------- modals ------------------------------ */
+  /* Rebuild: the spec §Rebuild semantics in the operator's own words, the
+     backup-first checkbox (default ON), and the pins advanced section. The
+     wipe sentence describes exactly what runBuild does: it stops every
+     sandbox, builds a new image, and then erases each sandbox's session
+     image and UEFI vars — folders, settings and passwords untouched. */
+  function rebuildDialog() {
+    const stamp = golden().stamp || null;
+    const line = errorLine();
+    const backup = checkbox("Back up every sandbox\u2019s assistant home first", true);
+    const pins = {
+      opencode: field("OpenCode version", "text", "keep what is configured"),
+      hermes: field("Hermes version", "text", "keep what is configured"),
+      webui: field("hermes-webui version", "text", "keep what is configured"),
+    };
+    const advanced = el("details", "advanced");
+    advanced.appendChild(el("summary", null, "Agent version pins for this build"));
+    advanced.appendChild(el("p", "panel-note",
+      "Only this build uses what you type here. What is configured stays configured."));
+    if (stamp) {
+      const last = [];
+      if (stamp.opencode) last.push("OpenCode " + stamp.opencode);
+      if (stamp.hermes) last.push("Hermes " + stamp.hermes);
+      if (last.length) advanced.appendChild(el("p", "panel-note", "The image now installed uses " + last.join(" \u00b7 ") + "."));
+    }
+    for (const entry of [pins.opencode, pins.hermes, pins.webui]) advanced.appendChild(entry.node);
+
+    let dialog = null;
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => dialog.close());
+    // The second verb the spec asks for ("refuses while any sandbox runs,
+    // after offering to stop them"): both stay hidden until the server
+    // refuses, and the server's own sentence (which names the sandboxes)
+    // stays visible in `line` as the reason.
+    const stopThem = button("Stop them and rebuild", "btn-danger-outline");
+    stopThem.hidden = true;
+    const offer = el("p", "panel-note", "Choose \u201cStop them and rebuild\u201d to stop them and carry on.");
+    offer.hidden = true;
+    const go = button("Rebuild", "btn-danger-outline");
+
+    const body = [
+      el("p", "card-desc", "Every sandbox starts fresh from the new image on its next start."),
+      el("p", "panel-note",
+        "Each sandbox\u2019s VM working state \u2014 the assistants\u2019 in-VM homes and memory included \u2014 is replaced. Shared folders, settings and passwords are untouched."),
+      backup.label,
+      el("p", "panel-note", "The backup holds the assistant\u2019s own files, not your folder. The three newest backups are kept."),
+      el("p", "panel-note", "Every sandbox is stopped while the image builds. It takes 15\u201325 minutes."),
+      advanced,
+      line,
+      offer,
+    ];
+
+    function buildBody(all) {
+      const pinsBody = {};
+      const typed = [
+        ["openCodePin", pins.opencode.input.value],
+        ["hermesPin", pins.hermes.input.value],
+        ["hermesWebuiPin", pins.webui.input.value],
+      ];
+      for (const [name, value] of typed) {
+        // An omitted field keeps the configured pin; sending "" would clear
+        // it for this build (internal/api buildPins), so blank fields stay out.
+        if (value.trim() !== "") pinsBody[name] = value.trim();
+      }
+      return { pins: pinsBody, backupFirst: backup.input.checked, stopAll: all };
+    }
+
+    go.addEventListener("click", async () => {
+      const err = await runJob(dialog, "/api/server/build", buildBody(false), line, [go, stopThem]);
+      if (err instanceof ApiError && err.code === "sandboxes_running") {
+        // The refusal sentence names the running sandboxes; the verb that
+        // fixes it appears next to it.
+        stopThem.hidden = false;
+        offer.hidden = false;
+        stopThem.focus();
+      }
+    });
+    stopThem.addEventListener("click", () =>
+      runJob(dialog, "/api/server/build", buildBody(true), line, [go, stopThem]));
+
+    dialog = openModal({ title: "Rebuild the system image", variant: "card-red", body, actions: [cancel, stopThem, go] });
+  }
+
+  function modelDialog() {
+    const ep = endpoint || {};
+    const host = field("Host", "text", "192.168.1.20");
+    host.input.value = ep.modelHost || "";
+    host.input.autocomplete = "on";
+    const port = field("Port", "text", "8000");
+    port.input.value = ep.modelPort ? String(ep.modelPort) : "";
+    port.input.inputMode = "numeric";
+    const key = field("API key", "password", "");
+    key.input.autocomplete = "new-password"; // never re-populated
+    const line = errorLine();
+    const body = [
+      el("p", "card-desc", "The OpenAI-compatible server every sandbox\u2019s assistant talks to."),
+      host.node,
+      port.node,
+      key.node,
+      el("p", "panel-note",
+        "The panel never reads the key back, so this field starts empty. Saving with it empty stores no key" +
+        (ep.keySet ? " \u2014 a key is set now, so type it again to keep it." : ".")),
+      line,
+    ];
+    let dialog = null;
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => dialog.close());
+    const save = button("Save", "btn-outline");
+    // The POST replaces the key wholesale (saveModel), and the panel cannot
+    // read a set key back to hand it over untouched — so leaving the field
+    // empty means "no key". That is worth one deliberate confirmation
+    // instead of one accidental click.
+    let armedToClear = false;
+    save.addEventListener("click", async () => {
+      if (ep.keySet && key.input.value === "" && !armedToClear) {
+        armedToClear = true;
+        line.textContent = "No key typed, and a key is set now. Saving clears it. Press Save again to confirm.";
+        line.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      try {
+        await apiFetch("/api/server/model", {
+          method: "POST",
+          body: {
+            host: host.input.value.trim(),
+            port: Number(port.input.value) || 0, // 0 -> the server's own port refusal
+            key: key.input.value,
+          },
+        });
+        if (!alive) return;
+        dialog.close();
+        toast("Model endpoint saved.");
+        probe = null;
+        modelLine = null;
+        loadDetails();
+        loadProbe();
+      } catch (err) {
+        save.disabled = false;
+        line.textContent = message(err);
+        line.hidden = false;
+      }
+    });
+    dialog = openModal({ title: "The model", body, actions: [cancel, save] });
+  }
+
+  function passphraseDialog() {
+    const current = field("Current passphrase", "password", "");
+    current.input.autocomplete = "current-password";
+    const next = field("New passphrase", "password", "");
+    next.input.autocomplete = "new-password";
+    const repeat = field("Repeat new passphrase", "password", "");
+    repeat.input.autocomplete = "new-password";
+    const line = errorLine();
+    const body = [
+      el("p", "card-desc", "The one password for this page"),
+      el("p", "panel-note", "Everyone who knows it manages every sandbox on this server."),
+      current.node,
+      next.node,
+      repeat.node,
+      el("p", "panel-note",
+        "This page stays signed in. Every other browser has to sign in again with the new passphrase."),
+      line,
+    ];
+    let dialog = null;
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => dialog.close());
+    const save = button("Change", "btn-outline");
+    async function change() {
+      line.hidden = true;
+      if (next.input.value !== repeat.input.value) {
+        line.textContent = "The two passphrases do not match.";
+        line.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      try {
+        await apiFetch("/api/server/change-passphrase", {
+          method: "POST",
+          body: { current: current.input.value, next: next.input.value },
+        });
+        if (!alive) return;
+        dialog.close();
+        passLine = {
+          kind: "is-ok",
+          text: "Passphrase changed. This page stays signed in; every other browser has to sign in again.",
+        };
+        toast("Passphrase changed.");
+        render();
+      } catch (err) {
+        save.disabled = false;
+        line.textContent = message(err);
+        line.hidden = false;
+      }
+    }
+    save.addEventListener("click", change);
+    for (const entry of [current, next, repeat]) {
+      entry.input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") change();
+      });
+    }
+    dialog = openModal({ title: "Household passphrase", body, actions: [cancel, save] });
+  }
+
+  function dockerDialog() {
+    const line = errorLine();
+    const image = field("Image name", "text", "python:3.12");
+    const pool = el("div"); // the catalog part, redrawn when the probe lands
+
+    function catalogRows() {
+      const box = el("div", "addon-picker");
+      if (!catalog) {
+        box.appendChild(el("p", "panel-note", "Reading the server\u2019s image list\u2026"));
+        return box;
+      }
+      if (!catalog.available) {
+        // The API's contract sentence, verbatim.
+        box.appendChild(el("p", "result-line is-muted", catalog.error || DOCKER_ABSENT));
+        return box;
+      }
+      if (!catalog.images || catalog.images.length === 0) {
+        box.appendChild(el("p", "panel-note", "No images on this server yet. Pull one by name below."));
+        return box;
+      }
+      const list = el("div", "img-list");
+      for (const img of catalog.images) {
+        const row = el("div", "img-row");
+        row.appendChild(el("span", "img-name", img.name));
+        row.appendChild(el("span", "img-size", img.size || ""));
+        list.appendChild(row);
+      }
+      box.appendChild(list);
+      return box;
+    }
+
+    function paint() {
+      if (!dialog || !dialog.node.isConnected) return; // the probe can land late
+      clear(pool);
+      pool.appendChild(catalogRows());
+    }
+
+    const pullRow = el("div", "wiz-inline");
+    pullRow.appendChild(image.node);
+    const pull = button("Pull", "btn-outline");
+    pullRow.appendChild(pull);
+
+    pull.addEventListener("click", async () => {
+      const name = image.input.value.trim();
+      if (name === "") {
+        line.textContent = "Type an image name first, for example python:3.12.";
+        line.hidden = false;
+        return;
+      }
+      await runJob(dialog, "/api/server/docker/pull", { image: name }, line, [pull]);
+      // Accepted: the dialog is closed and the page's block narrates the
+      // pull, whose end re-reads the catalog. Refused: the sentence stays
+      // here, and the catalog we show may be stale, so re-read it too.
+      catalog = null;
+      loadCatalog();
+    });
+
+    let dialog = null;
+    const close = button("Close", "btn-outline");
+    close.addEventListener("click", () => dialog.close());
+    dialog = openModal({
+      title: "Docker images",
+      body: [
+        el("p", "card-desc", "The images on this server a sandbox\u2019s Docker add-on can pick from."),
+        pool,
+        pullRow,
+        el("p", "panel-note",
+          "A pull runs here on the server. While it runs, a rebuild cannot start and sandboxes cannot start or stop."),
+        el("p", "panel-note", "Docker on the host is root-equivalent: an image a sandbox is given runs with the server\u2019s Docker privileges."),
+        line,
+      ],
+      actions: [close],
+    });
+    paint();
+    if (!catalog && !catalogLoading) loadCatalog();
+  }
+
+  function detailsDialog() {
+    const rows = prereqRows();
+    const body = [];
+    if (!diag) {
+      body.push(el("p", "panel-note", "The server\u2019s report has not been read yet. Close and open this again."));
+    } else {
+      body.push(el("p", "card-desc",
+        "disk " + mb(diag.diskFreeMB) + " free \u00b7 RAM " + mb(diag.memAvailableMB) + " free \u00b7 app " + (diag.version || "unknown")));
+      for (const row of rows.all) {
+        const entry = el("div", "detail-row");
+        entry.appendChild(el("span", "detail-name", row.name));
+        entry.appendChild(el("span", "detail-state " + (row.ok ? "is-ok" : "is-bad"),
+          row.ok ? "ok" : (row.advisory ? "not found (optional)" : "missing")));
+        if (!row.ok) entry.appendChild(el("span", "detail-help", row.help));
+        body.push(entry);
+      }
+      body.push(el("p", "panel-note",
+        "Optional rows are advice: only the Docker add-on needs docker. Everything else is needed to build the system image and run a sandbox."));
+    }
+    let dialog = null;
+    const close = button("Close", "btn-outline");
+    close.addEventListener("click", () => dialog.close());
+    dialog = openModal({ title: "Health & diagnostics", body, actions: [close] });
+  }
+
+  /* ------------------------------- render ------------------------------ */
+  function render() {
+    if (!alive) return;
+    clear(view);
+    for (const es of sources) es.close();
+    sources.length = 0;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+
+    const head = el("div", "srv-head");
+    head.appendChild(el("h1", "srv-title", "This server"));
+    view.appendChild(head);
+
+    const jobs = state.jobs || [];
+
+    // Server-wide jobs (empty sandboxId) get the digest's long-action block,
+    // mounted inline: reload or navigate back and it re-attaches purely from
+    // state.jobs.
+    for (const job of jobs) {
+      if (job.sandboxId) continue;
+      view.appendChild(jobBlock(job));
+    }
+
+    // Someone else's sandbox job still occupies the machine: say so quietly.
+    for (const job of jobs) {
+      if (!job.sandboxId) continue;
+      const sb = (state.sandboxes || []).find((entry) => entry.id === job.sandboxId);
+      const strip = el("div", "job-strip");
+      strip.appendChild(el("p", null,
+        (SANDBOX_WORDS[job.kind] || "Working") + (sb ? " " + sb.name : "") + "\u2026"));
+      strip.appendChild(el("p", "panel-note",
+        "The server is busy: a rebuild or a pull waits for it to finish."));
+      view.appendChild(strip);
+      follow(job, null);
+    }
+
+    const cards = el("div", "mgmt");
+    cards.appendChild(systemImageCard());
+    cards.appendChild(modelCard());
+    cards.appendChild(dockerCard());
+    cards.appendChild(passphraseCard());
+    cards.appendChild(healthCard());
+    cards.appendChild(aboutCard());
+    view.appendChild(cards);
+
+    if (jobs.length) pollTimer = setTimeout(loadState, 5000); // the belt
+  }
+
+  // First paint from whatever the shell already has, then the server's truth.
+  render();
+  loadState();
+  loadDetails();
+  loadCatalog();
+  loadProbe();
+  return cleanup;
+}
