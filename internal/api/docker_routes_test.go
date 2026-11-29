@@ -157,7 +157,7 @@ func TestDockerImagesReportsMissingDaemon(t *testing.T) {
 		if got.Available {
 			t.Errorf("available = true with an unreachable daemon: %s", rec.Body)
 		}
-		if got.Error != dockerAbsentSentence {
+		if got.Error != wantDockerAbsentSentence {
 			t.Errorf("error = %q, want the exact gate sentence", got.Error)
 		}
 	})
