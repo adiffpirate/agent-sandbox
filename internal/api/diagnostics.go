@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"syscall"
+	"time"
 )
 
 // prereqDTO is the stable, lower-case JSON shape of a prerequisite row.
@@ -20,10 +21,22 @@ type diagnosticsResponse struct {
 	Sessions       int         `json:"sessions"`
 	DiskFreeMB     int64       `json:"diskFreeMB"`
 	MemAvailableMB int         `json:"memAvailableMB"`
-	// Version echoes the package-level build stamp. The update channel is
-	// deliberately not exposed here yet: the update engine is added by
-	// Task 8, and until then there is no channel to report.
+	// Version echoes the package-level build stamp.
 	Version string `json:"version"`
+	// Update is the About card's version verdict (Task 8): always present,
+	// with latest/checkedAt filled only after a successful check job.
+	Update updateStateDTO `json:"update"`
+}
+
+// updateStateDTO is the additive "update" section of the diagnostics DTO.
+// current is always this daemon's build stamp; latest and checkedAt stay
+// omitted until a check has succeeded (an update is never claimed on
+// evidence the panel has not seen).
+type updateStateDTO struct {
+	Current   string `json:"current"`
+	Latest    string `json:"latest,omitempty"`
+	UpToDate  bool   `json:"upToDate"`
+	CheckedAt string `json:"checkedAt,omitempty"`
 }
 
 // diagnostics serves GET /api/server/diagnostics. Failing prereqs are
@@ -62,6 +75,15 @@ func (h *handler) diagnostics(w http.ResponseWriter, _ *http.Request) {
 		sessions = h.deps.Sessions
 	}
 
+	update := updateStateDTO{Current: Version}
+	s.updateMu.Lock()
+	if c := s.lastUpdate; c.ok() {
+		update.Latest = c.latest.Version
+		update.UpToDate = c.upToDate
+		update.CheckedAt = c.checkedAt.Format(time.RFC3339)
+	}
+	s.updateMu.Unlock()
+
 	writeJSON(w, http.StatusOK, diagnosticsResponse{
 		Prereqs:        rows,
 		Golden:         golden,
@@ -69,5 +91,6 @@ func (h *handler) diagnostics(w http.ResponseWriter, _ *http.Request) {
 		DiskFreeMB:     freeMB,
 		MemAvailableMB: memMB,
 		Version:        Version,
+		Update:         update,
 	})
 }

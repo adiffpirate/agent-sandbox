@@ -68,6 +68,11 @@ type serverService struct {
 	readStamp    func(string) (build.Stamp, error)
 	statfsFn     func(string, *syscall.Statfs_t) error
 	memAvailable func() (int, error)
+
+	// updateMu guards the cached release-channel verdict (Plan C Task 8)
+	// shared by the update routes and GET /api/server/diagnostics.
+	updateMu   sync.Mutex
+	lastUpdate *lastUpdateCheck
 }
 
 // fillDefaults supplies production implementations for any seam a test did

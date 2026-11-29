@@ -23,6 +23,10 @@ type ServerConfig struct {
 	HermesWebuiPin string   `json:"hermes_webui_pin"`
 	ExtraPackages  []string `json:"extra_packages"`
 	BuildTimeout   int      `json:"build_timeout"`
+	// UpdateChannelURL overrides the self-update release channel
+	// (internal/update.DefaultChannelURL when empty). Tests and live
+	// rehearsals point it at a local static server; the panel never edits it.
+	UpdateChannelURL string `json:"update_channel_url,omitempty"`
 }
 
 func defaults() *ServerConfig {

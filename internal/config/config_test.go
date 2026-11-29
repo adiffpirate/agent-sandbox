@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -49,6 +50,9 @@ func TestConfigSaveLoadRoundTrip(t *testing.T) {
 		HermesWebuiPin: "v0.52.735",
 		ExtraPackages:  []string{"jq", "curl"},
 		BuildTimeout:   300,
+		// update_channel_url (Plan C Task 8) overrides the release channel;
+		// the round trip must survive it, and an unset one stays omitted.
+		UpdateChannelURL: "http://127.0.0.1:9/late.json",
 	}
 
 	if err := want.Save(path); err != nil {
@@ -68,5 +72,28 @@ func TestConfigSaveLoadRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load after Save = %+v, want %+v", got, want)
+	}
+}
+
+// update_channel_url is optional: an appliance that never overrides the
+// channel must not grow the key, and defaults must load it empty.
+func TestConfigOmitsUnsetUpdateChannel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := defaults().Save(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "update_channel_url") {
+		t.Errorf("default config carries an empty update_channel_url key: %s", data)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.UpdateChannelURL != "" {
+		t.Errorf("UpdateChannelURL = %q, want empty by default", got.UpdateChannelURL)
 	}
 }
