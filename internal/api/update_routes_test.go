@@ -247,9 +247,40 @@ func TestUpdateInstallJobRefusedOutsideService(t *testing.T) {
 	if snap.Status != jobs.StatusError {
 		t.Fatalf("install job outside a service = %+v, want error status", snap)
 	}
+	// M3: the job's steps narrate the real install flow, not one blanket
+	// step — the refusal lands inside the first one.
+	if len(snap.Steps) == 0 || snap.Steps[0] != "Checking the release channel" {
+		t.Errorf("install job steps = %v, want the first step to be 'Checking the release channel'", snap.Steps)
+	}
 	want := "Not running as a service — update disabled. Start the daemon with: systemctl --user start agentsandboxd"
 	if snap.Error != want {
 		t.Errorf("install job error = %q, want the exact refusal %q", snap.Error, want)
+	}
+}
+
+// M4: once an update has been installed and a restart requested (spawn
+// succeeded, the stop is async), every further update job is refused with
+// the honest sentence. The latch lives on serverService, so a restarted
+// process simply starts with it false.
+func TestUpdateRefusedWhileRestartPending(t *testing.T) {
+	setBuildVersion(t, "v0.4.2")
+	mgr := jobs.NewManager()
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	srv := &serverService{cfg: cfg, stateDir: stateDir, jobs: mgr}
+	h := NewHandler(Deps{Cfg: cfg, StateDir: stateDir, Jobs: mgr, server: srv})
+	srv.restartPending.Store(true)
+
+	for _, action := range []string{"check", "install"} {
+		rec := serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": action})
+		responseCode(t, rec, http.StatusConflict)
+		err := responseError(t, rec)
+		if err.Code != "restart_pending" || err.Message != "An update was installed — the server is restarting." {
+			t.Errorf("%s while restart pending: %+v, want restart_pending with the honest sentence", action, err)
+		}
+	}
+	if n := mgr.Len(); n != 0 {
+		t.Errorf("restart-pending refusals queued %d jobs, want 0", n)
 	}
 }
 

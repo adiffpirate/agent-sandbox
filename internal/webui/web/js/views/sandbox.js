@@ -72,6 +72,8 @@ const JOB_WORDS = {
 const SERVER_WORDS = {
   pull: "pulling a Docker image",
   build: "rebuilding the system image",
+  "update-check": "checking for updates",
+  "update-install": "installing an update",
 };
 
 // The assistant URL is built from the host the BROWSER already uses (same

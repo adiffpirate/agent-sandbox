@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // The unit and binary names are a cross-task contract: install.sh (Task 9)
@@ -121,7 +123,12 @@ func sumsLine(name string, data []byte) string {
 func withSeams(t *testing.T, target string, asService bool, restart func() error) {
 	t.Helper()
 	oldPath, oldSvc, oldRestart := binaryPath, runningAsService, spawnRestart
-	t.Cleanup(func() { binaryPath, runningAsService, spawnRestart = oldPath, oldSvc, oldRestart })
+	oldDelay := restartVerifyDelay
+	restartVerifyDelay = time.Hour // silent unless a test shrinks it on purpose
+	t.Cleanup(func() {
+		binaryPath, runningAsService, spawnRestart = oldPath, oldSvc, oldRestart
+		restartVerifyDelay = oldDelay
+	})
 	binaryPath = func() (string, error) { return target, nil }
 	runningAsService = func() bool { return asService }
 	spawnRestart = restart
@@ -324,8 +331,27 @@ func TestInstallShaMismatchKeepsOldBinaryByteIdentical(t *testing.T) {
 	if err == nil {
 		t.Fatal("Install accepted a checksum mismatch")
 	}
-	if !strings.Contains(err.Error(), "checksum") {
-		t.Errorf("error = %q, want one naming the checksum failure", err)
+	// I-1: jobs.Redact rewrites any 48-hex run inside a line, so a full
+	// 64-hex digest arrives at the operator as "[REDACTED]…". The evidence
+	// must therefore be printed as short digests (first 12 hex, the release
+	// tool convention) — and the full digests must never reach the message.
+	msg := err.Error()
+	if !strings.Contains(msg, "checksum") {
+		t.Errorf("error = %q, want one naming the checksum failure", msg)
+	}
+	gotFull := sha256.Sum256(asset)
+	wantFull := sha256.Sum256([]byte("something-else"))
+	gotShort := hex.EncodeToString(gotFull[:])[:12]
+	wantShort := hex.EncodeToString(wantFull[:])[:12]
+	for _, short := range []string{gotShort, wantShort} {
+		if !strings.Contains(msg, short) {
+			t.Errorf("error = %q, want the short digest %s", msg, short)
+		}
+	}
+	for _, full := range []string{hex.EncodeToString(gotFull[:]), hex.EncodeToString(wantFull[:])} {
+		if strings.Contains(msg, full) {
+			t.Errorf("error carries the full digest %s — jobs.Redact would shred it", full)
+		}
 	}
 	got, readErr := os.ReadFile(target)
 	if readErr != nil {
@@ -470,6 +496,104 @@ func TestCheckNetworkFailureIsHonest(t *testing.T) {
 	if err == nil {
 		t.Fatal("Check against a closed port returned no error")
 	}
+}
+
+// I-2: the restart helper must be resolved with LookPath, so a missing
+// systemd-run fails Install honestly (with /usr/bin/env as the argv[0],
+// Start() succeeds and the real failure evaporates in the child).
+func TestDefaultSpawnRestartNeedsSystemdRun(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	err := defaultSpawnRestart()
+	if err == nil {
+		t.Fatal("defaultSpawnRestart reported success with no systemd-run on PATH")
+	}
+	if !strings.Contains(err.Error(), "systemd-run") {
+		t.Errorf("error = %q, want it to name systemd-run", err)
+	}
+}
+
+// I-2: a systemd-run that starts but never restarts us must become an
+// honest line, not silence. The wait seam shrinks so the test stays fast.
+func TestInstallLogsHonestLineWhenRestartNeverArrives(t *testing.T) {
+	asset := []byte("HONEST-RESTART")
+	fc := newFakeChannel(t, channelOpts{tag: "v0.4.3", asset: asset, sums: sumsLine(AssetName, asset)})
+	target, _, _ := newFakeBinary(t)
+	withSeams(t, target, true, func() error { return nil }) // spawn "succeeds", restart never comes
+	oldDelay := restartVerifyDelay
+	restartVerifyDelay = 10 * time.Millisecond
+	t.Cleanup(func() { restartVerifyDelay = oldDelay })
+
+	var mu sync.Mutex
+	var logs []string
+	logf := func(s string) {
+		mu.Lock()
+		logs = append(logs, s)
+		mu.Unlock()
+	}
+	if err := Install(context.Background(), fc.srv.URL+"/latest", "v0.4.2", logf); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		joined := strings.Join(logs, "\n")
+		mu.Unlock()
+		if strings.Contains(joined, "The restart has not happened") {
+			if !strings.Contains(joined, "systemctl --user restart "+UnitName) {
+				t.Errorf("logs = %q, want the honest line to name the manual restart command", joined)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no honest restart line within 2s; logs = %q", joined)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// M1: the sums name match is exact by base name — a suffixed or prefixed
+// look-alike is not our asset — and two different digests for the same
+// asset name are an ambiguous file, not a coin flip.
+func TestInstallSumsAmbiguityAndExactBaseName(t *testing.T) {
+	asset := []byte("STRICT-SUMS")
+	sha := sha256.Sum256(asset)
+	t.Run("two digests for the same name refuse", func(t *testing.T) {
+		fc := newFakeChannel(t, channelOpts{tag: "v0.4.3", asset: asset, sums: hex.EncodeToString(sha[:]) + "  " + AssetName + "\n" +
+			"0000000000000000000000000000000000000000000000000000000000000000  " + AssetName + "\n"})
+		target, _, old := newFakeBinary(t)
+		withSeams(t, target, true, func() error { return nil })
+		err := Install(context.Background(), fc.srv.URL+"/latest", "v0.4.2", func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+			t.Fatalf("error = %v, want an ambiguous-checksum refusal", err)
+		}
+		got, _ := os.ReadFile(target)
+		if string(got) != string(old) {
+			t.Errorf("old binary changed by an ambiguous sums file: %q", got)
+		}
+	})
+	t.Run("duplicate identical lines are fine", func(t *testing.T) {
+		line := hex.EncodeToString(sha[:]) + "  " + AssetName + "\n"
+		fc := newFakeChannel(t, channelOpts{tag: "v0.4.3", asset: asset, sums: line + line})
+		target, _, _ := newFakeBinary(t)
+		withSeams(t, target, true, func() error { return nil })
+		if err := Install(context.Background(), fc.srv.URL+"/latest", "v0.4.2", func(string) {}); err != nil {
+			t.Fatalf("Install with duplicated identical sums lines: %v", err)
+		}
+	})
+	t.Run("look-alike names do not match", func(t *testing.T) {
+		fc := newFakeChannel(t, channelOpts{tag: "v0.4.3", asset: asset, sums: hex.EncodeToString(sha[:]) + "  xx" + AssetName + "\n" +
+			hex.EncodeToString(sha[:]) + "  " + AssetName + ".bak\n"})
+		target, _, old := newFakeBinary(t)
+		withSeams(t, target, true, func() error { return nil })
+		err := Install(context.Background(), fc.srv.URL+"/latest", "v0.4.2", func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "no checksum line") {
+			t.Fatalf("error = %v, want a no-line-for-the-asset refusal", err)
+		}
+		got, _ := os.ReadFile(target)
+		if string(got) != string(old) {
+			t.Errorf("old binary changed: %q", got)
+		}
+	})
 }
 
 func TestParseVersionAndCompare(t *testing.T) {

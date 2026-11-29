@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -73,6 +74,12 @@ type serverService struct {
 	// shared by the update routes and GET /api/server/diagnostics.
 	updateMu   sync.Mutex
 	lastUpdate *lastUpdateCheck
+
+	// restartPending latches once an update has been swapped in and a
+	// restart requested: from that moment every further update job is
+	// refused honestly until the restart lands (a fresh process starts
+	// with it false, so the latch self-heals).
+	restartPending atomic.Bool
 }
 
 // fillDefaults supplies production implementations for any seam a test did

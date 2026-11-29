@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
@@ -52,6 +53,13 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeBody(r, &body); err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	// After a successful install+spawn the swap is done and the stop is
+	// merely in flight: further update jobs (a second install most of all)
+	// would race the dying process, so refuse honestly.
+	if h.srv.restartPending.Load() {
+		WriteError(w, http.StatusConflict, "restart_pending", "An update was installed — the server is restarting.")
 		return
 	}
 	// Snapshot the channel at request time so a config edit mid-job cannot
@@ -118,7 +126,27 @@ func (s *serverService) runUpdateCheck(j *jobs.Job, channelURL string) error {
 // a successful restart spawn stops this daemon shortly after the job
 // returns — so this body returns nil and the restart itself ends the
 // process (the job machinery never gets to see anything else).
+//
+// The step list mirrors what the engine actually does (its honest logf
+// lines are the contract: "Downloading…", "Verifying checksum…",
+// "Installed <version>. Restarting…"), so the progress bar and step
+// caption match reality instead of claiming one flat "Installing".
 func (s *serverService) runUpdateInstall(j *jobs.Job, channelURL string) error {
-	j.AppendStep("Installing the update")
-	return update.Install(context.Background(), channelURL, Version, j.Log)
+	j.AppendStep("Checking the release channel")
+	logf := func(line string) {
+		j.Log(line)
+		switch {
+		case strings.HasPrefix(line, "Downloading"):
+			j.AppendStep("Downloading update")
+		case strings.HasPrefix(line, "Verifying checksum"):
+			j.AppendStep("Verifying checksum")
+		case strings.HasPrefix(line, "Installed "):
+			j.AppendStep(strings.TrimSuffix(line, ". Restarting…") + " — restarting")
+		}
+	}
+	err := update.Install(context.Background(), channelURL, Version, logf)
+	if err == nil {
+		s.restartPending.Store(true)
+	}
+	return err
 }

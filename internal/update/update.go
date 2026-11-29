@@ -59,6 +59,10 @@ var (
 	spawnRestart     = defaultSpawnRestart
 	runningAsService = func() bool { return os.Getenv("INVOCATION_ID") != "" }
 	httpClient       = &http.Client{Timeout: 3 * time.Minute}
+	// restartVerifyDelay bounds the post-spawn self-verify: a daemon still
+	// alive this long after the restart was requested never got restarted,
+	// and says so. Tests shrink it.
+	restartVerifyDelay = 10 * time.Second
 )
 
 func defaultBinaryPath() (string, error) {
@@ -77,9 +81,17 @@ func defaultBinaryPath() (string, error) {
 // defaultSpawnRestart asks systemd to restart this unit through a transient
 // helper, so the restart survives the very stop it triggers. Start without
 // Wait: the child runs detached in its own scope and this process is about
-// to be stopped anyway.
+// to be stopped anyway. systemd-run is resolved with LookPath first and
+// exec'd directly: with /usr/bin/env as argv[0] a missing systemd-run would
+// only fail inside the short-lived child and Start() would report success,
+// leaving a broken restart invisible. LookPath's error is recorded by Go
+// and returned by Start() instead.
 func defaultSpawnRestart() error {
-	cmd := exec.Command("/usr/bin/env", "systemd-run", "--user", "--collect",
+	path, err := exec.LookPath("systemd-run")
+	if err != nil {
+		return fmt.Errorf("start the restart helper: %w", err)
+	}
+	cmd := exec.Command(path, "--user", "--collect",
 		"-p", "Restart=no", "/bin/systemctl", "--user", "restart", UnitName)
 	return cmd.Start()
 }
@@ -176,8 +188,11 @@ func Install(ctx context.Context, channelURL, current string, logf func(string))
 	}
 	got := hex.EncodeToString(hasher.Sum(nil))
 	if got != want {
+		// Short digests (first 12 hex, the release-tool convention): jobs'
+		// Redact rewrites any 48-hex run, so a full 64-hex digest would
+		// arrive at the operator shredded. The short forms survive intact.
 		return fmt.Errorf("checksum mismatch: the downloaded %s hashes to %s, %s says %s — the download was rejected and nothing was changed",
-			AssetName, got, SumsName, want)
+			AssetName, short(got), SumsName, short(want))
 	}
 
 	if err := os.Chmod(tmpName, 0755); err != nil {
@@ -194,7 +209,28 @@ func Install(ctx context.Context, channelURL, current string, logf func(string))
 	if err := spawnRestart(); err != nil {
 		return fmt.Errorf("Updated, but the restart failed. Restart the server yourself: systemctl --user restart %s (%v)", UnitName, err)
 	}
+	// Bounded self-verify: systemd-run starting is not the same as the unit
+	// restarting (its systemctl can fail against the manager, or a unit-name
+	// drift stop the stop from ever reaching us). If this daemon is still
+	// serving after restartVerifyDelay, the restart never happened — and the
+	// one place that can still say so honestly is this process's own log.
+	// The delay is read once here so a sleeping verify never races a later
+	// change of the seam.
+	delay := restartVerifyDelay
+	go func() {
+		time.Sleep(delay)
+		logf("The restart has not happened. The update is installed, but this old process is still serving: restart it now with: systemctl --user restart " + UnitName)
+	}()
 	return nil
+}
+
+// short renders the first 12 hex of a digest, the convention release tools
+// use for human-facing checksum evidence.
+func short(hexDigest string) string {
+	if len(hexDigest) <= 12 {
+		return hexDigest
+	}
+	return hexDigest[:12]
 }
 
 type releaseAsset struct {
@@ -265,29 +301,42 @@ func streamTo(ctx context.Context, url string, w io.Writer) error {
 	return err
 }
 
-// shaForAsset finds the SHA256SUMS line for assetName. It tolerates the
-// coreutils spellings: two spaces or one, a leading "*" (binary mode),
-// and a "./" or directory prefix on the name (matched by suffix).
+// shaForAsset finds the SHA256SUMS lines for assetName and returns the one
+// digest. The name must match exactly by base name (filepath.Base), so a
+// suffixed or path-adjacent look-alike is never mistaken for our asset;
+// the digest may sit behind coreutils' "*" binary-mode marker and one or
+// two spaces. Two lines naming our asset with DIFFERENT digests are an
+// ambiguous checksum file, and an unverified download is refused.
 func shaForAsset(sums, assetName string) (string, error) {
+	var digests []string
 	for _, line := range strings.Split(sums, "\n") {
-		fields := strings.Fields(strings.TrimSpace(line))
+		line = strings.TrimSpace(line)
+		fields := strings.Fields(line)
 		if len(fields) < 2 {
 			continue
 		}
 		name := strings.TrimPrefix(fields[len(fields)-1], "*")
-		if name != assetName && !strings.HasSuffix(name, "/"+assetName) {
+		if filepath.Base(name) != assetName {
 			continue
 		}
 		digest := strings.ToLower(fields[0])
 		if len(digest) != 64 {
-			continue
+			return "", fmt.Errorf("%s has a malformed checksum line for %s: %q", SumsName, assetName, line)
 		}
 		if _, err := hex.DecodeString(digest); err != nil {
-			continue
+			return "", fmt.Errorf("%s has a malformed checksum line for %s: %q", SumsName, assetName, line)
 		}
-		return digest, nil
+		digests = append(digests, digest)
 	}
-	return "", fmt.Errorf("%s has no checksum line for %s — refusing to install an unverified download", SumsName, assetName)
+	if len(digests) == 0 {
+		return "", fmt.Errorf("%s has no checksum line for %s — refusing to install an unverified download", SumsName, assetName)
+	}
+	for _, d := range digests[1:] {
+		if d != digests[0] {
+			return "", fmt.Errorf("%s is ambiguous: it carries two different checksums for %s — refusing to install an unverified download", SumsName, assetName)
+		}
+	}
+	return digests[0], nil
 }
 
 // parseVersion reads "v0.4.2" (leading "v" optional, one to three numeric
