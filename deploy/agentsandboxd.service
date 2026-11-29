@@ -21,8 +21,11 @@ KillMode=process
 Restart=on-failure
 RestartSec=2
 # The daemon talks to Docker through DOCKER_HOST only when it is set. If you
-# run rootless Docker, uncomment this and point it at your rootless socket
-# (commonly /run/user/<uid>/docker.sock); %h is this user's home.
+# run rootless Docker, uncomment ONE of the two lines below: %t expands to
+# this user's systemd runtime directory (/run/user/<uid>), which is where
+# rootless Docker normally puts its socket; the %h line is the home-relative
+# alternative named by the install plan.
+# Environment=DOCKER_HOST=%t/docker.sock
 # Environment=DOCKER_HOST=%h/.docker/run/docker.sock
 
 [Install]

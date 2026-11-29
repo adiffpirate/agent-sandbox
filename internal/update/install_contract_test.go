@@ -51,6 +51,16 @@ func TestUnitFileNameMatchesContract(t *testing.T) {
 	if wantedBy != "WantedBy=default.target" {
 		t.Errorf("WantedBy = %q, want WantedBy=default.target (user unit)", wantedBy)
 	}
+	// Both commented DOCKER_HOST lines are pinned: the plan-literal %h form
+	// and the rootless-socket %t form (install.sh narrates around them).
+	for _, want := range []string{
+		"# Environment=DOCKER_HOST=%t/docker.sock",
+		"# Environment=DOCKER_HOST=%h/.docker/run/docker.sock",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("unit file must carry the commented line %q verbatim", want)
+		}
+	}
 }
 
 func TestInstallScriptMirrorsNamingConstants(t *testing.T) {
@@ -98,7 +108,16 @@ func TestInstallScriptHelpAndDryRunAreHermetic(t *testing.T) {
 			t.Errorf("--dry-run output never mentions %q. Output:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "apt-get install") && !strings.Contains(text, "dry-run:") {
-		t.Errorf("--dry-run must prefix apt steps, got:\n%s", text)
+	// Exact apt line: pins the full package mapping off prereqs.go (and the
+	// DEBIAN_FRONTEND env), so a dropped or added package fails the test.
+	const wantApt = "dry-run: env DEBIAN_FRONTEND=noninteractive apt-get install -y curl openssh-client qemu-system-x86 qemu-utils ovmf virtiofsd haproxy socat xorriso uidmap rsync python3 netcat-openbsd"
+	aptLine := ""
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "dry-run: ") && strings.Contains(line, "apt-get install") {
+			aptLine = line
+		}
+	}
+	if aptLine != wantApt {
+		t.Errorf("dry-run apt line = %q, want exactly %q", aptLine, wantApt)
 	}
 }

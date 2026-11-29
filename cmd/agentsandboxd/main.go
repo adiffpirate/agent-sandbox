@@ -20,9 +20,10 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/webui"
 )
 
-// version is the ldflag seam for release builds:
+// version is the single ldflag seam for release builds:
 // -ldflags "-X main.version=vX.Y.Z" (wired by the release pipeline, Plan C
-// Task 9). It is handed to the API package so diagnostics can report it.
+// Task 9). main() copies it into internal/api for diagnostics on every
+// start; nothing stamps internal/api.Version itself (see api/version.go).
 var version = "dev"
 
 // newRootHandler assembles the panel wiring: the authenticated API keeps the
@@ -47,6 +48,11 @@ func defaultStateDir() string {
 }
 
 func main() {
+	// Single version seam: stamp only main.version at build time, and
+	// propagate it to internal/api here so EVERY subcommand path (serve,
+	// diagnostics, update check) sees the same stamp. Never ldflag
+	// internal/api.Version directly — this assignment would overwrite it.
+	api.Version = version
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "agentsandboxd:", err)
 		os.Exit(1)
@@ -58,9 +64,9 @@ func run(args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
-	// --version prints the ldflag build stamp and exits 0. It is the same
-	// stamp the API echoes as internal/api.Version (assigned below in the
-	// serve path); install.sh and the release tooling rely on it.
+	// --version prints the ldflag build stamp and exits 0. main() has
+	// already propagated that stamp to internal/api; install.sh and the
+	// release tooling rely on this output.
 	if args[0] == "--version" || args[0] == "-version" || args[0] == "version" {
 		fmt.Println(version)
 		return nil
@@ -98,7 +104,6 @@ func run(args []string) error {
 	defer reg.Close()
 
 	sessions := api.NewSessions(*stateDir)
-	api.Version = version
 	srv := &http.Server{
 		Addr: fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort),
 		Handler: newRootHandler(api.Deps{

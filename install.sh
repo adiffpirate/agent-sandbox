@@ -80,7 +80,7 @@ options:
   --with-docker   also apt-install Docker and add the service user to the
                   docker group (this group is root-equivalent — see the
                   note the script prints)
-  --dry-run       print every step it would run; touches nothing, uses no
+  --dry-run       print every step it would run; installs nothing, uses no
                   network
   --help, -h      this text
 EOF
@@ -135,8 +135,14 @@ ensure_user_dir() { # ensure_user_dir PATH
 }
 
 verify_sha256() { # verify_sha256 FILE SUMS_FILE — digests like update.shaForAsset: basename-exact match, one digest only
-	local file="$1" sums_file="$2" want got rc
-	if ! want=$(awk -v name="$ASSET_NAME" '
+	local file="$1" sums_file="$2" want got rc=0
+	# awk exit codes: 2=no line for the asset, 3=malformed digest line,
+	# 4=ambiguous (two different digests). RS tolerates CRLF (Windows-hosted
+	# release tooling), mirroring update.shaForAsset's TrimSpace.
+	# Note the `|| rc=$?` shape: an `if ! cmd` then-branch would see $? as
+	# the NEGATION's status (always 0), lying in three of four refusals.
+	want=$(awk -v name="$ASSET_NAME" '
+		BEGIN { RS = "\r?\n" }
 		NF < 2 { next }
 		{
 			f = $NF
@@ -148,16 +154,16 @@ verify_sha256() { # verify_sha256 FILE SUMS_FILE — digests like update.shaForA
 			if (!(d in seen)) { seen[d] = 1; digests[++count] = d }
 		}
 		END {
-			if (bad) exit 2
-			if (count == 0) exit 3
+			if (bad) exit 3
+			if (count == 0) exit 2
 			if (count > 1) exit 4
 			print digests[1]
 		}
-	' "$sums_file"); then
-		rc=$?
+	' "$sums_file") || rc=$?
+	if [ "$rc" -ne 0 ]; then
 		case "$rc" in
-		2) die "$SUMS_NAME has a malformed checksum line for $ASSET_NAME — refusing to install an unverified download" ;;
-		3) die "$SUMS_NAME has no checksum line for $ASSET_NAME — refusing to install an unverified download" ;;
+		2) die "$SUMS_NAME has no checksum line for $ASSET_NAME — refusing to install an unverified download" ;;
+		3) die "$SUMS_NAME has a malformed checksum line for $ASSET_NAME — refusing to install an unverified download" ;;
 		*) die "$SUMS_NAME is ambiguous: it carries more than one digest for $ASSET_NAME — refusing to install an unverified download" ;;
 		esac
 	fi
@@ -196,7 +202,12 @@ done
 if [ "$EUID" -eq 0 ]; then
 	SERVICE_USER="${SERVICE_USER:-${SUDO_USER:-}}"
 	if [ -z "$SERVICE_USER" ]; then
-		die "running as root with no service user to install for — run the one-liner as: curl -sL ${RAW_BASE}/install.sh | sudo -E bash -s - $(whoami)"
+		if [ "$DRY_RUN" -eq 1 ]; then
+			SERVICE_USER="$(id -un)"
+			say "dry-run: no service user given; narrating the steps for $(id -un)"
+		else
+			die "running as root with no service user to install for — run the one-liner as: curl -sL ${RAW_BASE}/install.sh | sudo -E bash -s - $(whoami)"
+		fi
 	fi
 else
 	SERVICE_USER="${SERVICE_USER:-$(id -un)}"
@@ -204,17 +215,28 @@ else
 		die "the prereq step needs root. Run the documented one-liner with sudo: curl -sL ${RAW_BASE}/install.sh | sudo -E bash -s - $(id -un)"
 	fi
 fi
+# Shape guard before the name reaches id/usermod/runuser (POSIX-ish account
+# names only; the trailing $ covers home-dir service accounts like gitlab-runner$).
+if ! [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*\$?$ ]]; then
+	die "service user '$SERVICE_USER' is not a plausible local account name (want ^[a-z_][a-z0-9_-]*\$?\$)"
+fi
 if ! SERVICE_UID=$(id -u "$SERVICE_USER" 2>/dev/null); then
 	die "user '$SERVICE_USER' does not exist on this host — pass the account that should run the panel"
 fi
 SERVICE_HOME=$(getent passwd "$SERVICE_UID" | cut -d: -f6)
-[ -n "$SERVICE_HOME" ] || die "cannot find the home directory of user '$SERVICE_USER'"
+if [ "${SERVICE_HOME:0:1}" != "/" ]; then
+	die "cannot find a sane home directory for user '$SERVICE_USER' (got '${SERVICE_HOME:-nothing}')"
+fi
 
 USER_BIN="$SERVICE_HOME/.local/bin"
 UNIT_DIR="$SERVICE_HOME/.config/systemd/user"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+tmp_bin=""
+# Clean the staging binary too: a failed fetch/mv must not leave a
+# root-written file in the user's bin dir (rm tolerates it being absent
+# after the successful mv, and unset before the binary section starts).
+trap 'rm -rf "$tmp" ${tmp_bin:+"$tmp_bin"}' EXIT
 
 # ---- root section: host prereqs (the only part that needs root) ----------
 say "==> Host prereqs (apt)"
@@ -222,8 +244,8 @@ packages=("${APT_PACKAGES[@]}")
 if [ "$WITH_DOCKER" -eq 1 ]; then
 	packages+=("${DOCKER_PACKAGES[@]}")
 fi
-run apt-get update
-run apt-get install -y "${packages[@]}"
+run env DEBIAN_FRONTEND=noninteractive apt-get update
+run env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
 if getent group kvm >/dev/null 2>&1; then
 	run usermod -aG kvm "$SERVICE_USER"
 	say "(new group memberships like kvm take effect at the next login; the daemon's diagnostics will say if /dev/kvm is still off-limits)"
@@ -240,18 +262,25 @@ fi
 # ---- service-user section: daemon binary ----------------------------------
 say "==> Daemon binary ($ASSET_NAME + $SUMS_NAME from $RELEASE_BASE)"
 ensure_user_dir "$USER_BIN"
-tmp_bin="$USER_BIN/.${BINARY_NAME}.install.$$"
 old_version="(not installed)"
 if [ "$DRY_RUN" -eq 0 ] && [ -x "$USER_BIN/$BINARY_NAME" ]; then
 	old_version=$("$USER_BIN/$BINARY_NAME" --version 2>/dev/null || echo "unknown")
 fi
+if [ "$DRY_RUN" -eq 1 ]; then
+	tmp_bin="$USER_BIN/.${BINARY_NAME}.install.XXXXXX" # narrated placeholder only
+else
+	# mktemp in the target dir: unpredictable name (no PID-guessable,
+	# symlink-followable staging path) AND same-filesystem later rename.
+	tmp_bin=$(mktemp -p "$USER_BIN" ".${BINARY_NAME}.install.XXXXXX") ||
+		die "create a staging file in $USER_BIN"
+fi
 fetch "$RELEASE_BASE/$ASSET_NAME" "$tmp_bin"
-fetch "$RELEASE_BASE/$SUMS_NAME" "$tmp_bin.sums"
+fetch "$RELEASE_BASE/$SUMS_NAME" "$tmp/$SUMS_NAME"
 if [ "$DRY_RUN" -eq 1 ]; then
 	printf 'dry-run: verify sha256 of %s against %s (basename-exact line, refuse on mismatch)\n' "$ASSET_NAME" "$SUMS_NAME"
 	printf 'dry-run: chmod 0755 + chown %s %s, then mv -f -> %s/%s (same-filesystem atomic swap)\n' "$SERVICE_USER" "$tmp_bin" "$USER_BIN" "$BINARY_NAME"
 else
-	verify_sha256 "$tmp_bin" "$tmp_bin.sums"
+	verify_sha256 "$tmp_bin" "$tmp/$SUMS_NAME"
 	chmod 0755 "$tmp_bin"
 	if [ "$EUID" -eq 0 ]; then
 		chown "${SERVICE_UID}:${SERVICE_UID}" "$tmp_bin"
@@ -270,11 +299,14 @@ if [ "$DRY_RUN" -eq 0 ] && { command -v registry >/dev/null 2>&1 || [ -x "$USER_
 else
 	if [ "$DRY_RUN" -eq 1 ]; then
 		printf 'dry-run: fetch %s (only if no registry is in PATH or %s)\n' "$REGISTRY_URL" "$USER_BIN"
-		printf 'dry-run: tar -xzf (tarball) -C (temp) registry; chmod 0755 + chown %s; mv -f -> %s/registry\n' "$SERVICE_USER" "$USER_BIN"
+		printf 'dry-run: tar --no-same-owner -xzf (tarball) -C (temp) registry; check plain non-symlink file; chmod 0755 + chown %s; mv -f -> %s/registry\n' "$SERVICE_USER" "$USER_BIN"
 	else
 		fetch "$REGISTRY_URL" "$tmp/registry.tar.gz"
-		if ! tar -xzf "$tmp/registry.tar.gz" -C "$tmp" registry; then
-			die "the registry tarball did not contain ./registry — install the registry yourself (see README)"
+		if ! tar --no-same-owner -xzf "$tmp/registry.tar.gz" -C "$tmp" registry; then
+			die "could not extract ./registry from the registry tarball — install the registry yourself (see README)"
+		fi
+		if [ ! -f "$tmp/registry" ] || [ -L "$tmp/registry" ]; then
+			die "the registry tarball did not contain a plain ./registry file — install the registry yourself (see README)"
 		fi
 		chmod 0755 "$tmp/registry"
 		if [ "$EUID" -eq 0 ]; then
@@ -287,7 +319,15 @@ fi
 
 # ---- service-user section: systemd user unit ------------------------------
 say "==> systemd user unit ($UNIT_NAME)"
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd) || script_dir=""
+# Only trust a sibling deploy/ copy when the script itself was run from a
+# real file. If it arrived via stdin (the curl one-liner), do NOT trust any
+# repo checkout sitting in the current directory — fetch the unit from the
+# same raw URL the one-liner served this script.
+script_dir=""
+main_src="${BASH_SOURCE[0]:-$0}"
+if [ -n "$main_src" ] && [ -f "$main_src" ]; then
+	script_dir=$(cd -- "$(dirname -- "$main_src")" 2>/dev/null && pwd) || script_dir=""
+fi
 unit_src=""
 if [ -n "$script_dir" ] && [ -f "$script_dir/deploy/$UNIT_NAME" ]; then
 	unit_src="$script_dir/deploy/$UNIT_NAME"

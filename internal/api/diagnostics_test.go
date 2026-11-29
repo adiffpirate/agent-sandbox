@@ -113,7 +113,9 @@ func TestDiagnosticsWithoutStampOrStateDir(t *testing.T) {
 
 // The About card (Plan C Task 7) reads its version line from the API, so the
 // daemon must echo its build stamp. Version is a package-level seam: the
-// release build (Task 9) overrides it with -ldflags "-X .../internal/api.Version=…".
+// single build stamp comes from -ldflags "-X main.version=…" in
+// cmd/agentsandboxd, which main() copies into this variable; tests set it
+// directly here (ldflags on this variable are forbidden — see version.go).
 func TestDiagnosticsReportsVersion(t *testing.T) {
 	stateDir := t.TempDir()
 	h := NewHandler(Deps{Cfg: &config.ServerConfig{}, StateDir: stateDir})
