@@ -1,8 +1,10 @@
 /* sandbox.js — the sandbox management page at #/s/<id> (Plan C Task 5),
-   plus honest placeholder panels for #/s/<id>/files and #/s/<id>/logs until
-   Task 6 swaps in its own views (the router already routes those hashes
-   here; renderSandbox dispatches on params.sub). The modal builders — every
-   digest-pinned confirm/change dialog — live in js/views/sandboxmodals.js.
+   plus the dispatch of its two sub-hashes to the real files and logs
+   sub-pages (js/views/files.js, js/views/logs.js; Task 6 replaced the
+   honest placeholders, the router resolution and cleanup contract are
+   untouched — renderSandbox still dispatches on params.sub). The modal
+   builders — every digest-pinned confirm/change dialog — live in
+   js/views/sandboxmodals.js.
 
     Card inventory, order and one-liners are BINDING copy from the mockup
     digest §Sandbox page (ground truth: wizard7-management3.html +
@@ -43,6 +45,8 @@
 import { apiFetch, getState, startJob, jobEventSource, ApiError } from "/js/api.js";
 import { el, svgIcon, clear, toast } from "/js/ui.js";
 import { createSandboxModals } from "/js/views/sandboxmodals.js";
+import { renderFiles } from "/js/views/files.js";
+import { renderLogs } from "/js/views/logs.js";
 
 const AGENT_WORDS = { opencode: "OpenCode", hermes: "Hermes" };
 
@@ -90,9 +94,11 @@ export function renderSandbox(ctx, params) {
   const view = document.getElementById("view");
   clear(view);
 
-  // Task 6's two sub-pages: honest placeholder panels for now, behind the
-  // same route + cleanup contract so files.js/logs.js can take over cleanly.
-  if (params.sub) return renderSubpage(view, params);
+  // Task 6's two sub-pages live in their own view files; they ride this
+  // route's sub dispatch (unchanged resolution + cleanup contract) and
+  // own their DOM and hooks from here on.
+  if (params.sub === "logs") return renderLogs(ctx, params);
+  if (params.sub) return renderFiles(ctx, params);
 
   const id = params.id;
   const base = "/api/sandboxes/" + encodeURIComponent(id);
@@ -525,8 +531,8 @@ export function renderSandbox(ctx, params) {
       actions: [actionButton("Manage", () => modals.addons(), busy || !ready)],
     }).card);
 
-    // 6 · Files · Activity & logs — Task 6's sub-pages ride this route now
-    // as honest placeholders.
+    // 6 · Files · Activity & logs — the entry to Task 6's sub-pages
+    // (#/s/<id>/files, with /logs as their sibling link).
     const filesCard = mgmtCard({
       icon: "folder",
       title: "Files \u00b7 Activity & logs",
@@ -575,36 +581,4 @@ export function renderSandbox(ctx, params) {
   render();
   refresh();
   return cleanup;
-}
-
-/* ---------------------- files / logs placeholders ---------------------- */
-/* Honest stand-ins on the Task 6 routes (#/s/<id>/files, #/s/<id>/logs).
-   They obey the cleanup contract (sync view, returned hook) so files.js and
-   logs.js can replace this dispatch without touching the router. Task 10's
-   scenario (c) file checks (including the XSS-named file rendering as text)
-   run against the real files page, not these stubs. */
-function renderSubpage(view, params) {
-  let alive = true;
-  const which = params.sub === "logs" ? "logs" : "files";
-  const back = "#/s/" + encodeURIComponent(params.id);
-
-  const panel = el("section", "panel");
-  const headRow = el("div", "sb-head");
-  const backLink = el("a", "back-link", "\u2190");
-  backLink.href = back;
-  backLink.setAttribute("aria-label", "Back to the sandbox page");
-  headRow.appendChild(backLink);
-  headRow.appendChild(el("h1", "sb-name", which === "logs" ? "Activity & logs" : "Files"));
-  panel.appendChild(headRow);
-  panel.appendChild(el("p", "panel-note", which === "logs"
-    ? "The activity and logs page arrives with the next task of this build."
-    : "The files page (browse, upload, download) arrives with the next task of this build."));
-  const sibling = el("a", "btn btn-outline", which === "logs" ? "Files" : "Activity & logs");
-  sibling.href = back + (which === "logs" ? "/files" : "/logs");
-  panel.appendChild(sibling);
-  view.appendChild(panel);
-
-  return () => {
-    alive = false;
-  };
 }

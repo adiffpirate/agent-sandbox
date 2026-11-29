@@ -3,11 +3,11 @@
    What is real here: the shell, the theme toggle, the api.js client, the
    hash router, sign-in (js/views/signin.js), the first-run setup screen
    (js/views/first-run.js), the dashboard grid (js/views/dashboard.js),
-   the five-step create wizard (js/views/wizard.js) and the sandbox page
-   (js/views/sandbox.js).
-   What is NOT here yet, by plan: the real files and logs sub-pages
-   (Task 6; #/s/<id>/files and #/s/<id>/logs ride the sandbox route as
-   honest placeholders meanwhile) and the full This-server page (Task 7).
+   the five-step create wizard (js/views/wizard.js), the sandbox page
+   (js/views/sandbox.js) and its files and logs sub-pages
+   (js/views/files.js, js/views/logs.js).
+   What is NOT here yet, by plan: the full This-server page (Task 7;
+   #/server rides the interim checklist skeleton meanwhile).
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
@@ -132,9 +132,10 @@ const ROUTES = {
 };
 
 // The sandbox routes carry their id in the hash, so they cannot live in the
-// exact-match ROUTES table. Task 6 replaces sandbox.js's honest /files and
-// /logs placeholder panels without touching this resolution or the cleanup
-// contract.
+// exact-match ROUTES table. The /files and /logs sub-hashes reach
+// renderSandbox's params.sub, which dispatches to js/views/files.js and
+// js/views/logs.js (Task 6); this resolution and the cleanup contract are
+// untouched by that dispatch.
 const SANDBOX_HASH = /^#\/s\/([^/]+)(?:\/(files|logs))?$/;
 const SANDBOX_ROUTE = { view: renderSandbox };
 
