@@ -321,10 +321,10 @@ func shaForAsset(sums, assetName string) (string, error) {
 		}
 		digest := strings.ToLower(fields[0])
 		if len(digest) != 64 {
-			return "", fmt.Errorf("%s has a malformed checksum line for %s: %q", SumsName, assetName, line)
+			return "", fmt.Errorf("%s has a malformed checksum line for %s: %.80q", SumsName, assetName, line)
 		}
 		if _, err := hex.DecodeString(digest); err != nil {
-			return "", fmt.Errorf("%s has a malformed checksum line for %s: %q", SumsName, assetName, line)
+			return "", fmt.Errorf("%s has a malformed checksum line for %s: %.80q", SumsName, assetName, line)
 		}
 		digests = append(digests, digest)
 	}

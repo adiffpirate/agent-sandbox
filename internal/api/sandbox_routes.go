@@ -523,10 +523,13 @@ func (h *handler) resetSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	p := h.svc.paths(sb)
 	j := queueJob(w, h.svc.jobs, "reset", sb.ID, func(j *jobs.Job) error {
-		j.AppendStep("Stopping VM")
+		// Order mirrors orchestrator Reset: the home backup runs FIRST,
+		// while the VM is still up (SSH needs a live guest), and a failed
+		// backup aborts before anything is destroyed.
 		if body.BackupFirst {
 			j.AppendStep("Backing up agent home")
 		}
+		j.AppendStep("Stopping VM")
 		if err := h.svc.reset(sb, p, body.BackupFirst, j.Log); err != nil {
 			return err
 		}

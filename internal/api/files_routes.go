@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
@@ -21,19 +22,22 @@ import (
 // sb.Folder (the registry-stored absolute path from create).
 //
 // Symlink policy (one policy, pinned by files_routes_test.go): the folder is
-// served as a plain tree and symlinks below it are never followed. Every
-// component of an addressed path is Lstat-ed before any content is touched;
-// a symlink component anywhere in the path makes the whole address
-// unreachable: list omits symlinked entries and answers 404 for a path that
-// runs through or addresses a symlink, content answers 404 (exactly like a
-// missing file), and upload/delete refuse with bad_request. That also covers
-// upload: renaming over a symlinked name would replace the link, and writing
-// through a symlinked parent would escape the folder, so both are rejected
-// before the temp file is created.
+// served as a plain tree and symlinks below it are never followed. A path is
+// resolved by walking directory file descriptors from the folder's own fd,
+// openat-ing each component with O_NOFOLLOW (filesOpenChain below), and every
+// later operation (leaf-dir open, content open, temp create, rename, delete)
+// goes through the held parent dirfd with openat/renameat/unlinkat — never
+// through a re-resolved string path. A symlink component anywhere in the
+// address makes the whole address unreachable: list omits symlinked entries
+// and answers 404 for a path that runs through or addresses a symlink,
+// content answers 404 (exactly like a missing file), and upload/delete refuse
+// with bad_request. That also covers upload: renaming over a symlinked name
+// would replace the link, and writing through a symlinked parent would
+// escape the folder, so both are rejected before the temp file is created.
 //
 // Only regular files are downloadable: a FIFO opened without O_NONBLOCK
 // would block the handler forever, and directories are not content, so the
-// leaf's mode is checked from the Lstat walk before anything is opened.
+// leaf's mode is probed through the held parent fd before anything opens.
 
 var (
 	// errFilesBadFolder marks a registry record without a usable absolute
@@ -55,9 +59,15 @@ var (
 	uploadCap int64 = 1 << 31
 )
 
+// filesOpenat is the single seam through which every dirfd-relative
+// openat(2) in this file goes; the default is syscall.Openat. Tests use it
+// to stage the guest-side symlink swap a live folder sees mid-walk.
+var filesOpenat = syscall.Openat
+
 // filesReadDir is a link-time seam so tests can inject the readdir-vs-stat
-// race a live guest sharing the folder through virtiofs creates.
-var filesReadDir = os.ReadDir
+// race a live guest sharing the folder through virtiofs creates. It reads
+// through the open directory fd the listing resolved to.
+var filesReadDir = func(d *os.File) ([]os.DirEntry, error) { return d.ReadDir(-1) }
 
 // filesSafePath resolves a user-supplied slash path inside the sandbox's
 // shared folder, mirroring the ConfineFolder escape discipline for the
@@ -102,31 +112,115 @@ func filesSafePath(folder, raw string) (string, error) {
 	return abs, nil
 }
 
-// filesStatPath Lstats each component of rel (slash-separated, relative to
-// folder) from folder down and returns the leaf's FileInfo. It returns
-// errFilesSymlink (with the symlink's own info) as soon as any component is
-// a symlink, so callers apply the refuse-symlinks policy before opening
-// anything, and os.ErrNotExist when a component does not exist (components
-// below it cannot exist either). Known gap: the Lstat walk and the later
-// open/rename/delete are separate steps, so a guest-side TOCTOU symlink swap
-// window — hardening via openat/O_NOFOLLOW is a Plan C task.
-func filesStatPath(folder, rel string) (os.FileInfo, error) {
-	cur := folder
+// oPathRef mirrors Linux's O_PATH (asm-generic/fcntl.h 010000000 — the
+// syscall package does not export it): it gives the leaf probe below a
+// pure resolution handle that can never perform I/O or block on a FIFO.
+const oPathRef = 0o10000000
+
+// filesPathRef is one resolved file-path address: the leaf's parent
+// directory held open as a dirfd, the checked leaf name, and the leaf's mode
+// as seen through that dirfd (meaningful only when Exists). The caller must
+// close Parent when non-nil; a resolution that failed before the parent was
+// reached leaves it nil.
+type filesPathRef struct {
+	Parent *os.File
+	Name   string
+	Mode   os.FileMode
+	Exists bool
+}
+
+// filesOpenChain resolves folder + rel (already vetted by filesSafePath, so
+// no component is empty or dot-prefixed) without ever handing the joined
+// path back to the kernel: it opens the folder's own fd, openat-s each
+// intermediate component with O_RDONLY|O_NOFOLLOW|O_NONBLOCK relative to
+// the previous fd, and probes the leaf with O_PATH|O_NOFOLLOW + fstat
+// through the final dirfd. Symlinks are refused, never followed: a symlink
+// component anywhere — including one a guest swapped in while the walk was
+// already running — is met by ELOOP or by the leaf's own S_IFLNK bit, and
+// maps to errFilesSymlink. Missing components give ENOENT (matching
+// os.ErrNotExist); traversal through a non-directory lands on ENOTDIR,
+// answered as files_error exactly like the old Lstat walk answered it.
+// Known gap this closes: the old design Lstat-walked a string path and
+// opened/deleted it later, leaving a guest a swap window between check and
+// use; here the only handle that escapes is the parent dirfd, so the leaf
+// open (O_NOFOLLOW), temp create (openat O_CREAT|O_EXCL), rename (renameat)
+// and delete (unlinkat) all act on the ALREADY-resolved directory. A leaf
+// name swapped in afterwards is replaced by rename/unlinkat — never
+// followed into anything outside the folder; if the leaf turns into a
+// directory mid-flight the rename/delete fails EISDIR as an honest 500,
+// not a write through the swap.
+func filesOpenChain(folder, rel string) (*filesPathRef, error) {
+	root, err := os.Open(folder) // the folder itself is host-side config, not under the guest-facing policy
+	if err != nil {
+		return nil, err
+	}
 	parts := strings.Split(rel, "/")
-	for i, part := range parts {
-		cur = filepath.Join(cur, part)
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			return nil, err
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fi, errFilesSymlink
-		}
-		if i == len(parts)-1 {
-			return fi, nil
+	ref := &filesPathRef{Name: parts[len(parts)-1]}
+	cur := root
+	keepRoot := func() { // hand the caller the deepest dirfd we reached
+		if cur != root {
+			root.Close()
+			ref.Parent = cur
+		} else {
+			ref.Parent = root
 		}
 	}
-	return nil, fmt.Errorf("no components to stat in %q", rel) // unreachable: filesSafePath rejects empty
+	dropAll := func() {
+		if cur != root {
+			cur.Close()
+		}
+		root.Close()
+	}
+	for _, part := range parts[:len(parts)-1] {
+		// No O_DIRECTORY: with it the kernel reports a swapped-in symlink as
+		// ENOTDIR instead of ELOOP, blurring the refuse-symlink answer. The
+		// O_NONBLOCK keeps a planted FIFO from blocking the open. Traversing
+		// a non-directory still lands on ENOTDIR at the NEXT openat — the
+		// same 500 files_error the old Lstat walk produced.
+		fd, err := filesOpenat(int(cur.Fd()), part, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			dropAll()
+			if errors.Is(err, syscall.ELOOP) {
+				return nil, errFilesSymlink
+			}
+			return nil, err // ENOENT matches os.ErrNotExist; ENOTDIR (through a non-dir) stays files_error, as before
+		}
+		next := os.NewFile(uintptr(fd), part)
+		if cur != root {
+			cur.Close()
+		}
+		cur = next
+	}
+	fd, err := filesOpenat(int(cur.Fd()), ref.Name, oPathRef|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			dropAll()
+			return nil, errFilesSymlink
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			// Parent resolved, leaf absent — upload's ordinary new-file
+			// case: hand back the held dirfd and the not-exist error.
+			keepRoot()
+			return ref, err
+		}
+		dropAll()
+		return nil, err
+	}
+	leaf := os.NewFile(uintptr(fd), ref.Name)
+	fi, statErr := leaf.Stat() // fstat(2) is legal on an O_PATH fd
+	leaf.Close()
+	if statErr != nil {
+		dropAll()
+		return nil, statErr
+	}
+	if fi.Mode()&os.ModeSymlink != 0 { // the O_PATH handle IS the link: refuse, never follow
+		dropAll()
+		ref.Mode = fi.Mode()
+		return nil, fmt.Errorf("%w: %s", errFilesSymlink, ref.Name)
+	}
+	keepRoot()
+	ref.Mode, ref.Exists = fi.Mode(), true
+	return ref, nil
 }
 
 // filesRel re-derives the checked slash-relative path from a filesSafePath
@@ -187,12 +281,22 @@ func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "bad_state", errFilesBadFolder.Error())
 		return
 	}
+	// The folder to list, held as an open fd until the readdir is done.
+	var dir *os.File
+	defer func() {
+		if dir != nil {
+			_ = dir.Close()
+		}
+	}()
 	if raw := r.URL.Query().Get("path"); raw != "" {
 		abs, rel, ok := filesTarget(w, sb, raw)
 		if !ok {
 			return
 		}
-		fi, err := filesStatPath(sb.Folder, rel)
+		ref, err := filesOpenChain(sb.Folder, rel)
+		if ref != nil && ref.Parent != nil {
+			defer ref.Parent.Close()
+		}
 		switch {
 		case errors.Is(err, errFilesSymlink) || errors.Is(err, os.ErrNotExist):
 			WriteError(w, http.StatusNotFound, "not_found", "Folder not found")
@@ -200,13 +304,40 @@ func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			writeErr(w, http.StatusInternalServerError, "files_error", err)
 			return
-		case !fi.IsDir():
+		case !ref.Mode.IsDir():
 			WriteError(w, http.StatusBadRequest, "bad_request", "The listing path must address a folder inside the shared folder.")
 			return
 		}
-		target = abs
+		// Open the listed folder itself through the held parent dirfd,
+		// O_NOFOLLOW again: a symlink swapped in between probe and open
+		// gives ELOOP (refused, like the static policy answer); a non-dir
+		// swap fails at the readdir's ENOTDIR, as an honest 500.
+		fd, err := filesOpenat(int(ref.Parent.Fd()), ref.Name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+				WriteError(w, http.StatusNotFound, "not_found", "Folder not found")
+			} else {
+				writeErr(w, http.StatusInternalServerError, "files_error", err)
+			}
+			return
+		}
+		// The Name is the listing folder's path, not just its component:
+		// File.ReadDir DirEntry Info() stats through that path, exactly as
+		// the old path-based os.ReadDir did.
+		dir = os.NewFile(uintptr(fd), abs)
+	} else {
+		d, err := os.Open(target)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				WriteError(w, http.StatusNotFound, "not_found", "Folder not found")
+			} else {
+				writeErr(w, http.StatusInternalServerError, "files_error", err)
+			}
+			return
+		}
+		dir = d
 	}
-	dirents, err := filesReadDir(target)
+	dirents, err := filesReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		WriteError(w, http.StatusNotFound, "not_found", "Folder not found")
 		return
@@ -250,90 +381,110 @@ func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 // downloadFile handles GET /api/sandboxes/{id}/files/content?path=<rel>.
-// ServeContent supplies type sniffing and Range support. The leaf is checked
-// through the Lstat walk before anything is opened — only regular files are
-// served; missing targets and anything behind a symlink are 404 (the symlink
-// policy above), and non-regular leaves (FIFOs, sockets, devices) are 404
-// too, because opening a FIFO without a writer would block this handler
-// forever.
+// ServeContent supplies type sniffing and Range support. The leaf is probed
+// through the held parent dirfd before anything opens — only regular files
+// are served; missing targets and anything behind a symlink are 404 (the
+// symlink policy above), and non-regular leaves (FIFOs, sockets, devices)
+// are 404 too, because opening a FIFO without a writer would block this
+// handler forever.
 func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
 		return
 	}
-	abs, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
+	_, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
 	if !ok {
 		return
 	}
-	fi, err := filesStatPath(sb.Folder, rel)
-	if errors.Is(err, errFilesSymlink) || errors.Is(err, os.ErrNotExist) {
+	ref, err := filesOpenChain(sb.Folder, rel)
+	if ref != nil && ref.Parent != nil {
+		defer ref.Parent.Close()
+	}
+	switch {
+	case errors.Is(err, errFilesSymlink) || errors.Is(err, os.ErrNotExist):
 		WriteError(w, http.StatusNotFound, "not_found", "File not found")
 		return
-	}
-	if err != nil {
+	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
-	}
-	if !fi.Mode().IsRegular() {
+	case !ref.Mode.IsRegular():
 		WriteError(w, http.StatusNotFound, "not_found", "Only regular files can be downloaded.")
 		return
 	}
-	f, err := os.Open(abs)
-	if errors.Is(err, os.ErrNotExist) {
-		WriteError(w, http.StatusNotFound, "not_found", "File not found")
-		return
-	}
+	// Open through the held parent dirfd: O_NOFOLLOW refuses a leaf that a
+	// guest swapped into a link after the probe, O_NONBLOCK keeps a
+	// swapped-in FIFO from blocking the handler.
+	fd, err := filesOpenat(int(ref.Parent.Fd()), ref.Name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "files_error", err)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+			WriteError(w, http.StatusNotFound, "not_found", "File not found")
+		} else {
+			writeErr(w, http.StatusInternalServerError, "files_error", err)
+		}
 		return
 	}
+	f := os.NewFile(uintptr(fd), ref.Name)
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
 		WriteError(w, http.StatusNotFound, "not_found", "Only regular files can be downloaded.")
 		return
 	}
-	http.ServeContent(w, r, filepath.Base(abs), fi.ModTime(), f)
+	http.ServeContent(w, r, ref.Name, fi.ModTime(), f)
 }
 
 // uploadFile handles POST /api/sandboxes/{id}/files?path=<rel> with the raw
 // request body (no multipart). The body streams into a dot-prefixed temp
 // file "<dir>/.<name>.upload-<randhex>" in the target's directory and is
-// renamed over the target, so readers never see a half-written file and a
-// crash leaves only a hidden temp behind. At most uploadCap bytes are
-// accepted (reading never exceeds uploadCap+1, so an oversized body cannot
-// fill the disk). Anything that already exists at the target as a directory
-// or symlink, or whose parent is missing or symlinked, is bad_request.
+// renamed over the target through the held parent dirfd (renameat), so
+// readers never see a half-written file, a crash leaves only a hidden temp
+// behind, and a guest-side symlink swap cannot point the rename outside
+// the folder. At most uploadCap bytes are accepted (reading never exceeds
+// uploadCap+1, so an oversized body cannot fill the disk). Anything that
+// already exists at the target as a directory or symlink, or whose parent
+// is missing or symlinked, is bad_request.
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
 		return
 	}
-	abs, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
+	_, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
 	if !ok {
 		return
 	}
-	fi, err := filesStatPath(sb.Folder, rel)
+	ref, err := filesOpenChain(sb.Folder, rel)
+	if ref != nil && ref.Parent != nil {
+		defer ref.Parent.Close()
+	}
 	switch {
 	case errors.Is(err, errFilesSymlink):
 		WriteError(w, http.StatusBadRequest, "bad_request", "Symbolic links in the shared folder are not reachable through this API.")
 		return
-	case err == nil && fi.IsDir():
+	case err == nil && ref.Exists && ref.Mode.IsDir():
 		WriteError(w, http.StatusBadRequest, "bad_request", "A directory with that name already exists in the shared folder.")
 		return
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
+	case err != nil: // not-exist: parent reached with the leaf absent (the ordinary new-file case), or not reached at all
+		if ref == nil || ref.Parent == nil {
+			WriteError(w, http.StatusBadRequest, "bad_request", "The parent folder of the upload path does not exist in the shared folder.")
+			return
+		}
 	}
 
-	name := filepath.Base(abs)
+	name := ref.Name
 	rnd := make([]byte, 6)
 	if _, err := rand.Read(rnd); err != nil {
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
 	}
-	tmp := filepath.Join(filepath.Dir(abs), "."+name+".upload-"+hex.EncodeToString(rnd))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrNotExist) {
+	tmp := "." + name + ".upload-" + hex.EncodeToString(rnd)
+	// The temp is created with openat in the HELD parent dir: the name is
+	// ours, and O_CREAT|O_EXCL|O_NOFOLLOW creates it inside the folder we
+	// resolved — never through a link swapped in after the walk.
+	fd, err := filesOpenat(int(ref.Parent.Fd()), tmp, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW, 0o644)
+	if errors.Is(err, os.ErrNotExist) { // parent rmdir-ed under us (live-guest traffic)
 		WriteError(w, http.StatusBadRequest, "bad_request", "The parent folder of the upload path does not exist in the shared folder.")
 		return
 	}
@@ -341,11 +492,12 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
 	}
+	f := os.NewFile(uintptr(fd), tmp)
 	committed := false
 	defer func() {
 		if !committed { // no rename happened: the temp must not linger
 			_ = f.Close()
-			_ = os.Remove(tmp)
+			_ = syscall.Unlinkat(int(ref.Parent.Fd()), tmp)
 		}
 	}()
 
@@ -364,7 +516,12 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
 	}
-	if err := os.Rename(tmp, abs); err != nil {
+	// renameat between two names in the HELD parent dir: no path is
+	// re-resolved, so a link swapped in at the target name mid-write is
+	// replaced (rename never follows the final component) — never written
+	// through. If a guest turned the target into a directory mid-flight the
+	// rename fails EISDIR and the request is an honest 500 files_error.
+	if err := syscall.Renameat(int(ref.Parent.Fd()), tmp, int(ref.Parent.Fd()), name); err != nil {
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
 	}
@@ -381,28 +538,33 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	abs, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
+	_, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
 	if !ok {
 		return
 	}
-	fi, err := filesStatPath(sb.Folder, rel)
-	if errors.Is(err, errFilesSymlink) {
+	ref, err := filesOpenChain(sb.Folder, rel)
+	if ref != nil && ref.Parent != nil {
+		defer ref.Parent.Close()
+	}
+	switch {
+	case errors.Is(err, errFilesSymlink):
 		WriteError(w, http.StatusBadRequest, "bad_request", "Symbolic links in the shared folder are not reachable through this API.")
 		return
-	}
-	if errors.Is(err, os.ErrNotExist) {
+	case errors.Is(err, os.ErrNotExist):
 		WriteError(w, http.StatusNotFound, "not_found", "File not found")
 		return
-	}
-	if err != nil {
+	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
-	}
-	if fi.IsDir() {
+	case ref.Mode.IsDir():
 		WriteError(w, http.StatusBadRequest, "bad_request", "Only files can be deleted here — remove directories from inside the sandbox.")
 		return
 	}
-	if err := os.Remove(abs); err != nil {
+	// unlinkat in the HELD parent dir removes exactly the entry the probe
+	// saw: an entry swapped into a link afterwards is unlinked as a link,
+	// never as its target; a swap into a directory fails EISDIR as an
+	// honest 500 instead.
+	if err := syscall.Unlinkat(int(ref.Parent.Fd()), ref.Name); err != nil {
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
 	}

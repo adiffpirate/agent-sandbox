@@ -236,11 +236,11 @@ What the system image and every running sandbox enforce:
   never printed by any log tail. The panel returns the agent password only
   to an explicit single-sandbox reveal, never re-populates key fields on
   read, and update downloads are sha256-verified before the swap.
-- **Network (VM)**: QEMU's user-mode NIC runs with `restrict=on` — no
-  outbound connection exists except the explicit `hostfwd`/`guestfwd`
-  channels (SSH, the agent port, the model proxy, the registry, the
-  whitelist proxy). Model-only mode (the default) leaves the VM with just
-  the model endpoint, the registry and the folder.
+- **Network (VM)**: QEMU's user-mode NIC runs with `restrict=on` in every
+  mode *except* Everything (which by design grants outbound through the
+  user-mode NIC); in all other modes no outbound connection exists except
+  the explicit `hostfwd`/`guestfwd` channels (SSH, the agent port, the
+  model proxy, the registry, the whitelist proxy).
 - **Guest firewall (sites mode)**: the nftables ruleset sets input policy
   `drop`, DNATs outbound 80/443 to the host's domain-whitelist proxy, masks
   `systemd-resolved` and pins `resolv.conf` — and it **fails closed**: if

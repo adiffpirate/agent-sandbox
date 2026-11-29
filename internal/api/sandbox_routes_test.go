@@ -507,7 +507,16 @@ func TestLifecycleAndJobRoutes(t *testing.T) {
 		if err := json.Unmarshal(raw, &resp); err != nil || resp.Job.ID == "" {
 			t.Fatalf("%s response = %s", verb, raw)
 		}
-		waitRouteJob(t, svc, resp.Job.ID)
+		snap := waitRouteJob(t, svc, resp.Job.ID)
+		if verb == "reset" {
+			// The step list must match what Reset() actually does: it backs
+			// the agent home up FIRST (SSH needs the live VM), then stops
+			// the instance (orchestrator/lifecycle.go Reset).
+			want := []string{"Backing up agent home", "Stopping VM", "Clean state restored"}
+			if strings.Join(snap.Steps, ",") != strings.Join(want, ",") {
+				t.Errorf("reset job steps = %v, want %v (Reset backs up while the VM still runs)", snap.Steps, want)
+			}
+		}
 	}
 	if ops.stops < 2 || ops.runs != 2 || ops.resets != 1 || !ops.backupFirst {
 		t.Errorf("verb wiring: stops=%d runs=%d resets=%d backupFirst=%v", ops.stops, ops.runs, ops.resets, ops.backupFirst)

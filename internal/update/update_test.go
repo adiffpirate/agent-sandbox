@@ -596,6 +596,31 @@ func TestInstallSumsAmbiguityAndExactBaseName(t *testing.T) {
 	})
 }
 
+// The malformed-line error echoes a line straight out of the fetched sums
+// file, so the echo is clamped (%.80q): a hostile channel must not be able
+// to stuff an unbounded line into every log line the refusal produces. Both
+// malformed branches (wrong length, undecodable hex) clamp alike.
+func TestShaForAssetClampsMalformedLineEcho(t *testing.T) {
+	tail := strings.Repeat("L", 160) // a needle longer than the clamp
+	for _, tc := range []struct {
+		sums, front string
+	}{
+		{"zz" + tail + " " + AssetName, `"zz`},                                                  // len(digest) != 64 branch
+		{strings.Repeat("q", 64) + " " + tail + " " + AssetName, `"` + strings.Repeat("q", 30)}, // hex.DecodeString branch
+	} {
+		_, err := shaForAsset(tc.sums, AssetName)
+		if err == nil || !strings.Contains(err.Error(), "malformed checksum line") {
+			t.Fatalf("shaForAsset(%q) = %v, want a malformed-line refusal", tc.sums, err)
+		}
+		if strings.Contains(err.Error(), tail) {
+			t.Errorf("error echoed the whole sums line (unbounded echo): %v", err)
+		}
+		if !strings.Contains(err.Error(), tc.front) {
+			t.Errorf("error lost the front of the offending line: %v", err)
+		}
+	}
+}
+
 func TestParseVersionAndCompare(t *testing.T) {
 	cases := []struct {
 		a, b string

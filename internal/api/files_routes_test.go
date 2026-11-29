@@ -511,12 +511,12 @@ func TestFilesListSurvivesRacingDelete(t *testing.T) {
 
 	orig := filesReadDir
 	t.Cleanup(func() { filesReadDir = orig })
-	filesReadDir = func(name string) ([]os.DirEntry, error) {
-		entries, err := orig(name)
+	filesReadDir = func(d *os.File) ([]os.DirEntry, error) {
+		entries, err := orig(d)
 		if err != nil {
 			return nil, err
 		}
-		return entries, os.Remove(filepath.Join(name, "vanishing.txt"))
+		return entries, os.Remove(filepath.Join(d.Name(), "vanishing.txt"))
 	}
 
 	code, body := doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files", nil)
@@ -616,5 +616,81 @@ func TestFilesListScopedByPath(t *testing.T) {
 		if code != http.StatusNotFound {
 			t.Errorf("list missing/symlink %q = %d %s, want 404", name, code, body)
 		}
+	}
+}
+
+// TestFilesSymlinkSwapDuringWalkIsRefused (final hardening wave): the old
+// Lstat-walk-then-open design let a guest swap a walked component into a
+// symlink in the window between the check and the use. The chain now opens
+// every component with openat(O_NOFOLLOW) relative to the parent dirfd, so
+// the swap lands on an O_NOFOLLOW wall instead of being followed: each route
+// answers with exactly the honest refusal the static symlink-policy tests
+// pin, and nothing outside the shared folder is touched. The seam fires at
+// the exact moment the chain is about to open the component "sub" — the
+// naive design would already have Lstat-ed it as a real directory by then.
+func TestFilesSymlinkSwapDuringWalkIsRefused(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	sb, folder := filesTestSandbox(t, svc)
+
+	if err := os.Mkdir(filepath.Join(folder, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "sub", "x.txt"), []byte("inside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("do not touch"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := filesOpenat
+	t.Cleanup(func() { filesOpenat = orig })
+	swapped := false
+	filesOpenat = func(dirfd int, name string, flags int, mode uint32) (int, error) {
+		if !swapped && name == "sub" && flags&syscall.O_NOFOLLOW != 0 {
+			swapped = true // fire once, just before the chain opens the component
+			if err := os.Rename(filepath.Join(folder, "sub"), filepath.Join(folder, "sub.grown")); err != nil {
+				t.Errorf("stage the swap: %v", err)
+				return orig(dirfd, name, flags, mode)
+			}
+			if err := os.Symlink(outside, filepath.Join(folder, "sub")); err != nil {
+				t.Errorf("stage the swap: %v", err)
+			}
+		}
+		return orig(dirfd, name, flags, mode)
+	}
+
+	// download runs first so the swap fires mid-walk (the open of "sub" as
+	// an intermediate component hits the swapped name with O_NOFOLLOW on).
+	if code, body := doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files/content?path=sub/x.txt", nil); code != http.StatusNotFound || !strings.Contains(string(body), "File not found") {
+		t.Errorf("download through swapped component = %d %s, want the honest 404 sentence", code, body)
+	}
+	if !swapped {
+		t.Fatal("the swap never fired — the chain did not open the component where the pin expects it")
+	}
+	// The tree is now a static symlink; every route owes the same policy
+	// answer it owes the un-raced cases.
+	if code, body := doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files?path=sub/x.txt", nil); code != http.StatusNotFound || !strings.Contains(string(body), "Folder not found") {
+		t.Errorf("list through swapped component = %d %s, want the honest 404 sentence", code, body)
+	}
+	for _, name := range []string{"sub/x.txt", "sub"} {
+		code, body := doRaw(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/files?path="+name, []byte("evil"))
+		if code != http.StatusBadRequest || errorCode(t, body) != "bad_request" || !strings.Contains(string(body), "Symbolic links in the shared folder are not reachable through this API.") {
+			t.Errorf("upload through swapped component %q = %d %s, want the honest 400 sentence", name, code, body)
+		}
+		if code, body = doRequest(t, h, http.MethodDelete, "/api/sandboxes/"+sb.ID+"/files?path="+name, nil); code != http.StatusBadRequest || errorCode(t, body) != "bad_request" || !strings.Contains(string(body), "Symbolic links in the shared folder are not reachable through this API.") {
+			t.Errorf("delete through swapped component %q = %d %s, want the honest 400 sentence", name, code, body)
+		}
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "do not touch" {
+		t.Errorf("the swap let a route touch the outside target: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "x.txt")); !os.IsNotExist(err) {
+		t.Errorf("an upload landed through the swap: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(folder, "sub.grown", "x.txt"))
+	if err != nil || string(got) != "inside" {
+		t.Errorf("the real directory's file changed: %q, %v", got, err)
 	}
 }
