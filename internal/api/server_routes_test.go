@@ -79,7 +79,7 @@ func TestPassphraseFirstRunOnly(t *testing.T) {
 	sessions := NewSessions(stateDir)
 	h := NewHandler(Deps{
 		Cfg: cfg, StateDir: stateDir, Sessions: sessions,
-		Auth: NewAuth(sessions),
+		Auth: NewAuth(sessions, cfg),
 	})
 
 	// The bootstrap route is reachable without a cookie while PassHash is
@@ -890,7 +890,7 @@ func TestPassphraseConcurrentBootstrap(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := &config.ServerConfig{}
 	sessions := NewSessions(stateDir)
-	h := NewHandler(Deps{Cfg: cfg, StateDir: stateDir, Sessions: sessions, Auth: NewAuth(sessions)})
+	h := NewHandler(Deps{Cfg: cfg, StateDir: stateDir, Sessions: sessions, Auth: NewAuth(sessions, cfg)})
 
 	type result struct {
 		pass string

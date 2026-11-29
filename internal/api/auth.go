@@ -323,20 +323,30 @@ func (l *loginLimiter) reset(ip string) {
 
 // Auth enforces CSRF protection and the household session cookie. The
 // sign-in and health-check routes are intentionally exempt from the cookie
-// check, as is the first-run passphrase bootstrap while PassHash is unset;
-// mutating requests are never exempt from the CSRF header check.
+// check, as is the first-run bootstrap (the passphrase route always, the
+// model save/test routes only while PassHash is unset); mutating requests
+// are never exempt from the CSRF header check.
 type Auth struct {
 	sessions *Sessions
+	cfg      *config.ServerConfig
 }
 
 var _ Middleware = (*Auth)(nil)
 
-// NewAuth builds the middleware backed by sessions. The first-run bootstrap
-// route is exempt from the cookie check regardless of configuration, and the
-// handler itself refuses it once a passphrase exists. CSRF protection still
-// applies to every mutation.
-func NewAuth(sessions *Sessions) *Auth {
-	return &Auth{sessions: sessions}
+// NewAuth builds the middleware backed by sessions. The first-run passphrase
+// bootstrap route is exempt from the cookie check regardless of
+// configuration, and the handler itself refuses it once a passphrase exists.
+// The model save/test routes join the exemption only while PassHash is
+// unset, so the first-run wizard can configure a machine nobody can sign in
+// to yet; the moment a passphrase exists they sit behind the ordinary cookie
+// check again. CSRF protection still applies to every mutation.
+func NewAuth(sessions *Sessions, cfg *config.ServerConfig) *Auth {
+	return &Auth{sessions: sessions, cfg: cfg}
+}
+
+// firstRun mirrors the GET /api/state flag (state.go): no passphrase stored.
+func (a *Auth) firstRun() bool {
+	return a.cfg == nil || a.cfg.PassHash == ""
 }
 
 // Wrap implements Middleware.
@@ -350,12 +360,24 @@ func (a *Auth) Wrap(next http.Handler) http.Handler {
 			WriteError(w, http.StatusForbidden, "bad_request_origin", "Missing X-Requested-With header.")
 			return
 		}
-		// The one first-run route is exempt from the cookie check so the
+		// The passphrase bootstrap is exempt from the cookie check so the
 		// browser can bootstrap. Once PassHash is set the handler itself
 		// refuses every further call with 403 "already set", so no cookie is
 		// needed to reach that answer (and no state can be mutated).
 		if a != nil && r.Method == http.MethodPost &&
 			r.URL.Path == "/api/server/passphrase" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The first-run wizard saves and probes the model endpoint before
+		// any passphrase exists (no cookie can be issued yet). The exemption
+		// dies with firstRun: once PassHash is stored, these routes demand
+		// the cookie again (This-server's "The model" card uses the
+		// authenticated form). GET /api/state stays behind the cookie at
+		// every stage: the wizard discovers first-run through the routes
+		// themselves, never by reading server state unauthenticated.
+		if a != nil && a.firstRun() && r.Method == http.MethodPost &&
+			(r.URL.Path == "/api/server/model" || r.URL.Path == "/api/server/model/test") {
 			next.ServeHTTP(w, r)
 			return
 		}

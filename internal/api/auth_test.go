@@ -21,7 +21,7 @@ func authTestHandler(t *testing.T, cfg *config.ServerConfig, sessions *Sessions)
 		Cfg:      cfg,
 		StateDir: t.TempDir(),
 		Sessions: sessions,
-		Auth:     NewAuth(sessions),
+		Auth:     NewAuth(sessions, cfg),
 	})
 }
 
@@ -350,7 +350,7 @@ func TestSessionsPersistAcrossRestart(t *testing.T) {
 
 func TestHealthOpen(t *testing.T) {
 	sessions := NewSessions(t.TempDir())
-	h := NewHandler(Deps{Sessions: sessions, Auth: NewAuth(sessions)})
+	h := NewHandler(Deps{Sessions: sessions, Auth: NewAuth(sessions, nil)})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
 	responseCode(t, rec, http.StatusOK)
@@ -363,5 +363,86 @@ func TestHealthOpen(t *testing.T) {
 	}
 	if len(rec.Result().Cookies()) != 0 {
 		t.Errorf("health response set cookies: %#v", rec.Result().Cookies())
+	}
+}
+
+// TestFirstRunModelExemption pins the wizard bootstrap window: while no
+// passphrase exists there is no way to obtain a cookie, so the first-run
+// setup screen must be able to save and test the model endpoint without one
+// (still with the CSRF header). The moment the passphrase is set, both
+// routes fall back behind the cookie check.
+func TestFirstRunModelExemption(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.ServerConfig{}
+	sessions := NewSessions(stateDir)
+	h := NewHandler(Deps{
+		Cfg: cfg, StateDir: stateDir, Sessions: sessions,
+		Auth: NewAuth(sessions, cfg),
+	})
+
+	// First run: save without a cookie is honored (stub LLM on a closed port
+	// is fine for saving; only test probes).
+	rec := serverRequest(t, h, http.MethodPost, "/api/server/model",
+		map[string]any{"host": "127.0.0.1", "port": 18000, "key": "k-1"})
+	responseCode(t, rec, http.StatusOK)
+	if cfg.ModelHost != "127.0.0.1" || cfg.ModelPort != 18000 || cfg.ModelKey != "k-1" {
+		t.Fatalf("first-run model save did not persist: %+v", cfg)
+	}
+
+	// CSRF still guards the exempt mutation.
+	noCSRF := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/server/model",
+		strings.NewReader(`{"host":"127.0.0.1","port":18000,"key":""}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(noCSRF, req)
+	responseCode(t, noCSRF, http.StatusForbidden)
+
+	// testModel answers as the route (it probes the closed port and answers
+	// 502 model_unreachable), proving the exemption reaches the handler.
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/model/test", nil)
+	responseCode(t, rec, http.StatusBadGateway)
+	if responseError(t, rec).Code != "model_unreachable" {
+		t.Errorf("test error = %q, want model_unreachable", responseError(t, rec).Code)
+	}
+
+	// GET /api/state is never exempt, even at first run: the wizard never
+	// learns server state unauthenticated.
+	anonState := httptest.NewRecorder()
+	h.ServeHTTP(anonState, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	responseCode(t, anonState, http.StatusUnauthorized)
+
+	// The passphrase route is exempt at first run (that is what flips the
+	// window shut).
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/passphrase",
+		map[string]any{"passphrase": "household"})
+	responseCode(t, rec, http.StatusOK)
+
+	// After the passphrase exists, both model routes demand a cookie again,
+	// and so does model/list (never exempt at any stage).
+	for _, path := range []string{"/api/server/model", "/api/server/model/test"} {
+		rec = serverRequest(t, h, http.MethodPost, path, map[string]any{"host": "127.0.0.1", "port": 18000, "key": ""})
+		responseCode(t, rec, http.StatusUnauthorized)
+	}
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/model/test", nil)
+	responseCode(t, rec, http.StatusUnauthorized)
+	anonList := httptest.NewRecorder()
+	h.ServeHTTP(anonList, httptest.NewRequest(http.MethodGet, "/api/server/model/list", nil))
+	responseCode(t, anonList, http.StatusUnauthorized)
+
+	// An authenticated session gets the first-run-free normal behavior back.
+	login := serverRequest(t, h, http.MethodPost, "/api/session",
+		map[string]any{"passphrase": "household"})
+	responseCode(t, login, http.StatusOK)
+	cookie := sessionCookie(t, login)
+	authReq := httptest.NewRequest(http.MethodPost, "/api/server/model",
+		strings.NewReader(`{"host":"127.0.0.1","port":18001,"key":""}`))
+	authReq.Header.Set("Content-Type", "application/json")
+	authReq.Header.Set("X-Requested-With", "fetch")
+	authReq.AddCookie(cookie)
+	authRec := httptest.NewRecorder()
+	h.ServeHTTP(authRec, authReq)
+	responseCode(t, authRec, http.StatusOK)
+	if cfg.ModelPort != 18001 {
+		t.Errorf("authenticated model save did not persist: %+v", cfg)
 	}
 }

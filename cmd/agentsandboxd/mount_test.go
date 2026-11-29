@@ -18,11 +18,12 @@ func newTestRoot(t *testing.T) http.Handler {
 	t.Helper()
 	stateDir := t.TempDir()
 	sessions := api.NewSessions(stateDir)
+	cfg := &config.ServerConfig{}
 	return newRootHandler(api.Deps{
-		Cfg:      &config.ServerConfig{},
+		Cfg:      cfg,
 		StateDir: stateDir,
 		Sessions: sessions,
-		Auth:     api.NewAuth(sessions),
+		Auth:     api.NewAuth(sessions, cfg),
 		Jobs:     jobs.NewManager(),
 	})
 }
