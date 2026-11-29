@@ -37,11 +37,24 @@ type serverState struct {
 	PanelPort      int    `json:"panelPort"`
 }
 
+// activeJobDTO is the trimmed live-job entry GET /api/state carries: the
+// dashboard needs identity and status only. Full steps and log tails stay on
+// GET /api/jobs/{id} (jobs.Snapshot is the complete shape there).
+type activeJobDTO struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	SandboxID string `json:"sandboxId"`
+	Status    string `json:"status"`
+}
+
 type stateResponse struct {
 	Sandboxes []sandboxState `json:"sandboxes"`
 	Golden    goldenState    `json:"golden"`
 	Server    serverState    `json:"server"`
 	FirstRun  bool           `json:"firstRun"`
+	// Jobs lists only jobs that are still running. It is always an array
+	// (empty when idle) so views can iterate without null checks.
+	Jobs []activeJobDTO `json:"jobs"`
 }
 
 // state serves GET /api/state. It deliberately exposes only display data:
@@ -85,6 +98,13 @@ func (h *handler) state(w http.ResponseWriter, _ *http.Request) {
 		panelPort = h.deps.Cfg.PanelPort
 	}
 	firstRun := h.deps.Cfg == nil || h.deps.Cfg.PassHash == ""
+	jobDTOs := make([]activeJobDTO, 0)
+	for _, snap := range h.svc.jobs.Active() {
+		jobDTOs = append(jobDTOs, activeJobDTO{
+			ID: snap.ID, Kind: snap.Kind,
+			SandboxID: snap.SandboxID, Status: snap.Status,
+		})
+	}
 	resp := stateResponse{
 		Sandboxes: items,
 		Golden:    golden,
@@ -94,6 +114,7 @@ func (h *handler) state(w http.ResponseWriter, _ *http.Request) {
 			MemAvailableMB: memMB,
 			PanelPort:      panelPort,
 		},
+		Jobs: jobDTOs,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

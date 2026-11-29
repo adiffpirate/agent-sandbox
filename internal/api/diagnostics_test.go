@@ -110,3 +110,40 @@ func TestDiagnosticsWithoutStampOrStateDir(t *testing.T) {
 		t.Errorf("diagnostics unexpectedly wrote config")
 	}
 }
+
+// The About card (Plan C Task 7) reads its version line from the API, so the
+// daemon must echo its build stamp. Version is a package-level seam: the
+// release build (Task 9) overrides it with -ldflags "-X .../internal/api.Version=…".
+func TestDiagnosticsReportsVersion(t *testing.T) {
+	stateDir := t.TempDir()
+	h := NewHandler(Deps{Cfg: &config.ServerConfig{}, StateDir: stateDir})
+
+	rec := serverRequest(t, h, http.MethodGet, "/api/server/diagnostics", nil)
+	responseCode(t, rec, http.StatusOK)
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["version"] != "dev" {
+		t.Errorf("version = %v, want the dev default", got["version"])
+	}
+
+	previous := Version
+	Version = "v9.9.9-test"
+	t.Cleanup(func() { Version = previous })
+	rec = serverRequest(t, h, http.MethodGet, "/api/server/diagnostics", nil)
+	responseCode(t, rec, http.StatusOK)
+	got = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["version"] != "v9.9.9-test" {
+		t.Errorf("version = %v, want the overridden build stamp", got["version"])
+	}
+
+	// Task 1 must not echo update channel settings: the update engine (and
+	// its config field) does not exist yet — that is Task 8's job.
+	if body := rec.Body.String(); strings.Contains(strings.ToLower(body), "channel") {
+		t.Errorf("diagnostics echoed an update-channel field before Task 8: %s", body)
+	}
+}

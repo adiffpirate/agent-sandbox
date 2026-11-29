@@ -1,0 +1,167 @@
+package webui
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func get(t *testing.T, h http.Handler, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	return rec
+}
+
+func contentTypeHas(t *testing.T, rec *httptest.ResponseRecorder, target, want string) {
+	t.Helper()
+	ct := rec.Header().Get("Content-Type")
+	if !strings.HasPrefix(ct, want) {
+		t.Errorf("GET %s: Content-Type = %q, want prefix %q", target, ct, want)
+	}
+}
+
+func hasWordmark(body string) bool {
+	return strings.Contains(body, "home-server")
+}
+
+// The embedded shell must arrive in the binary, not on disk at runtime: the
+// appliance serves its own UI with zero external assets (air-gap rule).
+func TestRootServesEmbeddedShell(t *testing.T) {
+	rec := get(t, Handler(), "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200; body %q", rec.Code, rec.Body.String())
+	}
+	contentTypeHas(t, rec, "/", "text/html")
+	body := rec.Body.String()
+	if !hasWordmark(body) {
+		t.Errorf("GET /: body lacks the home-server wordmark: %q", body)
+	}
+	if !strings.Contains(body, `<main id="view">`) {
+		t.Errorf("GET /: body lacks the <main id=\"view\"> shell: %q", body)
+	}
+	if !strings.Contains(body, `src="/js/app.js"`) {
+		t.Errorf("GET /: body does not load /js/app.js as the module entry: %q", body)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("GET /: Cache-Control = %q, want no-cache", cc)
+	}
+}
+
+func TestAppAssetsServeWithTheirTypes(t *testing.T) {
+	h := Handler()
+	wants := map[string]string{
+		"/css/app.css": "text/css",
+		"/js/app.js":   "text/javascript",
+		"/js/api.js":   "text/javascript",
+	}
+	for target, want := range wants {
+		rec := get(t, h, target)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", target, rec.Code)
+			continue
+		}
+		contentTypeHas(t, rec, target, want)
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("GET %s: Cache-Control = %q, want no-cache", target, cc)
+		}
+	}
+}
+
+// Fonts are vendored into the binary (air-gap rule: the panel must fetch zero
+// third-party assets at runtime). They are content-stable per file name, so
+// they get an immutable cache instead of the no-cache applied to app files.
+func TestVendoredFontsServeAsImmutableWoff2(t *testing.T) {
+	h := Handler()
+	for _, weight := range []string{"400", "500", "600", "800"} {
+		target := "/fonts/archivo-" + weight + ".woff2"
+		rec := get(t, h, target)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", target, rec.Code)
+			continue
+		}
+		body := rec.Body.Bytes()
+		if len(body) < 1024 || string(body[:4]) != "wOF2" {
+			t.Errorf("GET %s: body is %d bytes, magic %q, want a real woff2 (wOF2)",
+				target, len(body), body[:min(4, len(body))])
+		}
+
+		contentTypeHas(t, rec, target, "font/")
+		cc := rec.Header().Get("Cache-Control")
+		if !strings.Contains(cc, "immutable") || !strings.Contains(cc, "max-age=31536000") {
+			t.Errorf("GET %s: Cache-Control = %q, want immutable with a one-year max-age", target, cc)
+		}
+	}
+}
+
+// Path escapes must be refused outright: Go's own FileServer redirects
+// dot-dot paths through path cleaning, but a panel handler must never hand
+// out bytes outside the embedded tree, whatever the status dance looked like.
+func TestPathEscapesRefusedWithFourOhFour(t *testing.T) {
+	h := Handler()
+	for _, target := range []string{
+		"/../etc/passwd",
+		"/css/../../etc/passwd",
+		"/fonts/../../../etc/passwd",
+		"/..",
+		"/%2e%2e/etc/passwd",
+	} {
+		rec := get(t, h, target)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", target, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "root:") {
+			t.Errorf("GET %s leaked passwd-looking content: %q", target, rec.Body.String())
+		}
+	}
+}
+
+// Unknown extension-less paths fall back to the shell so a deep link or
+// reload never dead-ends, even though this panel routes by hash.
+func TestUnknownPathWithoutExtensionFallsBackToShell(t *testing.T) {
+	h := Handler()
+	for _, target := range []string{"/nope", "/deep/link"} {
+		rec := get(t, h, target)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200 (shell fallback)", target, rec.Code)
+			continue
+		}
+		contentTypeHas(t, rec, target, "text/html")
+		if !hasWordmark(rec.Body.String()) {
+			t.Errorf("GET %s: fallback body lacks the wordmark: %q", target, rec.Body.String())
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("GET %s: Cache-Control = %q, want no-cache", target, cc)
+		}
+	}
+}
+
+// Extension-bearing paths and asset directories never fall back: a typo in a
+// script or style URL must surface as a 404, not a silently-HTML "JS file".
+func TestUnknownAssetPathsFourOhFourWithoutFallback(t *testing.T) {
+	h := Handler()
+	for _, target := range []string{"/js/", "/js/typo.js", "/fonts/missing.woff2", "/nope.png"} {
+		rec := get(t, h, target)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", target, rec.Code)
+		}
+		if hasWordmark(rec.Body.String()) {
+			t.Errorf("GET %s fell back to the shell: %q", target, rec.Body.String())
+		}
+	}
+}
+
+// Mount only ever registers the root subtree; the API keeps its own "/api/"
+// patterns on the shared mux (proven end to end in the cmd package).
+func TestMountRegistersRootSubtree(t *testing.T) {
+	mux := http.NewServeMux()
+	Mount(mux)
+	rec := get(t, mux, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mounted GET / status = %d, want 200", rec.Code)
+	}
+	if !hasWordmark(rec.Body.String()) {
+		t.Errorf("mounted GET / lacks the wordmark: %q", rec.Body.String())
+	}
+}

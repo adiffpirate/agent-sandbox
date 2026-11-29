@@ -1,0 +1,324 @@
+/* app.css — home-server panel design system.
+
+   Token authority (docs/superpowers/notes/2026-11-29-mockup-digest.md):
+   light = identity A "shop signage" (visual-style.html); dark = identity B
+   "instrument panel" palette, with the spec-pinned dark values winning any
+   conflict: paper #141A20, surface #1D242C, ink #E8EDF2, muted #8A96A3,
+   line #313B46, accent #D2611F (binding rule: body text >= 4.5:1 contrast).
+
+   "One filled accent per screen" is a VIEW rule (views place at most one
+   .btn-primary); the tokens only define the accent.
+*/
+
+/* Vendored Archivo (latin subsets, woff2, Google Fonts css2 static
+   instances, weights 400/500/600/800). Air-gap rule: the panel loads zero
+   third-party assets at runtime — no @import, files live in /fonts/. */
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/archivo-400.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/archivo-500.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/archivo-600.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("/fonts/archivo-800.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* ------------------------------ light tokens (default) ------------------ */
+:root {
+  color-scheme: light;
+  --paper: #EDEFF1;
+  --surface: #FFFFFF;
+  --ink: #17252B;
+  --muted: #5A6672;
+  --line: #D7DBDF;
+  --accent: #C4501E;      /* utility orange: the one next right action */
+  --accent-ink: #FFFFFF;
+  --status-live: #2A7D2A;
+  --status-stopped: #5A6672;
+  --danger: #A33333;
+
+  /* card variants (digest values; same hues light and dark — they read as
+     paper notes in either theme) */
+  --amber-border: #e2c98a; --amber-bg: #fdf8ec; --amber-tile: #f3e6c4;
+  --amber-title: #8a6d1d; --amber-desc: #a08a4d; --amber-outline: #8a6d1d;
+  --red-border: #e0b4b4; --red-bg: #fdf6f6; --red-tile: #f6e3e3;
+  --red-title: #AA3333; --red-desc: #AA6666; --red-outline: #AA3333;
+
+  --log-bg: #111111; --log-ink: #88ff88;
+  --progress-track: #e0e0e0;
+
+  --icon-tile-bg: #EEEEEE;
+  --icon-tile-border: transparent;
+
+  --chip-bg: #17252B; --chip-ink: #FFFFFF; --chip-border: transparent;
+
+  --outline-border: #17252B; --outline-width: 1.5px;
+
+  --card-radius: 12px;
+  --btn-radius: 8px;
+  --chip-radius: 8px;
+
+  --font-ui: "Archivo", -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "IBM Plex Mono", Menlo, Consolas, monospace;
+}
+
+/* OS prefers-dark, no explicit choice: identity B palette, spec values win. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --paper: #141A20;
+    --surface: #1D242C;
+    --ink: #E8EDF2;
+    --muted: #8A96A3;
+    --line: #313B46;
+    --accent: #D2611F;
+    --accent-ink: #FFFFFF;
+    --status-live: #F5A524;   /* amber = live status in dark (digest B) */
+    --status-stopped: #8A96A3;
+    --danger: #CC6666;
+
+    --icon-tile-bg: transparent;
+    --icon-tile-border: #313B46;
+
+    --chip-bg: transparent; --chip-ink: #E8EDF2; --chip-border: #313B46;
+
+    --outline-border: #313B46; --outline-width: 1px;
+
+    --card-radius: 8px;
+    --btn-radius: 5px;
+    --chip-radius: 6px;
+  }
+}
+
+/* Explicit dark override (theme toggle). */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #141A20;
+  --surface: #1D242C;
+  --ink: #E8EDF2;
+  --muted: #8A96A3;
+  --line: #313B46;
+  --accent: #D2611F;
+  --accent-ink: #FFFFFF;
+  --status-live: #F5A524;
+  --status-stopped: #8A96A3;
+  --danger: #CC6666;
+
+  --icon-tile-bg: transparent;
+  --icon-tile-border: #313B46;
+
+  --chip-bg: transparent; --chip-ink: #E8EDF2; --chip-border: #313B46;
+
+  --outline-border: #313B46; --outline-width: 1px;
+
+  --card-radius: 8px;
+  --btn-radius: 5px;
+  --chip-radius: 6px;
+}
+
+/* Explicit light override (wins over prefers-dark). */
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* --------------------------------- base -------------------------------- */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.45;
+}
+h1, h2, h3 { margin: 0 0 6px; font-weight: 600; }
+p { margin: 0 0 8px; }
+a { color: inherit; }
+
+.sprite { display: none; }
+.icon { width: 20px; height: 20px; display: block; }
+.icon-tile {
+  width: 36px; height: 36px;
+  border-radius: 8px;
+  background: var(--icon-tile-bg);
+  border: 1px solid var(--icon-tile-border);
+  display: flex; align-items: center; justify-content: center;
+  flex: none;
+  color: var(--ink);
+}
+.icon-tile.is-danger { color: var(--red-outline); }
+
+/* -------------------------------- topbar ------------------------------- */
+.topbar {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.wordmark { font-weight: 800; font-size: 15px; letter-spacing: -0.02em; }
+.topbar .status {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; color: var(--muted);
+}
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.icon-btn {
+  background: transparent; border: 1px solid var(--line);
+  border-radius: var(--btn-radius);
+  padding: 6px; cursor: pointer; color: var(--ink);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+
+main { padding: 16px; max-width: 1000px; margin: 0 auto; }
+
+/* -------------------------------- cards -------------------------------- */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  padding: 14px;
+}
+.card-title { font-weight: 600; }
+.card-desc { color: var(--muted); font-size: 12px; }
+
+/* Amber card variant — recoverable caution (Stop). */
+.card-amber {
+  border-color: var(--amber-border);
+  background: var(--amber-bg);
+}
+.card-amber .card-title { color: var(--amber-title); }
+.card-amber .card-desc { color: var(--amber-desc); }
+.card-amber .icon-tile { background: var(--amber-tile); border-color: transparent; color: var(--amber-title); }
+.card-amber .btn-outline { border-color: var(--amber-outline); color: var(--amber-outline); }
+
+/* Red card variant — destructive (Reset/Delete). */
+.card-red {
+  border-color: var(--red-border);
+  background: var(--red-bg);
+}
+.card-red .card-title { color: var(--red-title); }
+.card-red .card-desc { color: var(--red-desc); }
+.card-red .icon-tile { background: var(--red-tile); border-color: transparent; color: var(--red-title); }
+.card-red .btn-outline { border-color: var(--red-outline); color: var(--red-outline); }
+
+/* -------------------------------- buttons ------------------------------- */
+.btn {
+  font: inherit; font-size: 12px; font-weight: 600;
+  padding: 7px 12px;
+  border-radius: var(--btn-radius);
+  border: 1px solid transparent;
+  background: transparent; color: var(--ink);
+  cursor: pointer;
+}
+.btn:disabled { opacity: 0.55; cursor: default; }
+/* Views place at most one filled accent button per screen (view rule). */
+.btn-primary { background: var(--accent); color: var(--accent-ink); }
+.btn-outline { border: var(--outline-width) solid var(--outline-border); color: var(--outline-border); background: transparent; }
+.btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
+
+/* Dark chip header action ("+ New sandbox"); outline chip in dark theme. */
+.chip {
+  display: inline-block;
+  background: var(--chip-bg); color: var(--chip-ink);
+  border: 1px solid var(--chip-border);
+  font-weight: 600; font-size: 11px;
+  padding: 6px 12px;
+  border-radius: var(--chip-radius);
+  text-decoration: none;
+}
+
+/* ------------------------------ status dots ---------------------------- */
+.status-dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  display: inline-block; flex: none;
+}
+.status-dot.is-live { background: var(--status-live); }
+.status-dot.is-stopped { border: 1.5px solid var(--status-stopped); background: transparent; }
+
+/* ------------------------------- log tail ------------------------------ */
+.log-block {
+  background: var(--log-bg); color: var(--log-ink);
+  font-family: var(--font-mono); font-size: 11px;
+  border-radius: 6px; padding: 10px;
+  white-space: pre-wrap; word-break: break-word;
+}
+
+/* ------------------------------- progress ------------------------------ */
+.progress { height: 10px; border-radius: 6px; background: var(--progress-track); }
+.progress-fill { height: 100%; border-radius: 6px; background: var(--accent); }
+
+/* -------------------------------- modal -------------------------------- */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 40;
+  background: rgba(8, 12, 16, 0.55);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+}
+.modal {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  padding: 16px;
+  max-width: 420px; width: 100%;
+}
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+
+/* -------------------------------- toast -------------------------------- */
+.toast {
+  position: fixed; left: 16px; bottom: 16px; z-index: 50;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--btn-radius);
+  padding: 10px 12px; font-size: 12px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+/* ------------------------- scaffold / sign-in --------------------------- */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  padding: 16px;
+  max-width: 380px;
+  margin: 48px auto;
+}
+.panel-title { font-size: 15px; font-weight: 600; }
+.panel-note { color: var(--muted); font-size: 12px; }
+.field { display: block; margin: 12px 0; }
+.field-label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+input[type="password"], input[type="text"], select {
+  font: inherit; width: 100%;
+  padding: 8px;
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.actions { display: flex; gap: 8px; margin-top: 4px; }
+.error-line { color: var(--danger); font-size: 12px; margin-top: 10px; }
+
+/* ------------------------------- motion -------------------------------- */
+/* Motion is user-triggered only (digest); respect the OS preference. */
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}

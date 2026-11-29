@@ -20,6 +20,10 @@ type diagnosticsResponse struct {
 	Sessions       int         `json:"sessions"`
 	DiskFreeMB     int64       `json:"diskFreeMB"`
 	MemAvailableMB int         `json:"memAvailableMB"`
+	// Version echoes the package-level build stamp. The update channel is
+	// deliberately not exposed here yet: the update engine is added by
+	// Task 8, and until then there is no channel to report.
+	Version string `json:"version"`
 }
 
 // diagnostics serves GET /api/server/diagnostics. Failing prereqs are
@@ -64,5 +68,6 @@ func (h *handler) diagnostics(w http.ResponseWriter, _ *http.Request) {
 		Sessions:       sessions.Count(),
 		DiskFreeMB:     freeMB,
 		MemAvailableMB: memMB,
+		Version:        Version,
 	})
 }

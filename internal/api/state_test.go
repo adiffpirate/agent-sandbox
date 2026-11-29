@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/adiffpirate/agent-sandbox/internal/config"
+	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
@@ -179,6 +180,66 @@ func TestStateHidesSecrets(t *testing.T) {
 		if strings.Contains(lower, needle) {
 			t.Errorf("GET /api/state leaked %q: %s", needle, body)
 		}
+	}
+}
+
+// GET /api/state carries the live job list so the dashboard can show running
+// actions on load without opening an SSE stream first. The entry shape is a
+// trimmed jobs.Snapshot: full steps and log tails stay on /api/jobs/{id}.
+func TestStateCarriesActiveJobs(t *testing.T) {
+	stateDir := t.TempDir()
+	mgr := jobs.NewManager()
+	h := NewHandler(Deps{Cfg: &config.ServerConfig{PanelPort: 7678}, StateDir: stateDir, Jobs: mgr})
+
+	_, _, root := getState(t, h)
+	jobsList, ok := root["jobs"].([]any)
+	if !ok {
+		t.Fatalf("jobs = %#v, want an array (empty when nothing runs)", root["jobs"])
+	}
+	if len(jobsList) != 0 {
+		t.Fatalf("jobs = %v, want empty", jobsList)
+	}
+
+	release := make(chan struct{})
+	job, err := mgr.Start("start", "sb-demo", func(*jobs.Job) error {
+		<-release
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	code, body, root := getState(t, h)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/state status = %d, want 200; body %q", code, body)
+	}
+	jobsList, ok = root["jobs"].([]any)
+	if !ok || len(jobsList) != 1 {
+		t.Fatalf("jobs = %#v, want exactly one running entry", root["jobs"])
+	}
+	entry, ok := jobsList[0].(map[string]any)
+	if !ok {
+		t.Fatalf("jobs[0] = %#v, want an object", jobsList[0])
+	}
+	if entry["id"] != job.ID || entry["kind"] != "start" || entry["sandboxId"] != "sb-demo" {
+		t.Errorf("jobs[0] identity = %v/%v/%v, want %s/start/sb-demo",
+			entry["id"], entry["kind"], entry["sandboxId"], job.ID)
+	}
+	if entry["status"] != jobs.StatusRunning {
+		t.Errorf("jobs[0].status = %v, want %s", entry["status"], jobs.StatusRunning)
+	}
+
+	close(release)
+	for i := 0; i < 200 && mgr.Len() > 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	_, body, root = getState(t, h)
+	jobsList, ok = root["jobs"].([]any)
+	if !ok {
+		t.Fatalf("jobs key vanished after the job finished: %q", body)
+	}
+	if len(jobsList) != 0 {
+		t.Errorf("jobs = %v after completion, want empty", jobsList)
 	}
 }
 

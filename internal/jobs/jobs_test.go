@@ -276,3 +276,60 @@ func TestJobRedactsSecrets(t *testing.T) {
 		t.Errorf("job did not redact secret: %q", joined)
 	}
 }
+
+// TestManagerActiveSnapshots pins the list GET /api/state renders: only
+// running jobs, sorted by id, and it empties as jobs finish.
+func TestManagerActiveSnapshots(t *testing.T) {
+	m := NewManager()
+	if got := m.Active(); len(got) != 0 {
+		t.Fatalf("Active on an idle manager = %v, want empty", got)
+	}
+	releaseA := make(chan struct{})
+	releaseB := make(chan struct{})
+	// Ids are "job-<seq>-<suffix>", so B (started first) holds the smaller
+	// id; Active must sort by id rather than leak map iteration order.
+	jb, err := m.Start("stop", "sb-b", func(*Job) error { <-releaseB; return nil })
+	if err != nil {
+		t.Fatalf("Start stop: %v", err)
+	}
+	ja, err := m.Start("start", "sb-a", func(*Job) error { <-releaseA; return nil })
+	if err != nil {
+		t.Fatalf("Start start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(m.Active()) != 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("Active never reached 2 entries: %v", m.Active())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	got := m.Active()
+	if len(got) != 2 {
+		t.Fatalf("Active = %v, want 2 entries", got)
+	}
+	if got[0].ID != jb.ID || got[1].ID != ja.ID {
+		t.Errorf("Active order = %v, %v, want %v, %v (sorted by id)", got[0].ID, got[1].ID, jb.ID, ja.ID)
+	}
+	if got[0].Kind != "stop" || got[0].SandboxID != "sb-b" || got[0].Status != StatusRunning {
+		t.Errorf("Active[0] = %+v, want stop/sb-b/running", got[0])
+	}
+
+	close(releaseA)
+	waitJob(t, m, ja.ID)
+	deadline = time.Now().Add(2 * time.Second)
+	for len(m.Active()) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("Active never dropped to 1: %v", m.Active())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	got = m.Active()
+	if got[0].ID != jb.ID {
+		t.Errorf("Active after A finished = %v, want only %v", got[0].ID, jb.ID)
+	}
+	close(releaseB)
+	waitJob(t, m, jb.ID)
+	if got := m.Active(); len(got) != 0 {
+		t.Errorf("Active after all finished = %v, want empty", got)
+	}
+}

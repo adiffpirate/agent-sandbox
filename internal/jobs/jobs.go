@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"sync"
 )
 
@@ -266,6 +267,22 @@ func (m *Manager) Len() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.running)
+}
+
+// Active snapshots every job that still holds a lock (a running job), sorted
+// by id so the list is stable across polls. GET /api/state uses it; the
+// panel re-attaches SSE subscribers for detail from these ids.
+func (m *Manager) Active() []Snapshot {
+	m.mu.Lock()
+	out := make([]Snapshot, 0, len(m.running))
+	for _, id := range m.running {
+		if j, ok := m.jobs[id]; ok {
+			out = append(out, j.Snapshot())
+		}
+	}
+	m.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // Subscribe registers a buffered (>16) listener for a job and returns its

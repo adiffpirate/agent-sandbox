@@ -17,7 +17,26 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
+	"github.com/adiffpirate/agent-sandbox/internal/webui"
 )
+
+// version is the ldflag seam for release builds:
+// -ldflags "-X main.version=vX.Y.Z" (wired by the release pipeline, Plan C
+// Task 9). It is handed to the API package so diagnostics can report it.
+var version = "dev"
+
+// newRootHandler assembles the panel wiring: the authenticated API keeps the
+// "/api/" subtree (its own middleware wraps auth around the API mux), and
+// everything else falls through to the embedded web panel. Go's ServeMux
+// matches the most specific pattern, so registering the API at "/api/" and
+// the panel at "/" keeps /api/... authenticated no matter the registration
+// order, and the panel can never answer an /api/ request.
+func newRootHandler(deps api.Deps) http.Handler {
+	root := http.NewServeMux()
+	root.Handle("/api/", api.NewHandler(deps))
+	webui.Mount(root)
+	return root
+}
 
 func defaultStateDir() string {
 	home, err := os.UserHomeDir()
@@ -68,9 +87,10 @@ func run(args []string) error {
 	defer reg.Close()
 
 	sessions := api.NewSessions(*stateDir)
+	api.Version = version
 	srv := &http.Server{
 		Addr: fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort),
-		Handler: api.NewHandler(api.Deps{
+		Handler: newRootHandler(api.Deps{
 			Cfg:      cfg,
 			Reg:      reg,
 			StateDir: *stateDir,
