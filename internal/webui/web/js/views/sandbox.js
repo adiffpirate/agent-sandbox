@@ -1,0 +1,595 @@
+/* sandbox.js — the sandbox management page at #/s/<id> (Plan C Task 5),
+   plus honest placeholder panels for #/s/<id>/files and #/s/<id>/logs until
+   Task 6 swaps in its own views (the router already routes those hashes
+   here; renderSandbox dispatches on params.sub). The modal builders — every
+   digest-pinned confirm/change dialog — live in js/views/sandboxmodals.js.
+
+    Card inventory, order and one-liners are BINDING copy from the mockup
+    digest §Sandbox page (ground truth: wizard7-management3.html +
+    management-v2-cards.html): Internet access · Assistant · Address ·
+    Password · Add-ons · Files · Activity & logs · AMBER Stop · RED Reset ·
+    RED Delete — each an icon card (36px tile + title/desc + outline
+    actions), the danger trio using the card-amber/card-red variants.
+
+    Data flow (same pattern as the dashboard, per plan decision 2):
+    - GET /api/sandboxes/{id} (the detail route this task added) is the
+      ONLY place the settings picture is readable; GET /api/state keeps the
+      live job truth (state.jobs) and feeds ctx.setState for the header.
+    - Every verb is a PATCH or a POST answering {"job": …}. The page follows
+      each job over SSE (jobEventSource), disables every action while a job
+      runs for this sandbox, re-reads both endpoints when it ends, and keeps
+      a 5s poll while anything runs (belt for dropped SSE frames).
+    - Server-true copy (verified against internal/api/sandbox_routes.go and
+      pinned by its tests):
+      · settings PATCH persists first; a LIVE instance answers
+        {"restart":true,"job":…} — the strip narrates the bounce ("Restarting
+        …") live; a stopped one answers {"restart":false} and the UI says the
+        change applies at the sandbox's next start.
+      · add-ons PATCH never bounces (the sync step runs inside Run): always
+        "applies at the sandbox's next start".
+      · rotate-password answers {"job":…} with NO password in the response
+        (the job writes .env, then restarts); the new password is only ever
+        shown by a fresh explicit Reveal (GET .../password).
+      · delete answers {"ok":true,"purgeFolder":…,"job":…}; the job runs the
+        delete — on done the panel toasts and goes back to #/.
+    - The revealed password is never state: it enters the DOM on an explicit
+      click and dies on any re-render, rotation, or navigation.
+
+    XSS house rule: sandbox names, model names, domains and image names all
+    enter the DOM through textContent; the hash-borne id is
+    encodeURIComponent-bound wherever it builds a URL.
+*/
+
+import { apiFetch, getState, startJob, jobEventSource, ApiError } from "/js/api.js";
+import { el, svgIcon, clear, toast } from "/js/ui.js";
+import { createSandboxModals } from "/js/views/sandboxmodals.js";
+
+const AGENT_WORDS = { opencode: "OpenCode", hermes: "Hermes" };
+
+// The thin card word for each internet mode (the picker labels with
+// "(default)" live in sandboxmodals.js, shared with the wizard's words).
+const MODE_CARD_WORDS = {
+  "model-only": "Nothing but the model",
+  sites: "Only these sites",
+  all: "Everything",
+};
+
+// Job kind -> household words (same translation as the dashboard's chips).
+const JOB_WORDS = {
+  create: "Setting up",
+  start: "Starting",
+  stop: "Stopping",
+  restart: "Restarting",
+  reset: "Resetting",
+  delete: "Deleting",
+  "rotate-password": "Changing the password",
+  restore: "Restoring",
+};
+const SERVER_WORDS = {
+  pull: "pulling a Docker image",
+  build: "rebuilding the system image",
+};
+
+// The assistant URL is built from the host the BROWSER already uses (same
+// LAN box), never from a daemon-reported address — the dashboard's rule.
+function agentUrl(port) {
+  return "http://" + location.hostname + ":" + port;
+}
+
+async function copyText(text) {
+  try {
+    if (!navigator.clipboard) throw new Error("no clipboard");
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false; // insecure origin or denied: the caller says so honestly
+  }
+}
+
+export function renderSandbox(ctx, params) {
+  const view = document.getElementById("view");
+  clear(view);
+
+  // Task 6's two sub-pages: honest placeholder panels for now, behind the
+  // same route + cleanup contract so files.js/logs.js can take over cleanly.
+  if (params.sub) return renderSubpage(view, params);
+
+  const id = params.id;
+  const base = "/api/sandboxes/" + encodeURIComponent(id);
+
+  let alive = true; // route-epoch guard: late arrivals die with the view
+  const sources = []; // live EventSource handles (all closed by cleanup)
+  let pollTimer = null; // 5s belt while any job runs
+  let state = ctx.state || { sandboxes: [], jobs: [] }; // live GET /api/state DTO
+  let detail = null; // GET detail DTO; null until the first load lands
+  let notFound = false;
+  let pwLine = ""; // honest password-card result line (never a secret)
+
+  function cleanup() {
+    alive = false;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    for (const es of sources) es.close();
+    sources.length = 0;
+  }
+
+  const thinRow = () => (state.sandboxes || []).find((sb) => sb.id === id) || null;
+  const isRunning = () => (detail ? detail.status === "on" : (thinRow() || {}).status === "on");
+
+  function settings() {
+    return (detail && detail.settings) || {};
+  }
+
+  // One re-read of both endpoints, then a full re-render — the single source
+  // of truth after any job event, any 409 surfacing, or the 5s belt.
+  async function refresh() {
+    if (!alive) return;
+    try {
+      const [st, d] = await Promise.all([getState(), apiFetch(base)]);
+      if (!alive) return;
+      ctx.setState(st);
+      state = st;
+      detail = d;
+      render();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        // Deleted from another tab (or a bad deep link): say so and go home.
+        notFound = true;
+        toast("Sandbox not found.");
+        location.hash = "#/";
+      }
+      // 401 already swapped the shell to sign-in; other errors: the next
+      // belt round or navigation tries again.
+    }
+  }
+
+  function activeJob() {
+    return (state.jobs || []).find((j) => j.sandboxId === id) || null;
+  }
+
+  /* -------------------------- long-action strip -------------------------- */
+  /* The digest's long-action pattern in page-sized form: kind word, step
+     caption, progress bar, honest "you can leave this page" note, mono log
+     tail. Not extracted to controls.js: the wizard's progress phase is
+     create-specific (fixed step count, Try-again flow) and the dashboard's
+     chip is a one-liner — this middle shape fits neither without contortion,
+     so it stays local (noted in the task report). */
+  function jobStrip(job) {
+    const strip = el("div", "job-strip");
+    strip.appendChild(el("p", null,
+      (JOB_WORDS[job.kind] || "Working") + " " + (detail ? detail.name : "") + "\u2026"));
+    const caption = el("p", "panel-note");
+    strip.appendChild(caption);
+    const bar = el("div", "progress");
+    const fill = el("div", "progress-fill");
+    fill.style.width = "0%";
+    bar.appendChild(fill);
+    strip.appendChild(bar);
+    strip.appendChild(el("p", "panel-note", "You can leave this page; it keeps working."));
+    const log = el("div", "log-block sb-job-log");
+    strip.appendChild(log);
+    follow(job, { caption, fill, log });
+    return strip;
+  }
+
+  // Follow one job over SSE; on a terminal status close the stream (an open
+  // EventSource auto-reconnects and would loop on terminal frames) and
+  // re-read the truth. Delete ends the page's reason to exist: toast + home.
+  function follow(job, nodes) {
+    const es = jobEventSource(job.id);
+    sources.push(es);
+    es.onmessage = (event) => {
+      if (!alive) return;
+      let snap;
+      try {
+        snap = JSON.parse(event.data);
+      } catch {
+        return; // never act on a frame we cannot read
+      }
+      if (nodes) paintSnapshot(snap, nodes);
+      if (snap.status && snap.status !== "running") {
+        es.close();
+        if (job.kind === "delete") {
+          if (snap.status === "done") {
+            toast("Sandbox deleted.");
+            location.hash = "#/"; // router runs our cleanup right after
+          } else {
+            toast(snap.error || "The delete job failed. The sandbox is still listed.");
+            refresh();
+          }
+          return;
+        }
+        if (job.kind === "rotate-password") {
+          // done: the POST never carried the password, so the card points at
+          // a fresh Reveal. error (say, the bounce's boot failed): the
+          // server's own sentence — Reveal shows the true env either way,
+          // because it always re-GETs.
+          if (snap.status === "done") pwLine = "New password set. Reveal to see it.";
+        } else if (snap.status === "error") {
+          toast(snap.error || "The server reported an error while working on this sandbox.");
+        }
+        refresh();
+      }
+    };
+    // es.onerror stays unwired: EventSource reconnects, Subscribe replays
+    // the latest snapshot, and the 5s belt below is the backstop.
+  }
+
+  function paintSnapshot(snap, nodes) {
+    const steps = snap.steps || [];
+    const total = Math.max(1, steps.length);
+    nodes.fill.style.width =
+      (snap.percent > 0 ? snap.percent : Math.round(((snap.step || 0) / total) * 100)) + "%";
+    nodes.caption.textContent = (snap.step || 0) > 0
+      ? "Step " + snap.step + " of " + total + ": " + (steps[steps.length - 1] || "")
+      : "\u2026";
+    nodes.log.textContent = (snap.logs || []).join("\n");
+    nodes.log.hidden = !snap.logs || snap.logs.length === 0;
+    nodes.log.scrollTop = nodes.log.scrollHeight;
+  }
+
+  /* ----------------------------- PATCH verbs ---------------------------- */
+  /* The PATCH tail shared by the Internet/Assistant/Add-ons modals: on a
+     live instance the server bounces with restart:true + a job (state.jobs
+     carries it — the refresh below renders the strip attached); otherwise
+     the change simply waits for the next start, and the modal's Saved toast
+     says so. Refusals (400/404/409) land in the modal's own error line,
+     verbatim, and the page re-reads state to converge on who owns a job. */
+  async function patchSettings(body, modalHandle, line) {
+    try {
+      const data = await apiFetch(base + "/settings", { method: "PATCH", body });
+      if (!alive) return;
+      if (data && data.restart && data.job) {
+        modalHandle.close(); // the strip takes over the narration
+      } else {
+        modals.savedForNextStart();
+        modalHandle.close();
+      }
+      refresh();
+    } catch (err) {
+      line.textContent = err instanceof ApiError ? err.message : "Could not reach the server.";
+      line.hidden = false;
+      refresh();
+    }
+  }
+
+  // Shared POST-job tail for the Stop/Reset/Delete confirms: the refusal
+  // sentence (the 409 "A job is already running…" text included) lands in
+  // the modal, acceptance closes it and lets the strip narrate the job.
+  async function runAction(button, path, body, modalHandle, line) {
+    button.disabled = true;
+    try {
+      await startJob(base + path, body);
+      if (!alive) return;
+      modalHandle.close();
+      refresh(); // state.jobs carries the job: the strip renders attached
+    } catch (err) {
+      button.disabled = false;
+      line.textContent = err instanceof ApiError ? err.message : "Could not reach the server.";
+      line.hidden = false;
+      refresh();
+    }
+  }
+
+  const modals = createSandboxModals({
+    settings,
+    isRunning,
+    patch: patchSettings,
+    runAction,
+  });
+
+  /* ---------------------------- card anatomy ---------------------------- */
+  function mgmtCard({ icon, title, desc, chips = null, extra = null, variant = "", actions = [] }) {
+    const card = el("section", "card mgmt-card" + (variant ? " " + variant : ""));
+    const tile = el("span", "icon-tile");
+    tile.appendChild(svgIcon(icon));
+    card.appendChild(tile);
+    const body = el("div", "card-row-body");
+    body.appendChild(el("span", "card-title", title));
+    const descNode = el("span", "card-desc", desc);
+    body.appendChild(descNode);
+    if (chips) body.appendChild(chips);
+    if (extra) body.appendChild(extra);
+    card.appendChild(body);
+    for (const action of actions) card.appendChild(action);
+    return { card, descNode };
+  }
+
+  function actionButton(label, onClick, busy) {
+    const button = el("button", "btn btn-outline", label);
+    button.type = "button";
+    if (busy) button.disabled = true;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  /* Password card: Reveal is the only door to the secret. The fetched
+     value lives in this card's closure for exactly one display (Hide,
+     rotation, or any re-render removes it), Copy fetches fresh for its own
+     copy, and the rotate job's response carries no password — the post-job
+     line says to Reveal again. */
+  function passwordCard(busy) {
+    const line = el("p", "result-line is-muted");
+    line.hidden = !pwLine;
+    if (pwLine) line.textContent = pwLine;
+    const built = mgmtCard({
+      icon: "key",
+      title: "Password",
+      desc: "••••••••••••",
+      extra: line,
+    });
+    let shown = null; // the displayed secret (display-only, never in state)
+
+    function hide() {
+      shown = null;
+      built.descNode.textContent = "••••••••••••";
+      built.descNode.className = "card-desc";
+      reveal.textContent = "Reveal";
+    }
+    function show(value) {
+      shown = value;
+      built.descNode.textContent = value;
+      built.descNode.className = "mono-value";
+      reveal.textContent = "Hide";
+    }
+    function report(text) {
+      pwLine = text;
+      line.textContent = text;
+      line.hidden = false;
+    }
+    async function fetchPassword() {
+      const data = await apiFetch(base + "/password");
+      return (data && data.password) || "";
+    }
+
+    const reveal = actionButton("Reveal", async () => {
+      if (shown !== null) {
+        hide();
+        return;
+      }
+      try {
+        show(await fetchPassword());
+      } catch (err) {
+        report(err instanceof ApiError ? err.message : "Could not reach the server.");
+      }
+    }, false); // Reveal is a GET: a running job cannot refuse it
+    const copy = actionButton("Copy", async () => {
+      copy.disabled = true;
+      try {
+        const value = await fetchPassword();
+        report(await copyText(value)
+          ? "Password copied."
+          : "This browser cannot copy from an insecure page. Reveal the password and copy it by hand.");
+      } catch (err) {
+        report(err instanceof ApiError ? err.message : "Could not reach the server.");
+      } finally {
+        copy.disabled = busy;
+      }
+    }, busy);
+    const change = actionButton("Change", async () => {
+      change.disabled = true;
+      hide(); // the on-screen secret is about to be false
+      try {
+        await startJob(base + "/rotate-password");
+        if (!alive) return;
+        pwLine = "";
+        line.hidden = true;
+        refresh(); // the strip narrates; on done the follow sets the honest line
+      } catch (err) {
+        change.disabled = busy;
+        report(err instanceof ApiError ? err.message : "Could not reach the server.");
+        refresh();
+      }
+    }, busy);
+    built.card.appendChild(reveal);
+    built.card.appendChild(copy);
+    built.card.appendChild(change);
+    return built.card;
+  }
+
+  /* ------------------------------- render ------------------------------- */
+  function render() {
+    if (!alive || notFound) return;
+    clear(view);
+    for (const es of sources) es.close();
+    sources.length = 0;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    // A full re-render re-hides any revealed password (the password card
+    // rebuilds on its dots); the secret never survives into state.
+
+    const running = isRunning();
+    const busy = !!activeJob(); // a job for THIS sandbox gates every action
+    const name = (detail && detail.name) || (thinRow() || {}).name || "Sandbox";
+    const port = detail ? detail.agentWebPort : (thinRow() || {}).agentWebPort;
+
+    // Header: ← back · name · status dot; right: THE one filled accent, and
+    // only when running (the management mockups' oversized Open assistant).
+    const head = el("div", "sb-head");
+    const back = el("a", "back-link", "\u2190");
+    back.href = "#/";
+    back.setAttribute("aria-label", "Back to dashboard");
+    head.appendChild(back);
+    head.appendChild(el("h1", "sb-name", name));
+    const status = el("span", "sb-status" + (running ? " is-running" : ""));
+    status.appendChild(el("span", "status-dot " + (running ? "is-live" : "is-stopped")));
+    status.appendChild(el("span", null, running ? "RUNNING" : "STOPPED"));
+    head.appendChild(status);
+    if (running && port) {
+      const open = el("a", "btn btn-primary sb-open", "Open assistant");
+      open.href = agentUrl(port) + "/";
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      head.appendChild(open);
+    }
+    view.appendChild(head);
+
+    const jobs = state.jobs || [];
+
+    // Server-wide jobs (empty sandboxId) block every sandbox action: say so
+    // (the dashboard's honest strip, same words).
+    for (const job of jobs) {
+      if (job.sandboxId) continue;
+      const strip = el("div", "job-strip");
+      strip.appendChild(el("p", null,
+        "The server is busy: " + (SERVER_WORDS[job.kind] || "working") + "\u2026"));
+      strip.appendChild(el("p", "panel-note",
+        "Sandboxes cannot start or stop until it finishes."));
+      view.appendChild(strip);
+      follow(job, null);
+    }
+
+    // This sandbox's own job: the long-action strip, followed live.
+    const job = activeJob();
+    if (job) view.appendChild(jobStrip(job));
+
+    const cards = el("div", "mgmt");
+    const st = settings();
+    const ready = !!detail; // every verb needs the detail DTO
+
+    // 1 · Internet access — human mode words, sites as chips.
+    const siteChips = st.network_mode === "sites" && (st.domains || []).length
+      ? (() => {
+          const box = el("div", "chip-list");
+          for (const site of st.domains) box.appendChild(el("span", "chip-item", site));
+          return box;
+        })()
+      : null;
+    cards.appendChild(mgmtCard({
+      icon: "globe",
+      title: "Internet access",
+      desc: MODE_CARD_WORDS[st.network_mode] || "",
+      chips: siteChips,
+      actions: [actionButton("Change", () => modals.internet(), busy || !ready)],
+    }).card);
+
+    // 2 · Assistant.
+    cards.appendChild(mgmtCard({
+      icon: "robot",
+      title: "Assistant",
+      desc: (AGENT_WORDS[st.agent] || st.agent || "") + " \u00b7 model: " + (st.model || ""),
+      actions: [actionButton("Change", () => modals.assistant(), busy || !ready)],
+    }).card);
+
+    // 3 · Address — the browser-host-built URL, shown selectable, Copy with
+    // an honest word when the browser refuses (insecure origin).
+    const addressCard = mgmtCard({
+      icon: "plug",
+      title: "Address",
+      desc: port ? agentUrl(port) : "",
+    });
+    const copyAddress = actionButton("Copy", async () => {
+      copyAddress.disabled = true;
+      const ok = await copyText(port ? agentUrl(port) : "");
+      addressCard.descNode.textContent = ok
+        ? "Address copied."
+        : "This browser cannot copy from an insecure page. Select the address and copy it by hand.";
+      copyAddress.disabled = false;
+    }, !port);
+    addressCard.card.appendChild(copyAddress);
+    cards.appendChild(addressCard.card);
+
+    // 4 · Password.
+    cards.appendChild(passwordCard(busy));
+
+    // 5 · Add-ons.
+    const docker = (st.addons || {}).docker || {};
+    let dockerDesc = "Docker: off";
+    if (docker.enabled) {
+      const n = (docker.images || []).length;
+      dockerDesc = "Docker: on" + (n ? " (" + n + (n === 1 ? " image" : " images") + ")" : "");
+    }
+    cards.appendChild(mgmtCard({
+      icon: "whale",
+      title: "Add-ons",
+      desc: dockerDesc,
+      actions: [actionButton("Manage", () => modals.addons(), busy || !ready)],
+    }).card);
+
+    // 6 · Files · Activity & logs — Task 6's sub-pages ride this route now
+    // as honest placeholders.
+    const filesCard = mgmtCard({
+      icon: "folder",
+      title: "Files \u00b7 Activity & logs",
+      desc: "Folder contents \u00b7 what the sandbox is doing",
+    });
+    const openFiles = el("a", "btn btn-outline", "Open");
+    openFiles.href = "#/s/" + encodeURIComponent(id) + "/files";
+    filesCard.card.appendChild(openFiles);
+    cards.appendChild(filesCard.card);
+
+    // 7 · AMBER Stop (recoverable caution, digest copy verbatim).
+    cards.appendChild(mgmtCard({
+      icon: "warning",
+      variant: "card-amber",
+      title: "Stop sandbox",
+      desc: "The assistant goes offline. Nothing is lost.",
+      actions: [actionButton("Stop", () => modals.stop(), busy || !running || !ready)],
+    }).card);
+
+    // 8 · RED Reset (state gone, folder kept).
+    cards.appendChild(mgmtCard({
+      icon: "list",
+      variant: "card-red",
+      title: "Reset to clean state",
+      desc: "Your folder stays. The sandbox's working state starts over.",
+      actions: [actionButton("Reset", () => modals.reset(), busy || !ready)],
+    }).card);
+
+    // 9 · RED Delete (asks about the folder — the modal does).
+    cards.appendChild(mgmtCard({
+      icon: "warning",
+      variant: "card-red",
+      title: "Delete sandbox",
+      desc: "Removes the sandbox. Asks what to do with the folder.",
+      actions: [actionButton("Delete", () => modals.delete(), busy || !ready)],
+    }).card);
+
+    view.appendChild(cards);
+
+    if (!detail) view.appendChild(el("p", "panel-note", "Reading the sandbox\u2026"));
+
+    if (jobs.length) pollTimer = setTimeout(refresh, 5000); // the belt
+  }
+
+  // First paint from whatever the shell already has, then the server truth.
+  render();
+  refresh();
+  return cleanup;
+}
+
+/* ---------------------- files / logs placeholders ---------------------- */
+/* Honest stand-ins on the Task 6 routes (#/s/<id>/files, #/s/<id>/logs).
+   They obey the cleanup contract (sync view, returned hook) so files.js and
+   logs.js can replace this dispatch without touching the router. Task 10's
+   scenario (c) file checks (including the XSS-named file rendering as text)
+   run against the real files page, not these stubs. */
+function renderSubpage(view, params) {
+  let alive = true;
+  const which = params.sub === "logs" ? "logs" : "files";
+  const back = "#/s/" + encodeURIComponent(params.id);
+
+  const panel = el("section", "panel");
+  const headRow = el("div", "sb-head");
+  const backLink = el("a", "back-link", "\u2190");
+  backLink.href = back;
+  backLink.setAttribute("aria-label", "Back to the sandbox page");
+  headRow.appendChild(backLink);
+  headRow.appendChild(el("h1", "sb-name", which === "logs" ? "Activity & logs" : "Files"));
+  panel.appendChild(headRow);
+  panel.appendChild(el("p", "panel-note", which === "logs"
+    ? "The activity and logs page arrives with the next task of this build."
+    : "The files page (browse, upload, download) arrives with the next task of this build."));
+  const sibling = el("a", "btn btn-outline", which === "logs" ? "Files" : "Activity & logs");
+  sibling.href = back + (which === "logs" ? "/files" : "/logs");
+  panel.appendChild(sibling);
+  view.appendChild(panel);
+
+  return () => {
+    alive = false;
+  };
+}

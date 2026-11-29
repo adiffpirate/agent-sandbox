@@ -2,16 +2,20 @@
 
    What is real here: the shell, the theme toggle, the api.js client, the
    hash router, sign-in (js/views/signin.js), the first-run setup screen
-   (js/views/first-run.js), the dashboard grid (js/views/dashboard.js) and
-   the five-step create wizard (js/views/wizard.js).
-   What is NOT here yet, by plan: the sandbox page (Task 5), files and logs
-   (Task 6) and the full This-server page (Task 7) — those routes stand in
-   with honest placeholders until their tasks land.
+   (js/views/first-run.js), the dashboard grid (js/views/dashboard.js),
+   the five-step create wizard (js/views/wizard.js) and the sandbox page
+   (js/views/sandbox.js).
+   What is NOT here yet, by plan: the real files and logs sub-pages
+   (Task 6; #/s/<id>/files and #/s/<id>/logs ride the sandbox route as
+   honest placeholders meanwhile) and the full This-server page (Task 7).
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
    - #/server  this-server checklist skeleton (replaced by Task 7)
    - #/new     five-step create wizard (js/views/wizard.js)
+   - #/s/<id>  sandbox page (js/views/sandbox.js); optional /files and
+               /logs sub-hashes, id and sub passed to the view as
+               params = {id, sub} (the id is percent-decoded from the hash)
    - #/signin  sign-in (guest-only)
    - #/setup   first-run setup (guest-only; reached from the sign-in
                screen's own entry point — unauthenticated GET /api/state
@@ -20,7 +24,8 @@
                answer honestly if the machine is already configured)
    Unknown hashes fall back to #/. Guest routes bounce to #/ when a session
    is present; protected routes render sign-in when it is not (the hash
-   stays put, so a deep link survives the sign-in).
+   stays put, so a deep link survives the sign-in). Views receive
+   (ctx, params); params is null for the exact-match routes above.
 
    Cleanup contract (plan decision 2): a view function must be SYNC and may
    return a cleanup function directly; the router calls that hook before
@@ -40,6 +45,7 @@ import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
 import { renderWizard } from "/js/views/wizard.js";
+import { renderSandbox } from "/js/views/sandbox.js";
 
 /* --------------------------- theme toggle ------------------------------ */
 /* auto follows the OS; light/dark pin it. Choice persists in localStorage
@@ -125,6 +131,30 @@ const ROUTES = {
   "#/setup": { view: renderFirstRun, guest: true },
 };
 
+// The sandbox routes carry their id in the hash, so they cannot live in the
+// exact-match ROUTES table. Task 6 replaces sandbox.js's honest /files and
+// /logs placeholder panels without touching this resolution or the cleanup
+// contract.
+const SANDBOX_HASH = /^#\/s\/([^/]+)(?:\/(files|logs))?$/;
+const SANDBOX_ROUTE = { view: renderSandbox };
+
+function resolveRoute() {
+  const hash = location.hash || "#/";
+  if (ROUTES[hash]) return { route: ROUTES[hash], params: null };
+  const match = SANDBOX_HASH.exec(hash);
+  if (match) {
+    try {
+      return {
+        route: SANDBOX_ROUTE,
+        params: { id: decodeURIComponent(match[1]), sub: match[2] || "" },
+      };
+    } catch {
+      // A malformed percent-escape in the id is just an unknown hash.
+    }
+  }
+  return { route: ROUTES["#/"], params: null }; // unknown hashes fall back to #/
+}
+
 const ctx = {
   note: "", // sign-in note override ("The session ended. Sign in again.")
   state: null, // the live GET /api/state DTO; renderRoute refreshes it per route
@@ -169,7 +199,7 @@ function currentHash() {
 
 function renderRoute() {
   cleanupView();
-  const route = ROUTES[currentHash()];
+  const { route, params } = resolveRoute();
   if (session === null) return; // boot() renders when the state arrives
   if (session) {
     setStatus(session);
@@ -179,12 +209,12 @@ function renderRoute() {
       return;
     }
     ctx.state = session;
-    mountResult(route.view(ctx));
+    mountResult(route.view(ctx, params));
     return;
   }
   setStatus(null);
   ctx.state = session;
-  if (route.guest) mountResult(route.view(ctx));
+  if (route.guest) mountResult(route.view(ctx, params));
   else mountResult(renderSignIn(ctx)); // hash stays put: the sign-in lands back on it
 }
 

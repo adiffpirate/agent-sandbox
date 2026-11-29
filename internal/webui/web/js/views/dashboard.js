@@ -111,7 +111,14 @@ export function renderDashboard(ctx) {
   function sandboxCard(sb, job) {
     const running = sb.status === "on";
     const card = el("section", "card card-dash");
-    card.appendChild(el("h2", "card-title", sb.name));
+    // Task 3's deferred link, taken up by Task 5: the name is the way into
+    // the sandbox page (chevron marks it); the action buttons keep their own
+    // click targets, so nothing else on the card navigates.
+    const title = el("h2", "card-title");
+    const nameLink = el("a", "dash-name", sb.name + " \u203a");
+    nameLink.href = "#/s/" + encodeURIComponent(sb.id);
+    title.appendChild(nameLink);
+    card.appendChild(title);
 
     // Status semantics (digest): filled dot + mono line `● RUNNING · agent`;
     // hollow muted dot + `○ STOPPED · agent`.

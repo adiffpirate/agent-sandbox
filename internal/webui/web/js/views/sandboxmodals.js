@@ -1,0 +1,411 @@
+/* sandboxmodals.js — the sandbox page's modal builders (Plan C Task 5,
+   split out of js/views/sandbox.js so each file stays reviewable).
+   The digest-pinned copy lives here verbatim: wizard step-2/step-3 option
+   words (the wizard and this page must speak the same words), the amber
+   Stop and red Reset/Delete one-liners, the reset "back up the assistant's
+   home first" checkbox, and the delete folder question.
+
+   The page hands in one small API:
+     settings()  the live sandbox.Settings view (from the detail DTO),
+     isRunning() the live-instance verdict (shows the "restarts" note),
+     patch(body, handle, line)   PATCH + bounce/next-start handling + re-read,
+     runAction(button, path, body, handle, line) POST-job tail: refusals
+       (the 409 sentence included) land in `line` verbatim, acceptance
+       closes the modal and lets the page's strip narrate the job.
+
+   XSS house rule as everywhere: strings (names, domains, image names,
+   server sentences) enter the DOM through el()/textContent only.
+
+   Lazy probes (model list, Docker catalog) are cached HERE because only
+   modals consume them; each modal redraws in place when its probe lands,
+   and the redraw no-ops once the modal is gone (isConnected guard).
+*/
+
+import { apiFetch, ApiError } from "/js/api.js";
+import { el, clear, openModal, toast } from "/js/ui.js";
+import { tileGroup, sitesEditor, selectField } from "/js/controls.js";
+
+// Spec §Shape internet words + the wizard step-3 descriptions, verbatim.
+const INTERNET_ENTRIES = [
+  { value: "model-only", title: "Nothing but the model (default)",
+    desc: "The assistant reaches the model server and nothing else." },
+  { value: "sites", title: "Only these sites",
+    desc: "The assistant reaches the model server and the sites you list." },
+  { value: "all", title: "Everything",
+    desc: "The assistant reaches any site on the internet." },
+];
+
+// Wizard step-2 binding copy (wizard-v6-agentcopy.html).
+const AGENT_ENTRIES = [
+  { value: "opencode", title: "OpenCode",
+    desc: "A coding agent made for software development." },
+  { value: "hermes", title: "Hermes",
+    desc: "A general-purpose agent for chat, writing, questions and everyday tasks. Remembers you and your past conversations between sessions." },
+];
+
+function errorLine() {
+  const line = el("p", "error-line");
+  line.hidden = true;
+  line.setAttribute("role", "alert");
+  return line;
+}
+
+function button(label, variant) {
+  const node = el("button", "btn " + variant, label);
+  node.type = "button";
+  return node;
+}
+
+// Wire the [Cancel, act] pair returned from actions: [] selectors.
+function wireActions(handle, pairs) {
+  const buttons = handle.node.querySelectorAll(".modal-actions .btn");
+  pairs.forEach((onClick, index) => {
+    if (buttons[index]) buttons[index].addEventListener("click", onClick);
+  });
+}
+
+export function createSandboxModals(page) {
+  let modelProbe = null; // null = not loaded; else {manual, models, note}
+  let modelLoading = false;
+  let assistantRedraw = null; // set while the Assistant modal is mounted
+  let catalog = null; // null = not loaded; else the docker/images DTO
+  let catalogLoading = false;
+  let addonRedraw = null; // set while the Add-ons modal is mounted
+
+  /* ---- Card 1: Internet access (reuses the wizard's internet controls) ---- */
+  function internet() {
+    const draft = {
+      networkMode: page.settings().network_mode || "model-only",
+      domains: [...(page.settings().domains || [])],
+    };
+    const note = el("p", "panel-note", "Nothing is deleted when the internet option changes.");
+    const restartNote = el("p", "panel-note", "This restarts the sandbox to apply the change.");
+    restartNote.hidden = !page.isRunning();
+    const line = errorLine();
+    const bodyBox = el("div");
+    let handle = null;
+
+    function redraw() {
+      clear(bodyBox);
+      bodyBox.appendChild(tileGroup({
+        name: "net",
+        columns: true,
+        entries: INTERNET_ENTRIES,
+        selected: draft.networkMode,
+        onSelect: (value) => { draft.networkMode = value; redraw(); },
+      }));
+      if (draft.networkMode === "sites") {
+        bodyBox.appendChild(sitesEditor(() => draft.domains, () => redraw()));
+      }
+    }
+    redraw();
+
+    handle = openModal({
+      title: "Internet access",
+      body: [note, restartNote, bodyBox, line],
+      actions: [button("Cancel", "btn-outline"), button("Save", "btn-outline")],
+    });
+    wireActions(handle, [
+      () => handle.close(),
+      () => {
+        if (draft.networkMode === "sites" && draft.domains.length === 0) {
+          line.textContent = "Add at least one site, or pick a different internet option.";
+          line.hidden = false;
+          return;
+        }
+        page.patch(
+          { networkMode: draft.networkMode, domains: draft.networkMode === "sites" ? draft.domains : [] },
+          handle, line,
+        );
+      },
+    ]);
+  }
+
+  /* ----------------- Card 2: Assistant (agent + model) ------------------- */
+  function assistant() {
+    const draft = {
+      agent: page.settings().agent || "opencode",
+      model: page.settings().model || "",
+    };
+    const note = el("p", "panel-note", "You can switch assistants later \u2014 the folder stays.");
+    const restartNote = el("p", "panel-note", "This restarts the sandbox to apply the change.");
+    restartNote.hidden = !page.isRunning();
+    const line = errorLine();
+    const bodyBox = el("div");
+    let handle = null;
+
+    function redraw() {
+      // Only meaningful while this modal is mounted; the probe can land late.
+      if (!handle || !handle.node.isConnected) return;
+      clear(bodyBox);
+      bodyBox.appendChild(tileGroup({
+        name: "agent",
+        entries: AGENT_ENTRIES,
+        selected: draft.agent,
+        onSelect: (value) => { draft.agent = value; },
+      }));
+      if (!modelProbe) {
+        bodyBox.appendChild(el("p", "panel-note", "Asking the model endpoint for its model list\u2026"));
+      } else if (!modelProbe.manual) {
+        bodyBox.appendChild(selectField(
+          "Model",
+          modelProbe.models.map((name) => ({ value: name, label: name })),
+          draft.model,
+          (value) => { draft.model = value; },
+        ));
+      } else {
+        const field = el("label", "field");
+        field.appendChild(el("span", "field-label", "Model"));
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = draft.model;
+        input.autocomplete = "off";
+        input.addEventListener("input", () => { draft.model = input.value; });
+        field.appendChild(input);
+        bodyBox.appendChild(field);
+        bodyBox.appendChild(el("p", "panel-note",
+          (modelProbe.note || "The model endpoint did not offer a list.") + " Type the model name here."));
+      }
+    }
+
+    handle = openModal({
+      title: "Assistant",
+      body: [note, restartNote, bodyBox, line],
+      actions: [button("Cancel", "btn-outline"), button("Save", "btn-outline")],
+    });
+    assistantRedraw = redraw;
+    redraw();
+    if (!modelProbe && !modelLoading) loadModelProbe();
+    wireActions(handle, [
+      () => handle.close(),
+      () => {
+        if (!modelProbe) {
+          line.textContent = "Still reading the model list. Try again in a moment.";
+          line.hidden = false;
+          return;
+        }
+        if (draft.model === "") {
+          line.textContent = "Pick or type a model name.";
+          line.hidden = false;
+          return;
+        }
+        page.patch({ agent: draft.agent, model: draft.model }, handle, line);
+      },
+    ]);
+  }
+
+  function loadModelProbe() {
+    modelLoading = true;
+    (async () => {
+      let probe;
+      try {
+        const data = await apiFetch("/api/server/model/list");
+        if (data && Array.isArray(data.models) && data.models.length > 0) {
+          probe = { manual: false, models: data.models, note: "" };
+        } else if (data && data.manual) {
+          probe = { manual: true, models: [], note: "The model endpoint did not offer a list." };
+        } else {
+          probe = { manual: true, models: [], note: "The model endpoint offered no models." };
+        }
+      } catch (err) {
+        probe = {
+          manual: true, models: [],
+          note: err instanceof ApiError ? err.message : "The model list could not be read.",
+        };
+      }
+      modelLoading = false;
+      modelProbe = probe;
+      if (assistantRedraw) assistantRedraw();
+    })();
+  }
+
+  /* -------- Card 5: Add-ons (docker pill + catalog checkboxes) ----------- */
+  /* The server never bounces an add-on change (the sync step runs inside
+     Run), so the page's Saved line always reads "next start". */
+  function addons() {
+    const addon = (page.settings().addons || {}).docker || {};
+    const draft = { enabled: !!addon.enabled, images: [...(addon.images || [])] };
+    const line = errorLine();
+    const bodyBox = el("div");
+    let handle = null;
+
+    function imageBox() {
+      const box = el("div", "addon-picker");
+      if (!catalog) {
+        box.appendChild(el("p", "panel-note", "Reading the server's image list\u2026"));
+        return box;
+      }
+      if (!catalog.available) {
+        // The API's contract sentence, verbatim; nothing to select.
+        box.appendChild(el("p", "result-line is-muted",
+          catalog.error || "this server has no Docker daemon running \u2014 the Docker add-on needs it."));
+        return box;
+      }
+      if (!catalog.images || catalog.images.length === 0) {
+        box.appendChild(el("p", "panel-note",
+          "No images on this server yet. Add them under This server first."));
+        return box;
+      }
+      const list = el("div", "img-list");
+      for (const img of catalog.images) {
+        const label = el("label", "img-row");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = draft.images.includes(img.name);
+        check.addEventListener("change", () => {
+          if (check.checked) draft.images.push(img.name);
+          else draft.images = draft.images.filter((n) => n !== img.name);
+        });
+        label.appendChild(check);
+        label.appendChild(el("span", "img-name", img.name));
+        label.appendChild(el("span", "img-size", img.size || ""));
+        list.appendChild(label);
+      }
+      box.appendChild(list);
+      return box;
+    }
+
+    function redraw() {
+      // Only meaningful while this modal is mounted; the probe can land late.
+      if (!handle || !handle.node.isConnected) return;
+      clear(bodyBox);
+      const pill = el("button", "pill", (draft.enabled ? "On" : "Off") + " \u25be");
+      pill.type = "button";
+      pill.setAttribute("aria-expanded", String(draft.enabled));
+      pill.addEventListener("click", () => {
+        draft.enabled = !draft.enabled;
+        if (!draft.enabled) draft.images = []; // an off add-on never carries images
+        redraw();
+      });
+      bodyBox.appendChild(pill);
+      if (draft.enabled) bodyBox.appendChild(imageBox());
+    }
+
+    handle = openModal({
+      title: "Add-ons",
+      body: [bodyBox, line],
+      actions: [button("Cancel", "btn-outline"), button("Save", "btn-outline")],
+    });
+    addonRedraw = redraw;
+    redraw();
+    if (!catalog && !catalogLoading) loadCatalog();
+    wireActions(handle, [
+      () => handle.close(),
+      () => {
+        if (draft.enabled && !catalog) {
+          line.textContent = "Still reading the server's image list. Try again in a moment.";
+          line.hidden = false;
+          return;
+        }
+        page.patch(
+          { addons: { docker: { enabled: draft.enabled, images: draft.enabled ? draft.images : [] } } },
+          handle, line,
+        );
+      },
+    ]);
+  }
+
+  function loadCatalog() {
+    catalogLoading = true;
+    (async () => {
+      let data;
+      try {
+        data = await apiFetch("/api/server/docker/images");
+      } catch (err) {
+        data = {
+          available: false,
+          error: err instanceof ApiError ? err.message : "The image list could not be read.",
+        };
+      }
+      catalogLoading = false;
+      catalog = data || { available: false, error: "The image list could not be read." };
+      if (addonRedraw) addonRedraw();
+    })();
+  }
+
+  /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ---------- */
+  function stop() {
+    const line = errorLine();
+    const handle = openModal({
+      title: "Stop sandbox",
+      variant: "card-amber",
+      body: [el("p", "card-desc", "The assistant goes offline. Nothing is lost."), line],
+      actions: [button("Cancel", "btn-outline"), button("Stop", "btn-outline")],
+    });
+    wireActions(handle, [
+      () => handle.close(),
+      () => page.runAction(handle.node.querySelectorAll(".modal-actions .btn")[1], "/stop", {}, handle, line),
+    ]);
+  }
+
+  /* ---- Card 8: Reset (red modal; backup-first checkbox default ON) ------
+     Checkbox label is the spec's binding phrase; the sentence below states
+     what that backup actually is (orchestrator.BackupHome: the in-VM home,
+     shared folder excluded, three newest kept, restorable later). */
+  function reset() {
+    const line = errorLine();
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = true;
+    const checkLabel = el("label", "img-row");
+    checkLabel.appendChild(check);
+    checkLabel.appendChild(el("span", null, "Back up the assistant's home first"));
+    const handle = openModal({
+      title: "Reset to clean state",
+      variant: "card-red",
+      body: [
+        el("p", "card-desc", "Your folder stays. The sandbox's working state starts over."),
+        el("p", "panel-note", "The sandbox is left stopped; the clean state starts on the next start."),
+        checkLabel,
+        el("p", "panel-note", "The backup holds the assistant's own files, not your folder. The three newest backups are kept."),
+        line,
+      ],
+      actions: [button("Cancel", "btn-outline"), button("Reset", "btn-danger-outline")],
+    });
+    wireActions(handle, [
+      () => handle.close(),
+      () => page.runAction(handle.node.querySelectorAll(".modal-actions .btn")[1], "/reset", { backupFirst: check.checked }, handle, line),
+    ]);
+  }
+
+  /* ---- Card 9: Delete (red modal asking the folder question) ------------ */
+  function remove() {
+    const line = errorLine();
+    const keep = document.createElement("input");
+    keep.type = "radio";
+    keep.name = "delete-folder";
+    keep.checked = true;
+    const purge = document.createElement("input");
+    purge.type = "radio";
+    purge.name = "delete-folder";
+    const keepLabel = el("label", "img-row");
+    keepLabel.appendChild(keep);
+    keepLabel.appendChild(el("span", null, "Keep the folder \u2014 its files stay on the server."));
+    const purgeLabel = el("label", "img-row");
+    purgeLabel.appendChild(purge);
+    purgeLabel.appendChild(el("span", null, "Delete the folder too \u2014 the files inside it are removed as well. This cannot be undone."));
+    const handle = openModal({
+      title: "Delete sandbox",
+      variant: "card-red",
+      body: [
+        el("p", "card-desc", "Removes the sandbox. Asks what to do with the folder."),
+        keepLabel,
+        purgeLabel,
+        line,
+      ],
+      actions: [button("Cancel", "btn-outline"), button("Delete", "btn-danger-outline")],
+    });
+    wireActions(handle, [
+      () => handle.close(),
+      () => page.runAction(handle.node.querySelectorAll(".modal-actions .btn")[1], "/delete", { purge: purge.checked }, handle, line),
+    ]);
+  }
+
+  // A quiet line for PATCHes that did NOT bounce (the server says the
+  // change persisted without a restart): same words flow and toast.
+  function savedForNextStart() {
+    toast("Saved. The change applies at the sandbox's next start.");
+  }
+
+  return { internet, assistant, addons, stop, reset, delete: remove, savedForNextStart };
+}
