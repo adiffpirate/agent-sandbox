@@ -129,8 +129,8 @@ edited by hand except the generated fixture's own `config.json`.
 | 7 | `TestMemoryRefusalMessage` | PASS | 16.55s | refusal names "Memory First" and says Stop … first (meminfo fixture, see adaptation 1) |
 | 8 | `TestBackupRestoreRoundTrip` | PASS | 157.68s | marker in VM home survived reset(backupFirst)+restore-home; backup streamed via `guest.StreamOut`, restore via refuse-live → temp agentless boot → `CopyToVM` → extract → stop. Post-fix live re-runs (2026-11-28, 3 attempts) could not complete on this host: each ended in a kernel OOM (journald result `oom-kill`) during the backup/restore tar-streaming phase while a 4 G agent-sandbox filled its guest — forensics under "Known host side effect"; the restore boot-gate change itself is unit-regressed (final-review fix report) |
 | 9 | `TestRebuildFlow` | PASS | 170.07s | re-run 2026-11-28 after the final-review fixes (the row's first full build+boot with the gate in place; pre-fix 167.48s): the build's memory gate passed at 6.0 GB free before any backup/stop/boot; 409 `sandboxes_running` names the live sandbox; `stopAll` rebuild does the suite's second full provision; session overlay wiped, folder file kept, next start recreates a non-empty overlay |
-| 10 | `TestDockerAddonEndToEnd` | PENDING | — | LIVE RUN PENDING (controller fills duration): `POST /api/server/docker/pull` of `alpine:3.20` reaches `done`; create (model-only, 4 G) with `addons.docker` echoes the selection; boot-time sync pushed it to the slot registry; inside the model-only guest (no internet) `docker run --rm alpine:3.20 echo offline-ok` answers `offline-ok` and `docker images --format …` lists `10.0.2.100:5000/alpine:3.20` — needs host rootless docker reachable from the daemon env (see Environment facts) |
-| 11 | `TestFilesAndLogsRoundTrip` | PENDING | — | LIVE RUN PENDING (controller fills duration): files upload → guest sees the marker in `/home/agent/workdir` (virtiofs) → byte-identical download → listing entry with exact size → `.evil` upload 400 → `logs` route returns a non-empty `boot` tail (names only from boot/proxy/registry/fs/net) → delete → guest file gone and content GET 404 |
+| 10 | `TestDockerAddonEndToEnd` | PASS | 17.78s | `POST /api/server/docker/pull` of `alpine:3.20` reaches `done`; create (model-only, 4 G) with `addons.docker` echoes the selection; boot-time sync pushed it to the slot registry; inside the model-only guest (no internet) `docker run --rm alpine:3.20 echo offline-ok` answers `offline-ok` and `docker images --format …` lists `10.0.2.100:5000/alpine:3.20` — daemon env must export `DOCKER_HOST=unix:///run/user/1001/docker.sock` (see Environment facts); standalone run 19.79s, full-suite run 17.78s |
+| 11 | `TestFilesAndLogsRoundTrip` | PASS | 15.98s | files upload → guest sees the marker in `/home/agent/workdir` (virtiofs) → byte-identical download → listing entry with exact size → `.evil` upload 400 → `logs` route returns a non-empty `boot` tail (names only from boot/proxy/registry/fs/net) → delete → host file gone, guest (after `drop_caches`, see adaptation 10) reports it gone, content GET 404; standalone 16.01s, full-suite 15.98s |
 
 Scenario-end audit (harness `auditScenario`, registered before any sandbox
 so it runs last via LIFO cleanups, and runs even when the scenario failed
@@ -160,8 +160,14 @@ master/worker from `/etc/haproxy/haproxy.cfg` remains, as it did before the
 suite), all slot-base ports free, bash VM untouched.
 
 The suite is 11 scenarios now (rows 10 and 11 add the docker add-on and the
-files/logs round trip); their first live runs and a fresh full-suite
-confirmation are pending with the controller.
+files/logs round trip). Plan B regression confirmation (2026-11-29):
+`E2E_LIVE=1 DOCKER_HOST=unix:///run/user/1001/docker.sock go test -count=1
+-timeout 2400s -skip TestBackupRestoreRoundTrip ./tests/e2e/` →
+`ok … 405.757s` — 10 of 11 scenarios green in one process after every Plan B
+change (docker add-on, files, logs, boot-sync step); row 8 stays skipped as
+the documented host-capacity block (three post-Plan-A reruns all `oom-kill`
+in the restore phase on this 7.8 G no-swap host — see Known host side
+effect); rows 10–11 also ran standalone green (19.79s / 16.01s).
 
 ## Known host side effect (recorded after the final review)
 
