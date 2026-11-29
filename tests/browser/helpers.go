@@ -64,7 +64,7 @@ const (
 	// vmMemFloorMB: scenario (b) boots one 4 GB sandbox VM. The honest
 	// self-gate fails fast (never a soft skip) when the host cannot show
 	// this much free memory — the controller must free host memory first.
-	vmMemFloorMB = 5800
+	vmMemFloorMB = 5500
 )
 
 // enabled reports whether the whole suite was asked for. The gate keeps

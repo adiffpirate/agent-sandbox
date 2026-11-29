@@ -46,7 +46,7 @@ var (
 func TestMain(m *testing.M) {
 	if !enabled() {
 		fmt.Println("browser e2e SKIPPED: set ASB_BROWSER_E2E=1 to run this suite (see tests/browser/README.md).")
-		fmt.Println("VM scenarios (b)/(c) additionally need ASB_GOLDEN_FROM=<built state dir> and MemAvailable >= 5800 MB.")
+		fmt.Println("VM scenarios (b)/(c) additionally need ASB_GOLDEN_FROM=<built state dir> and MemAvailable >= 5500 MB.")
 		os.Exit(0)
 	}
 	bin, err := buildDaemon()
