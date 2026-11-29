@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -486,11 +488,61 @@ func (f *fixture) waitSandboxStatus(t *testing.T, name, want string, timeout tim
 				}
 			}
 			b, _ := json.Marshal(st)
-			t.Fatalf("sandbox %q never reached %q within %s (%s; last state: %s; jobs: %s; daemon log tail: %s)",
-				name, want, timeout, last, b, strings.Join(details, "; "), f.tail())
+			t.Fatalf("sandbox %q never reached %q within %s (%s; last state: %s; jobs: %s; instance logs: %s; daemon log tail: %s)",
+				name, want, timeout, last, b, strings.Join(details, "; "), instanceLogTails(f.stateDir), f.tail())
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// instanceLogTails returns the last 30 lines of the newest instance's
+// qemu/serial console logs, for failure forensics — an "VM SSH did not come
+// up" create job almost always has the guest's own console lines (cloud-init,
+// sshd) right next door. internal/vm/qemu.go points the serial console AT
+// qemu.log (-serial file:p.QEMULog), so that one file covers both today; the
+// glob stays broad for a future split. Newest-mtime files first, max two.
+func instanceLogTails(stateDir string) string {
+	var files []string
+	for _, pat := range []string{"instances/*/qemu*.log", "instances/*/*serial*.log"} {
+		m, _ := filepath.Glob(filepath.Join(stateDir, pat))
+		files = append(files, m...)
+	}
+	type entry struct {
+		path string
+		mod  time.Time
+	}
+	var es []entry
+	seen := map[string]bool{}
+	for _, f := range files {
+		if seen[f] {
+			continue
+		}
+		seen[f] = true
+		if info, err := os.Stat(f); err == nil {
+			es = append(es, entry{f, info.ModTime()})
+		}
+	}
+	sort.Slice(es, func(i, j int) bool { return es[i].mod.After(es[j].mod) })
+	if len(es) > 2 {
+		es = es[:2]
+	}
+	var out []string
+	for _, e := range es {
+		raw, err := os.ReadFile(e.path)
+		if err != nil {
+			out = append(out, filepath.Base(e.path)+": (unreadable: "+err.Error()+")")
+			continue
+		}
+		lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+		if len(lines) > 30 {
+			lines = lines[len(lines)-30:]
+		}
+		out = append(out, filepath.Base(e.path)+"[last 30]: "+strings.TrimSpace(strings.Join(lines, " | ")))
+	}
+	if len(out) == 0 {
+		return "none"
+	}
+	return strings.Join(out, " ;; ")
 }
 
 // postJobQuiet starts a job verb and waits for its terminal snapshot
@@ -545,10 +597,37 @@ func memAvailableMB() (int, error) {
 	return 0, fmt.Errorf("MemAvailable not found in /proc/meminfo")
 }
 
-// seedGolden hardlinks the built golden image into the fixture state dir
-// (copy fallback: never silently skip; cross-filesystem links fail loudly
-// into the copy path). It is seeded into an ALREADY STARTED fixture dir —
-// golden presence is re-read per request/verb, not at boot.
+// goldenSSHKeyName mirrors sshKeyName in internal/build/sshkey.go (unexported
+// there): cloud-init bakes <stateDir>/agent-sandbox_ed25519.pub into the golden
+// image's ssh_authorized_keys (internal/build/cloudinit.go), so the guest only
+// ever accepts the BUILD-TIME keypair.
+const goldenSSHKeyName = "agent-sandbox_ed25519"
+
+// seedGolden seeds the fixture state dir from a built golden state dir
+// (ASB_GOLDEN_FROM; hardlinks with a loud copy fallback — never a silent
+// skip). It is seeded into an ALREADY STARTED fixture dir — golden presence is
+// re-read per request/verb, not at boot.
+//
+// Seed completeness audit — what a BOOT (not a build) reads out of a state
+// dir that was BUILT elsewhere (checked against internal/orchestrator,
+// internal/vm, internal/sandbox/paths.go):
+//   - vm-golden-image.qcow2, vm-image.stamp, vm-base-image.qcow2: the golden
+//     triple, re-read per verb. Seeded.
+//   - agent-sandbox_ed25519 + .pub: the guest transport resolves the SSH
+//     private key from the state dir at verb time (api runner / orchestrator
+//     instanceRunner -> build.EnsureSSHKey). Without the seeded pair,
+//     EnsureSSHKey MINTS a fresh keypair the golden guest has never heard of
+//     and every create dies on "VM SSH did not come up." Seeded (0600).
+//   - NOT seeded, deliberately:
+//   - OVMF_CODE.fd / OVMF_VARS.fd: vm.EnsureUEFICopies re-syncs BOTH the
+//     state-dir code copy (UEFICodeCopy) and the per-instance variable store
+//     from the SYSTEM firmware paths (or OVMF_*_SOURCE) on every boot, so the
+//     build fixture's ~3.5 MB OVMF_CODE.fd is an incidental build artifact,
+//     not boot state a foreign fixture needs.
+//   - seed.iso / user-data / meta-data: build-time intermediates feeding the
+//     ONE build boot; the authorized key is already baked into the guest FS.
+//   - .lock (per-state-dir flock coordination), config.json, sandboxes.json,
+//     sessions.json, instances/, projects/: runtime state the fixture owns.
 //
 // The source dir is read (and hardlinked FROM) only: nothing in this
 // harness ever writes into ASB_GOLDEN_FROM, and VM scenarios are the only
@@ -559,7 +638,8 @@ func seedGolden(t *testing.T, stateDir string) {
 	if src == "" {
 		t.Fatalf("no golden image — run with ASB_GOLDEN_FROM pointing at a built state dir")
 	}
-	for _, name := range []string{"vm-golden-image.qcow2", "vm-image.stamp"} {
+	for _, name := range []string{"vm-golden-image.qcow2", "vm-image.stamp",
+		goldenSSHKeyName, goldenSSHKeyName + ".pub"} {
 		if _, err := os.Stat(filepath.Join(src, name)); err != nil {
 			t.Fatalf("ASB_GOLDEN_FROM=%s has no %s — build a golden image first (%v)", src, name, err)
 		}
@@ -568,16 +648,27 @@ func seedGolden(t *testing.T, stateDir string) {
 	if _, err := os.Stat(filepath.Join(src, "vm-base-image.qcow2")); err == nil {
 		names = append(names, "vm-base-image.qcow2")
 	}
-	for _, name := range names {
+	// Keypair guard: the SEEDED pair must win. Ordering is safe by
+	// construction in this harness — seedGolden runs right after
+	// startFixture, and `agentsandboxd serve` never calls EnsureSSHKey at
+	// startup (only the create-verb runner does), so a fresh fixture has no
+	// keypair yet. On a rerun over a reused state dir the fixture's own
+	// (guest-untrusted) pair could exist: drop it BEFORE seeding.
+	for _, name := range []string{goldenSSHKeyName, goldenSSHKeyName + ".pub"} {
+		if err := os.Remove(filepath.Join(stateDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("clear fixture's own %s before seeding the golden's: %v", name, err)
+		}
+	}
+	for _, name := range append(names, goldenSSHKeyName, goldenSSHKeyName+".pub") {
 		from, to := filepath.Join(src, name), filepath.Join(stateDir, name)
 		if err := os.Link(from, to); err == nil {
-			continue
+			continue // hardlink shares the inode, so the key's 0600 comes along
 		}
-		if err := copyFile(from, to); err != nil {
+		if err := copyFile(from, to); err != nil { // copyFile writes 0600
 			t.Fatalf("seed golden %s from %s: %v", name, src, err)
 		}
 	}
-	t.Logf("golden seeded from %s into %s", src, stateDir)
+	t.Logf("golden seeded from %s into %s (image triple + build-time SSH keypair)", src, stateDir)
 }
 
 func copyFile(src, dst string) error {
