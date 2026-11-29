@@ -296,9 +296,10 @@ func TestCreateWizardLive(t *testing.T) {
 // ----------------------- (c) sandbox page flows --------------------------
 
 // TestSandboxPageFlows must run in the SAME PROCESS after (b) (see the file
-// header): it drives the sandbox (b) created. Password reveal/hide, the file
-// name XSS pin end-to-end, download href encoding, delete-confirm copy, the
-// log tails, and the Stop/Start verbs through their verbatim modals.
+// header): it drives the sandbox (b) created. The header Restart verb
+// (running-only) early in the walk, password reveal/hide, the file name XSS
+// pin end-to-end, download href encoding, delete-confirm copy, the log
+// tails, and the Stop/Start verbs through their verbatim modals.
 func TestSandboxPageFlows(t *testing.T) {
 	gate(t)
 	if vmFixture == nil || vmSandboxID == "" {
@@ -319,6 +320,35 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.clickTextLike("a", wizardSandbox, "c-open-card")
 	tab.wantTextTimeout("Stop sandbox", "c-sandbox-page", 30*time.Second)
 	tab.shot("c01-sandbox-page")
+
+	// Restart (task 11): the header's outline verb, rendered ONLY while the
+	// sandbox runs (a stopped sandbox has Start, not Restart). Pin the
+	// honest title attribute and the outline variant BEFORE the click,
+	// click it, and watch the job strip narrate the bounce ("Restarting
+	// e2e-browser…" — the same Stop+Run job a settings PATCH rides). Then
+	// wait for RUNNING through state truth (Go poll: status on AND no live
+	// job for the sandbox; typically ~1–2 min, bounded like the dashboard
+	// Start wait), and pin the page header back to RUNNING with the strip
+	// gone. Clicking early — before the files flow — keeps the bounce off
+	// the critical path of every later step.
+	if got := tab.jsStr(`(function(){var b=matchEl(Array.from(document.querySelectorAll('.sb-head button')),'Restart',false);return b?b.className+'|'+String(b.getAttribute('title')):'NOBTN';})()`); !strings.Contains(got, "btn-outline") || !strings.Contains(got, "Restarts the assistant. Nothing is lost.") {
+		t.Fatalf(`the header Restart verb is missing or wrong (class|title = %q, want btn-outline + "Restarts the assistant. Nothing is lost.")`, got)
+	}
+	tab.clickText("button", "Restart", "c-restart-click")
+	tab.wantTextTimeout("Restarting "+wizardSandbox+"…", "c-restart-strip", 30*time.Second)
+	fix.waitSandboxStatus(t, wizardSandbox, "on", 3*time.Minute)
+	restartBackDeadline := time.Now().Add(30 * time.Second)
+	for {
+		if ok := tab.js(`(function(){var s=document.querySelector('.sb-status.is-running');return !!(s&&norm(s.textContent)==='RUNNING')&&!document.querySelector('.job-strip');})()`); ok == true {
+			break
+		}
+		if time.Now().After(restartBackDeadline) {
+			tab.shot("FAILED-c-restart-back")
+			t.Fatal(`the sandbox page header never showed RUNNING again after the restart job finished`)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	tab.shot("c01b-restarted")
 
 	// Password card: Reveal shows a real mono value, Hide re-blurs.
 	if txt := tab.jsStr(`cardText('Password')`); !strings.Contains(txt, "••••••••••••") {

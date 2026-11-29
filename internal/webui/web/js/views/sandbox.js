@@ -32,6 +32,10 @@
       · rotate-password answers {"job":…} with NO password in the response
         (the job writes .env, then restarts); the new password is only ever
         shown by a fresh explicit Reveal (GET .../password).
+      · the header Restart verb (running-only, task 11) POSTs /restart and
+        answers with a job envelope of kind "restart" — the same Stop+Run
+        job a live settings bounce rides — so the strip narrates the
+        bounce; a 409 refusal surfaces verbatim in a toast.
       · delete answers {"ok":true,"purgeFolder":…,"job":…}; the job runs the
         delete — on done the panel toasts and goes back to #/.
     - The revealed password is never state: it enters the DOM on an explicit
@@ -424,8 +428,9 @@ export function renderSandbox(ctx, params) {
     const name = (detail && detail.name) || (thinRow() || {}).name || "Sandbox";
     const port = detail ? detail.agentWebPort : (thinRow() || {}).agentWebPort;
 
-    // Header: ← back · name · status dot; right: THE one filled accent, and
-    // only when running (the management mockups' oversized Open assistant).
+    // Header: ← back · name · status dot · Restart (running only) · right:
+    // THE one filled accent, and only when running (the management mockups'
+    // oversized Open assistant).
     const head = el("div", "sb-head");
     const back = el("a", "back-link", "\u2190");
     back.href = "#/";
@@ -436,6 +441,34 @@ export function renderSandbox(ctx, params) {
     status.appendChild(el("span", "status-dot " + (running ? "is-live" : "is-stopped")));
     status.appendChild(el("span", null, running ? "RUNNING" : "STOPPED"));
     head.appendChild(status);
+    // Restart (task 11): the spec's lifecycle verb list names start/stop/
+    // restart, and until now an explicit bounce had no door of its own (it
+    // only happened behind a settings PATCH). Shown ONLY while running —
+    // a stopped sandbox has nothing to bounce; Start is its door. Outline
+    // variant, so Open assistant stays the screen's one filled accent. The
+    // route POSTs the same Stop+Run job kind "restart" that a live settings
+    // bounce rides: the page's existing job strip narrates "Restarting
+    // <name>…" and the busy gate disables every verb while it runs.
+    if (running) {
+      const restart = actionButton("Restart", async () => {
+        restart.disabled = true;
+        try {
+          await startJob(base + "/restart");
+          if (!alive) return;
+          refresh(); // state.jobs carries the job: the strip takes over
+        } catch (err) {
+          // 409 ("A job is already running for this sandbox. Wait for it
+          // to finish.") and every other refusal surface honestly: the
+          // server's own sentence in a toast, then a re-read converges on
+          // who owns the job. refresh() re-creates this button, so the
+          // busy gate — not a manual re-enable — owns its next state.
+          toast(err instanceof ApiError ? err.message : "Could not reach the server.");
+          refresh();
+        }
+      }, busy);
+      restart.title = "Restarts the assistant. Nothing is lost.";
+      head.appendChild(restart);
+    }
     if (running && port) {
       const open = el("a", "btn btn-primary sb-open", "Open assistant");
       open.href = agentUrl(port) + "/";
