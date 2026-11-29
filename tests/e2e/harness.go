@@ -105,10 +105,11 @@ type liveSandbox struct {
 	Folder   string     `json:"folder"`
 	Ports    portFamily `json:"ports"`
 	Settings struct {
-		Agent       string   `json:"agent"`
-		Memory      string   `json:"memory"`
-		NetworkMode string   `json:"networkMode"`
-		Domains     []string `json:"domains"`
+		Agent       string                   `json:"agent"`
+		Memory      string                   `json:"memory"`
+		NetworkMode string                   `json:"networkMode"`
+		Domains     []string                 `json:"domains"`
+		Addons      map[string]sandbox.Addon `json:"addons"`
 	} `json:"settings"`
 }
 
@@ -120,6 +121,7 @@ type sandboxOptions struct {
 	Domains     []string
 	Folder      string
 	Model       string
+	Addons      map[string]sandbox.Addon
 }
 
 // TestMain lives in main_test.go: Go only recognises it in a _test.go file.
@@ -510,6 +512,7 @@ func createSandboxWithJob(t *testing.T, opts sandboxOptions) (liveSandbox, jobSn
 	code, raw := request(context.Background(), authClient, http.MethodPost, "/api/sandboxes", map[string]any{
 		"name": opts.Name, "agent": opts.Agent, "model": model, "memory": opts.Memory,
 		"networkMode": opts.NetworkMode, "domains": opts.Domains, "folder": opts.Folder,
+		"addons": opts.Addons,
 	})
 	var resp struct {
 		Sandbox liveSandbox `json:"sandbox"`
@@ -616,8 +619,16 @@ func guestRunner(t *testing.T, sb liveSandbox) guest.Runner {
 }
 
 func guestExecResult(r guest.Runner, user, cmd string) (string, error) {
+	return guestExecResultTimeout(r, user, cmd, 60*time.Second)
+}
+
+// guestExecResultTimeout is guestExecResult with an explicit in-guest
+// `timeout`. The 60 s default is far too tight for a first-time in-guest
+// `docker run`, which also pays for the guest-side image pull from the
+// sandbox registry over guestfwd plus dockerd's own cold start.
+func guestExecResultTimeout(r guest.Runner, user, cmd string, limit time.Duration) (string, error) {
 	// A hard timeout prevents a failed guest command from hanging the suite.
-	return r.Exec(user, "timeout 60s bash -c "+shellQuote(cmd), true)
+	return r.Exec(user, "timeout "+strconv.Itoa(int(limit/time.Second))+"s bash -c "+shellQuote(cmd), true)
 }
 
 func guestExec(t *testing.T, r guest.Runner, user, cmd string) string {
@@ -625,6 +636,15 @@ func guestExec(t *testing.T, r guest.Runner, user, cmd string) string {
 	out, err := guestExecResult(r, user, cmd)
 	if err != nil {
 		t.Fatalf("guest exec %q: %v\n%s", cmd, err, out)
+	}
+	return out
+}
+
+func guestExecTimeout(t *testing.T, r guest.Runner, user, cmd string, limit time.Duration) string {
+	t.Helper()
+	out, err := guestExecResultTimeout(r, user, cmd, limit)
+	if err != nil {
+		t.Fatalf("guest exec %q (limit %s): %v\n%s", cmd, limit, err, out)
 	}
 	return out
 }
