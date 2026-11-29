@@ -3,11 +3,14 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -148,6 +151,11 @@ func TestFilesUploadRejectsBadNames(t *testing.T) {
 // any dot-prefixed component and escapes after Clean; the folder itself is
 // only addressable as the empty path, which the helper refuses.
 func TestFilesSafePath(t *testing.T) {
+	for _, folder := range []string{"", "relative/folder"} {
+		if _, err := filesSafePath(folder, "x"); !errors.Is(err, errFilesBadFolder) {
+			t.Errorf("filesSafePath(%q, \"x\") = %v, want errFilesBadFolder", folder, err)
+		}
+	}
 	folder := filepath.Join(t.TempDir(), "shared")
 	for _, raw := range []string{"", "/", "/etc/passwd", "/x/../y", ".evil", "..", "../x", "a/../../x", "a/../b", "a/./b", "a//b"} {
 		if got, err := filesSafePath(folder, raw); err == nil {
@@ -416,6 +424,177 @@ func TestFilesUploadMissingParentAndMissingSandbox(t *testing.T) {
 		}
 		if c != http.StatusNotFound {
 			t.Errorf("%s %s = %d %s, want 404", req.method, req.path, c, body)
+		}
+	}
+}
+
+// TestFilesBadFolderState (fix C1): a registry record whose Folder is empty
+// or not absolute is bad state — every files route answers 500 bad_state and
+// nothing is written under the daemon's working directory.
+func TestFilesBadFolderState(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwdProbe := t.TempDir()
+	if err := os.Chdir(cwdProbe); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+
+	for i, folder := range []string{"", "relative/folder"} {
+		sb, err := svc.reg.Create(fmt.Sprintf("broken %d", i), folder, sandbox.Settings{Agent: "opencode", Memory: "4G"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := "/api/sandboxes/" + sb.ID + "/files"
+		reqs := []struct{ method, path string }{
+			{http.MethodGet, base},
+			{http.MethodGet, base + "/content?path=notes.txt"},
+			{http.MethodPost, base + "?path=notes.txt"},
+			{http.MethodDelete, base + "?path=notes.txt"},
+		}
+		for _, req := range reqs {
+			var code int
+			var body []byte
+			if req.method == http.MethodPost {
+				code, body = doRaw(t, h, req.method, req.path, []byte("x"))
+			} else {
+				code, body = doRequest(t, h, req.method, req.path, nil)
+			}
+			if code != http.StatusInternalServerError || errorCode(t, body) != "bad_state" {
+				t.Errorf("folder %q: %s %s = %d %s, want 500 bad_state", folder, req.method, req.path, code, body)
+			}
+			if !strings.Contains(string(body), "sandbox folder is not set") {
+				t.Errorf("folder %q: bad_state message = %s", folder, body)
+			}
+		}
+	}
+	if entries, err := os.ReadDir(cwdProbe); err != nil || len(entries) != 0 {
+		t.Errorf("bad-state sandboxes touched the working directory: %v, %v", entries, err)
+	}
+}
+
+// TestFilesListSurvivesRacingDelete (fix I2): an entry deleted between the
+// readdir and its stat (ordinary live-guest activity through virtiofs) must
+// be skipped, not fail the whole listing. The seam wrapper performs the
+// deletion at exactly that point.
+func TestFilesListSurvivesRacingDelete(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	sb, folder := filesTestSandbox(t, svc)
+	for _, name := range []string{"keeper.txt", "vanishing.txt"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	orig := filesReadDir
+	t.Cleanup(func() { filesReadDir = orig })
+	filesReadDir = func(name string) ([]os.DirEntry, error) {
+		entries, err := orig(name)
+		if err != nil {
+			return nil, err
+		}
+		return entries, os.Remove(filepath.Join(name, "vanishing.txt"))
+	}
+
+	code, body := doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list with racing delete = %d %s, want 200", code, body)
+	}
+	var list filesListResp
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(entryNames(list), ",") != "keeper.txt" {
+		t.Errorf("entries = %v, want only keeper.txt", entryNames(list))
+	}
+}
+
+// TestFilesDownloadNonRegularIs404 (fix I3): a FIFO in the shared folder is
+// answered 404 promptly — the handler must not open it before checking
+// regularity (os.Open on a FIFO without a writer blocks forever).
+func TestFilesDownloadNonRegularIs404(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	sb, folder := filesTestSandbox(t, svc)
+	if err := syscall.Mkfifo(filepath.Join(folder, "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	type answer struct {
+		code int
+		body []byte
+	}
+	done := make(chan answer, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sandboxes/"+sb.ID+"/files/content?path=pipe", nil))
+		done <- answer{rec.Code, rec.Body.Bytes()}
+	}()
+	select {
+	case got := <-done:
+		if got.code != http.StatusNotFound {
+			t.Fatalf("download FIFO = %d %s, want 404", got.code, got.body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("download of a FIFO did not answer promptly: the handler blocked opening it")
+	}
+}
+
+// TestFilesListScopedByPath (fix I4): ?path=<rel> lists that subfolder; the
+// root stays the empty path; paths addressing files are bad_request; missing
+// and symlinked folders are 404; the escape/dot guards ride sub-paths too.
+func TestFilesListScopedByPath(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	sb, folder := filesTestSandbox(t, svc)
+
+	if err := os.MkdirAll(filepath.Join(folder, "sub", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sub/b.txt", "sub/a.txt", "notes.txt", ".secret"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(folder, "sub"), filepath.Join(folder, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files?path=sub", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list sub = %d %s", code, body)
+	}
+	var list filesListResp
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(entryNames(list), ",") != "nested,a.txt,b.txt" || list.Truncated {
+		t.Errorf("sub listing = %v truncated=%v, want [nested,a.txt,b.txt]", entryNames(list), list.Truncated)
+	}
+
+	code, body = doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files?path=sub/nested", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list nested = %d %s", code, body)
+	}
+	var nested filesListResp
+	if err := json.Unmarshal(body, &nested); err != nil {
+		t.Fatal(err)
+	}
+	if len(nested.Entries) != 0 {
+		t.Errorf("nested listing = %v, want empty", entryNames(nested))
+	}
+
+	for _, name := range []string{"notes.txt", "sub/a.txt", ".secret", "../../etc", "sub/../../etc"} {
+		code, body = doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files?path="+name, nil)
+		if code != http.StatusBadRequest || errorCode(t, body) != "bad_request" {
+			t.Errorf("list file/dot/escape path %q = %d %s, want 400 bad_request", name, code, body)
+		}
+	}
+	for _, name := range []string{"nosuch", "link"} {
+		code, body = doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/files?path="+name, nil)
+		if code != http.StatusNotFound {
+			t.Errorf("list missing/symlink %q = %d %s, want 404", name, code, body)
 		}
 	}
 }

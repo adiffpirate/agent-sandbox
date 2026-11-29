@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
 // Shared-folder files endpoints: list, upload, download and delete inside
@@ -22,11 +24,28 @@ import (
 // served as a plain tree and symlinks below it are never followed. Every
 // component of an addressed path is Lstat-ed before any content is touched;
 // a symlink component anywhere in the path makes the whole address
-// unreachable: list omits symlinked entries entirely, content answers 404
-// (exactly like a missing file), and upload/delete refuse with bad_request.
-// That also covers upload: renaming over a symlinked name would replace the
-// link, and writing through a symlinked parent would escape the folder, so
-// both are rejected before the temp file is created.
+// unreachable: list omits symlinked entries and answers 404 for a path that
+// runs through or addresses a symlink, content answers 404 (exactly like a
+// missing file), and upload/delete refuse with bad_request. That also covers
+// upload: renaming over a symlinked name would replace the link, and writing
+// through a symlinked parent would escape the folder, so both are rejected
+// before the temp file is created.
+//
+// Only regular files are downloadable: a FIFO opened without O_NONBLOCK
+// would block the handler forever, and directories are not content, so the
+// leaf's mode is checked from the Lstat walk before anything is opened.
+
+var (
+	// errFilesBadFolder marks a registry record without a usable absolute
+	// shared folder (the shape a crash between reg.Create's and reg.Update's
+	// saves can leave behind). Serving it would address the daemon's own
+	// working directory, so every files route answers 500 bad_state.
+	errFilesBadFolder = errors.New("sandbox folder is not set — recreate or repair the sandbox record")
+
+	// errFilesSymlink is returned by filesStatPath for the first symlinked
+	// component of a path; the returned FileInfo belongs to that component.
+	errFilesSymlink = errors.New("symlinked path component")
+)
 
 // listCap and uploadCap are link-time test seams. The defaults are the API
 // contract: at most listCap list entries, and at most uploadCap (2 GiB)
@@ -36,15 +55,25 @@ var (
 	uploadCap int64 = 1 << 31
 )
 
+// filesReadDir is a link-time seam so tests can inject the readdir-vs-stat
+// race a live guest sharing the folder through virtiofs creates.
+var filesReadDir = os.ReadDir
+
 // filesSafePath resolves a user-supplied slash path inside the sandbox's
 // shared folder, mirroring the ConfineFolder escape discipline for the
-// per-file level. It rejects: an empty raw path (the folder itself is only
-// addressable as the empty path, i.e. never through this helper), an
-// absolute raw path, any "."-prefixed component (which covers ".", ".."
-// traversal in any position, and dotfiles like ".evil") and empty
-// components, and — as a second gate after filepath.Clean — any result that
-// is not strictly inside folder. The return value is the absolute target.
+// per-file level. It first refuses records whose folder is missing or not
+// absolute (errFilesBadFolder): with a blank folder every path below would
+// resolve against the daemon's working directory. It then rejects an empty
+// raw path (the folder itself is only addressable as the empty path, i.e.
+// never through this helper), an absolute raw path, any "."-prefixed
+// component (which covers ".", ".." traversal in any position, and dotfiles
+// like ".evil") and empty components, and — as a second gate after
+// filepath.Clean — any result that is not strictly inside folder. The return
+// value is the absolute target.
 func filesSafePath(folder, raw string) (string, error) {
+	if folder == "" || !filepath.IsAbs(folder) {
+		return "", errFilesBadFolder
+	}
 	if raw == "" {
 		return "", errors.New("Choose a file path inside the shared folder.")
 	}
@@ -62,29 +91,35 @@ func filesSafePath(folder, raw string) (string, error) {
 	if err != nil || relBack == "." || relBack == ".." || strings.HasPrefix(relBack, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("File path %q escapes the shared folder.", raw)
 	}
+	if !filepath.IsAbs(abs) { // unreachable with the guard above; keeps the contract honest
+		return "", errFilesBadFolder
+	}
 	return abs, nil
 }
 
-// filesHasSymlink Lstats each component of rel (slash-separated, relative to
-// folder) from folder down and reports true when any existing component is
-// a symlink. A not-yet-existing component has no symlinks below it, so the
-// walk stops there and the later file operation surfaces the miss.
-func filesHasSymlink(folder, rel string) (bool, error) {
+// filesStatPath Lstats each component of rel (slash-separated, relative to
+// folder) from folder down and returns the leaf's FileInfo. It returns
+// errFilesSymlink (with the symlink's own info) as soon as any component is
+// a symlink, so callers apply the refuse-symlinks policy before opening
+// anything, and os.ErrNotExist when a component does not exist (components
+// below it cannot exist either).
+func filesStatPath(folder, rel string) (os.FileInfo, error) {
 	cur := folder
-	for _, part := range strings.Split(rel, "/") {
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
 		cur = filepath.Join(cur, part)
 		fi, err := os.Lstat(cur)
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return true, nil
+			return fi, errFilesSymlink
+		}
+		if i == len(parts)-1 {
+			return fi, nil
 		}
 	}
-	return false, nil
+	return nil, fmt.Errorf("no components to stat in %q", rel) // unreachable: filesSafePath rejects empty
 }
 
 // filesRel re-derives the checked slash-relative path from a filesSafePath
@@ -97,6 +132,27 @@ func filesRel(folder, abs string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
+// filesTarget resolves one route's ?path= value into the absolute target and
+// the checked slash-relative path. ok=false means the response is written:
+// 500 bad_state for an unusable record folder, 400 bad_request otherwise.
+func filesTarget(w http.ResponseWriter, sb *sandbox.Sandbox, raw string) (string, string, bool) {
+	abs, err := filesSafePath(sb.Folder, raw)
+	if errors.Is(err, errFilesBadFolder) {
+		WriteError(w, http.StatusInternalServerError, "bad_state", err.Error())
+		return "", "", false
+	}
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return "", "", false
+	}
+	rel, err := filesRel(sb.Folder, abs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "files_error", err)
+		return "", "", false
+	}
+	return abs, rel, true
+}
+
 // fileEntryDTO is one row of the files listing.
 type fileEntryDTO struct {
 	Name    string `json:"name"`
@@ -105,17 +161,49 @@ type fileEntryDTO struct {
 	Dir     bool   `json:"dir"`
 }
 
-// listFiles handles GET /api/sandboxes/{id}/files: direct children of the
-// shared folder, dirs first then name order. Dot-prefixed names (including
-// leftover upload temps, which are always dot-prefixed) and symlinked
-// entries are skipped; beyond listCap entries the rest is dropped and
-// truncated:true is reported.
+// listFiles handles GET /api/sandboxes/{id}/files?path=<rel>: direct children
+// of the addressed folder (the shared folder itself when path is empty — the
+// only way to address it), dirs first then name order. Dot-prefixed names
+// (including leftover upload temps, which are always dot-prefixed) and
+// symlinked entries are skipped; beyond listCap entries the rest is dropped
+// and truncated:true is reported. A path addressing a file (rather than a
+// folder) is bad_request; missing or symlinked folders are 404. An entry
+// that vanishes between the readdir and its stat — ordinary traffic from a
+// live guest sharing the folder — is skipped, not a 500.
 func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
 		return
 	}
-	dirents, err := os.ReadDir(sb.Folder)
+	target := sb.Folder
+	if target == "" || !filepath.IsAbs(target) {
+		WriteError(w, http.StatusInternalServerError, "bad_state", errFilesBadFolder.Error())
+		return
+	}
+	if raw := r.URL.Query().Get("path"); raw != "" {
+		abs, rel, ok := filesTarget(w, sb, raw)
+		if !ok {
+			return
+		}
+		fi, err := filesStatPath(sb.Folder, rel)
+		switch {
+		case errors.Is(err, errFilesSymlink) || errors.Is(err, os.ErrNotExist):
+			WriteError(w, http.StatusNotFound, "not_found", "Folder not found")
+			return
+		case err != nil:
+			writeErr(w, http.StatusInternalServerError, "files_error", err)
+			return
+		case !fi.IsDir():
+			WriteError(w, http.StatusBadRequest, "bad_request", "The listing path must address a folder inside the shared folder.")
+			return
+		}
+		target = abs
+	}
+	dirents, err := filesReadDir(target)
+	if errors.Is(err, os.ErrNotExist) {
+		WriteError(w, http.StatusNotFound, "not_found", "Folder not found")
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
@@ -136,8 +224,7 @@ func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		fi, err := de.Info()
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "files_error", err)
-			return
+			continue // raced with a guest-side delete between readdir and stat
 		}
 		entries = append(entries, fileEntryDTO{
 			Name:    name,
@@ -156,31 +243,32 @@ func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 // downloadFile handles GET /api/sandboxes/{id}/files/content?path=<rel>.
-// ServeContent supplies type sniffing and Range support; only regular files
-// inside the folder are served — missing files, directories and anything
-// behind a symlink are 404 (the symlink policy above).
+// ServeContent supplies type sniffing and Range support. The leaf is checked
+// through the Lstat walk before anything is opened — only regular files are
+// served; missing targets and anything behind a symlink are 404 (the symlink
+// policy above), and non-regular leaves (FIFOs, sockets, devices) are 404
+// too, because opening a FIFO without a writer would block this handler
+// forever.
 func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
 		return
 	}
-	abs, err := filesSafePath(sb.Folder, r.URL.Query().Get("path"))
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+	abs, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
+	if !ok {
 		return
 	}
-	rel, err := filesRel(sb.Folder, abs)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "files_error", err)
-		return
-	}
-	linked, err := filesHasSymlink(sb.Folder, rel)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "files_error", err)
-		return
-	}
-	if linked {
+	fi, err := filesStatPath(sb.Folder, rel)
+	if errors.Is(err, errFilesSymlink) || errors.Is(err, os.ErrNotExist) {
 		WriteError(w, http.StatusNotFound, "not_found", "File not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "files_error", err)
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		WriteError(w, http.StatusNotFound, "not_found", "Only regular files can be downloaded.")
 		return
 	}
 	f, err := os.Open(abs)
@@ -193,9 +281,8 @@ func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		WriteError(w, http.StatusNotFound, "not_found", "File not found")
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		WriteError(w, http.StatusNotFound, "not_found", "Only regular files can be downloaded.")
 		return
 	}
 	http.ServeContent(w, r, filepath.Base(abs), fi.ModTime(), f)
@@ -214,29 +301,19 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	abs, err := filesSafePath(sb.Folder, r.URL.Query().Get("path"))
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+	abs, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
+	if !ok {
 		return
 	}
-	rel, err := filesRel(sb.Folder, abs)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "files_error", err)
-		return
-	}
-	linked, err := filesHasSymlink(sb.Folder, rel)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "files_error", err)
-		return
-	}
-	if linked {
+	fi, err := filesStatPath(sb.Folder, rel)
+	switch {
+	case errors.Is(err, errFilesSymlink):
 		WriteError(w, http.StatusBadRequest, "bad_request", "Symbolic links in the shared folder are not reachable through this API.")
 		return
-	}
-	if fi, err := os.Lstat(abs); err == nil && fi.IsDir() {
+	case err == nil && fi.IsDir():
 		WriteError(w, http.StatusBadRequest, "bad_request", "A directory with that name already exists in the shared folder.")
 		return
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+	case err != nil && !errors.Is(err, os.ErrNotExist):
 		writeErr(w, http.StatusInternalServerError, "files_error", err)
 		return
 	}
@@ -289,33 +366,23 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteFile handles DELETE /api/sandboxes/{id}/files?path=<rel>. It removes
-// files only: directories and anything behind a symlink are bad_request,
-// a missing target is 404. Dot-names are already refused by filesSafePath.
+// files only: directories are bad_request (as are symlinked paths, per the
+// policy), a missing target is 404. Dot-names are already refused by
+// filesSafePath. A FIFO or socket is not a directory and removes fine.
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
 		return
 	}
-	abs, err := filesSafePath(sb.Folder, r.URL.Query().Get("path"))
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+	abs, rel, ok := filesTarget(w, sb, r.URL.Query().Get("path"))
+	if !ok {
 		return
 	}
-	rel, err := filesRel(sb.Folder, abs)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "files_error", err)
-		return
-	}
-	linked, err := filesHasSymlink(sb.Folder, rel)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "files_error", err)
-		return
-	}
-	if linked {
+	fi, err := filesStatPath(sb.Folder, rel)
+	if errors.Is(err, errFilesSymlink) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "Symbolic links in the shared folder are not reachable through this API.")
 		return
 	}
-	fi, err := os.Lstat(abs)
 	if errors.Is(err, os.ErrNotExist) {
 		WriteError(w, http.StatusNotFound, "not_found", "File not found")
 		return
