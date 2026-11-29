@@ -238,8 +238,14 @@ export function renderSandbox(ctx, params) {
      carries it — the refresh below renders the strip attached); otherwise
      the change simply waits for the next start, and the modal's Saved toast
      says so. Refusals (400/404/409) land in the modal's own error line,
-     verbatim, and the page re-reads state to converge on who owns a job. */
-  async function patchSettings(body, modalHandle, line) {
+     verbatim, and the page re-reads state to converge on who owns a job.
+     Fix-round-2 review: the caller's Save button is passed in so the catch
+     re-enables it — the modal mounts on document.body, so refresh()'s
+     re-render CANNOT restore it, and without this a refused Save is dead
+     until close/reopen (the 409 line exists precisely for retry-after-the-
+     other-job-finishes). Success paths close the modal, so only the catch
+     needs the re-enable. */
+  async function patchSettings(body, modalHandle, line, saveButton) {
     try {
       const data = await apiFetch(base + "/settings", { method: "PATCH", body });
       if (!alive) return;
@@ -253,6 +259,7 @@ export function renderSandbox(ctx, params) {
     } catch (err) {
       line.textContent = err instanceof ApiError ? err.message : "Could not reach the server.";
       line.hidden = false;
+      if (saveButton) saveButton.disabled = false; // retry once the state converges
       refresh();
     }
   }

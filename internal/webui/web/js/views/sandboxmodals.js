@@ -8,7 +8,9 @@
    The page hands in one small API:
      settings()  the live sandbox.Settings view (from the detail DTO),
      isRunning() the live-instance verdict (shows the "restarts" note),
-     patch(body, handle, line)   PATCH + bounce/next-start handling + re-read,
+     patch(body, handle, line, saveButton)  PATCH + bounce/next-start
+       handling + re-read; the catch re-enables saveButton (its own node)
+       so a refusal — the 409 especially — stays retryable,
      runAction(button, path, body, handle, line) POST-job tail: refusals
        (the 409 sentence included) land in `line` verbatim, acceptance
        closes the modal and lets the page's strip narrate the job.
@@ -110,7 +112,7 @@ export function createSandboxModals(page) {
       save.disabled = true;
       page.patch(
         { networkMode: draft.networkMode, domains: draft.networkMode === "sites" ? draft.domains : [] },
-        handle, line,
+        handle, line, save,
       );
     });
     handle = openModal({
@@ -182,7 +184,7 @@ export function createSandboxModals(page) {
         return;
       }
       save.disabled = true;
-      page.patch({ agent: draft.agent, model: draft.model }, handle, line);
+      page.patch({ agent: draft.agent, model: draft.model }, handle, line, save);
     });
     handle = openModal({
       title: "Assistant",
@@ -293,7 +295,7 @@ export function createSandboxModals(page) {
       save.disabled = true;
       page.patch(
         { addons: { docker: { enabled: draft.enabled, images: draft.enabled ? draft.images : [] } } },
-        handle, line,
+        handle, line, save,
       );
     });
     handle = openModal({
