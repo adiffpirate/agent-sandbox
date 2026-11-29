@@ -2,16 +2,16 @@
 
    What is real here: the shell, the theme toggle, the api.js client, the
    hash router, sign-in (js/views/signin.js), the first-run setup screen
-   (js/views/first-run.js) and the dashboard grid (js/views/dashboard.js).
-   What is NOT here yet, by plan: the create wizard (Task 4), the sandbox
-   page (Task 5), files and logs (Task 6) and the full This-server page
-   (Task 7) — those routes stand in with honest placeholders until their
-   tasks land.
+   (js/views/first-run.js), the dashboard grid (js/views/dashboard.js) and
+   the five-step create wizard (js/views/wizard.js).
+   What is NOT here yet, by plan: the sandbox page (Task 5), files and logs
+   (Task 6) and the full This-server page (Task 7) — those routes stand in
+   with honest placeholders until their tasks land.
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
    - #/server  this-server checklist skeleton (replaced by Task 7)
-   - #/new     create wizard placeholder (Task 4)
+   - #/new     five-step create wizard (js/views/wizard.js)
    - #/signin  sign-in (guest-only)
    - #/setup   first-run setup (guest-only; reached from the sign-in
                screen's own entry point — unauthenticated GET /api/state
@@ -39,6 +39,7 @@ import { el, svgIcon, clear } from "/js/ui.js";
 import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
+import { renderWizard } from "/js/views/wizard.js";
 
 /* --------------------------- theme toggle ------------------------------ */
 /* auto follows the OS; light/dark pin it. Choice persists in localStorage
@@ -119,7 +120,7 @@ let session = null;
 const ROUTES = {
   "#/": { view: renderDashboard },
   "#/server": { view: renderServer },
-  "#/new": { view: renderNew },
+  "#/new": { view: renderWizard },
   "#/signin": { view: renderSignIn, guest: true },
   "#/setup": { view: renderFirstRun, guest: true },
 };
@@ -256,17 +257,6 @@ function checkRow(iconName, title, desc, done) {
   const dot = el("span", "status-dot " + (done ? "is-live" : "is-stopped"));
   row.appendChild(dot);
   return { node: row, desc: descNode, dot };
-}
-
-/* #/new — the create wizard until Task 4. */
-function renderNew() {
-  const view = document.getElementById("view");
-  clear(view);
-  const panel = el("section", "panel");
-  panel.appendChild(el("h1", "panel-title", "New sandbox"));
-  panel.appendChild(el("p", "panel-note",
-    "The five-step create wizard arrives with the next task of this build."));
-  view.appendChild(panel);
 }
 
 /* Unreachable daemon (network error, not 401): state cannot be known. */

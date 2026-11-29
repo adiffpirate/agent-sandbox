@@ -373,6 +373,66 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 .job-strip p { margin: 0; }
 .job-strip p + p { margin-top: 4px; }
 
+/* ------------------------------- wizard -------------------------------- */
+/* Five-step create wizard (wizard-v6-agentcopy.html + wizard-v8-step5.html).
+   Tiles are labelled native radios; the selected tile carries the mockup's
+   heavier border. Tokens only — no new colors, no new radii families. */
+.panel-wide { max-width: 520px; }
+.wiz-dots { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+.wiz-tiles { display: flex; gap: 10px; margin: 12px 0; }
+.wiz-tiles-col { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.wiz-tile {
+  flex: 1; display: block;
+  border: 1px solid var(--line); border-radius: var(--btn-radius);
+  padding: 10px; cursor: pointer;
+}
+.wiz-tile.is-selected { border: 2px solid var(--ink); padding: 9px; }
+.wiz-tile input { margin: 0 6px 0 0; }
+.tile-title { font-weight: 600; }
+.tile-desc { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.wiz-inline { display: flex; gap: 8px; align-items: flex-end; }
+.wiz-inline .field { flex: 1; margin: 12px 0 4px; }
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chip-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--line); border-radius: var(--chip-radius);
+  background: var(--surface); color: var(--ink);
+  font-size: 12px; padding: 4px 10px;
+}
+.chip-x {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 13px; line-height: 1; padding: 0 2px; cursor: pointer;
+}
+.chip-x:hover { color: var(--ink); }
+.addon-row {
+  display: flex; align-items: center; gap: 10px;
+  border: 1px solid var(--line); border-radius: var(--card-radius);
+  padding: 12px; margin-top: 12px;
+}
+.addon-body { flex: 1; }
+.pill {
+  font: inherit; font-size: 11px; font-weight: 600; color: var(--ink);
+  background: transparent; border: 1px solid var(--ink);
+  border-radius: 999px; padding: 4px 12px; cursor: pointer;
+}
+.addon-picker { margin-top: 10px; }
+.img-list {
+  display: flex; flex-direction: column; gap: 4px;
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px; max-height: 200px; overflow-y: auto;
+}
+.img-row { display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
+.img-name { flex: 1; }
+.img-size { color: var(--muted); font-size: 11px; }
+.wiz-nav {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 8px; margin-top: 16px;
+}
+/* Long-action progress (this-server.html pattern): scrollable log tail and
+   a bar that advances on job step counts. */
+.panel-wide .progress { margin: 10px 0 8px; }
+.log-block.wiz-log { max-height: 190px; overflow-y: auto; margin-top: 6px; }
+
 /* ------------------------------- motion -------------------------------- */
 /* Motion is user-triggered only (digest); respect the OS preference. */
 @media (prefers-reduced-motion: reduce) {
