@@ -298,6 +298,36 @@ func (s *Sessions) Revoke(token string) error {
 	return nil
 }
 
+// RevokeAllExcept drops every stored token except keep (an empty keep drops
+// them all) and reports how many were removed. A passphrase change uses it so
+// the browser that made the change stays signed in while every other one has
+// to present the new passphrase: session tokens are random and are not keyed
+// on the passphrase, so without this a stolen session would outlive the very
+// change made to lock its owner out. A nil store answers 0, nil.
+func (s *Sessions) RevokeAllExcept(keep string) (int, error) {
+	if s == nil {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(s.now())
+	revoked := 0
+	for token := range s.tokens {
+		if token == keep {
+			continue
+		}
+		delete(s.tokens, token)
+		revoked++
+	}
+	if revoked == 0 {
+		return 0, nil
+	}
+	if err := s.saveLocked(); err != nil {
+		return revoked, fmt.Errorf("save sessions: %w", err)
+	}
+	return revoked, nil
+}
+
 // Count reports the number of live sessions. It returns only a number: tokens
 // never leave the store, and expired ones are pruned on the way.
 func (s *Sessions) Count() int {

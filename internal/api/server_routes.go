@@ -214,6 +214,80 @@ func (h *handler) setPassphrase(w http.ResponseWriter, r *http.Request) {
 	writeStatus(w)
 }
 
+// passphraseMinChangeLen is the shortest passphrase an authenticated change
+// will store. The first-run bootstrap has no length floor (it is the one
+// unauthenticated write and must never fail a household's own choice), but a
+// change is an action with a confirm dialog in front of it, so it asks for
+// something guessable-but-not-trivial and says so in its refusal.
+const passphraseMinChangeLen = 4
+
+// changePassphrase handles POST /api/server/change-passphrase: the
+// authenticated sibling of the first-run bootstrap. It verifies the caller's
+// current passphrase against PassHash exactly the way sign-in does, writes a
+// fresh salted hash for the new one, and signs every OTHER browser out
+// (Sessions tokens are random, not keyed on the passphrase, so they would
+// otherwise survive the change). The caller's own session cookie stays valid:
+// the panel keeps you signed in on the machine where you changed it.
+//
+// It rides the ordinary auth path: no exemption in Auth.Wrap, so a session
+// cookie and the CSRF header are both required. Lock order matches the
+// bootstrap (passphraseMu -> cfgMu); Sessions keeps its own leaf lock and
+// nothing takes passphraseMu while holding it.
+func (h *handler) changePassphrase(w http.ResponseWriter, r *http.Request) {
+	if h.srv.cfg == nil {
+		WriteError(w, http.StatusInternalServerError, "server_error", "Configuration is not available.")
+		return
+	}
+	passphraseMu.Lock()
+	defer passphraseMu.Unlock()
+	if livePassHash(h.srv.cfg) == "" {
+		// Reachable only in a test: the middleware demands a session, and a
+		// session cannot exist before a passphrase does.
+		WriteError(w, http.StatusBadRequest, "passphrase_unset",
+			"No passphrase is set on this server yet. The setup screen sets the first one.")
+		return
+	}
+	var body struct {
+		Current string `json:"current"`
+		Next    string `json:"next"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
+		return
+	}
+	if len(body.Next) < passphraseMinChangeLen {
+		WriteError(w, http.StatusBadRequest, "invalid_passphrase",
+			"Choose a new passphrase of at least 4 characters.")
+		return
+	}
+	if !VerifyPassphrase(h.srv.cfg, body.Current) {
+		WriteError(w, http.StatusForbidden, "passphrase_wrong",
+			"That is not the current passphrase. Nothing was changed.")
+		return
+	}
+	if err := SetPassphrase(h.srv.cfg, h.srv.stateDir, body.Next); err != nil {
+		writeErr(w, http.StatusInternalServerError, "server_error", err)
+		return
+	}
+	// Keep this browser's token, drop the rest. If the store cannot be
+	// written the passphrase really did change: say that plainly instead of
+	// answering an error that would imply it did not.
+	token := ""
+	if cookie, err := r.Cookie(cookieName); err == nil {
+		token = cookie.Value
+	}
+	sessions := h.srv.sessions
+	if sessions == nil {
+		sessions = h.deps.Sessions
+	}
+	if _, err := sessions.RevokeAllExcept(token); err != nil {
+		WriteError(w, http.StatusInternalServerError, "sessions_not_revoked",
+			"Passphrase changed, but the other sessions could not be signed out: "+err.Error())
+		return
+	}
+	writeStatus(w)
+}
+
 // validHost accepts an IPv4 literal or a DNS hostname (single label allowed,
 // as with "localhost"). IPv6 literals are left to a later task: the panel's
 // model URL builder is IPv4/hostname-only.
