@@ -177,9 +177,9 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 // push calls). It is a no-op unless the add-on is enabled with images
 // selected; images already tagged for a loopback registry are skipped —
 // they are mirrors left by an earlier sync (the bash sync_docker grep of
-// 127.0.0.1). Images sync one at a time, and a docker CLI complaint about a
-// missing image gains the honest hint that the image must be pulled on this
-// server first.
+// 127.0.0.1). Images sync one at a time, each bounded by addonSyncTimeout,
+// and a docker CLI complaint about a missing image gains the honest hint
+// that the image must be pulled on this server first.
 func SyncAddonsForBoot(sb *sandbox.Sandbox, ports sandbox.Ports, logf func(string)) error {
 	if sb == nil {
 		return nil
@@ -195,7 +195,7 @@ func SyncAddonsForBoot(sb *sandbox.Sandbox, ports sandbox.Ports, logf func(strin
 		if logf != nil {
 			logf("Syncing docker image " + image)
 		}
-		if err := syncToRegistry(context.Background(), image, ports.Registry, logf); err != nil {
+		if err := syncToRegistryBounded(image, ports.Registry, logf); err != nil {
 			msg := strings.ToLower(err.Error())
 			if strings.Contains(msg, "no such image") || strings.Contains(msg, "not found") {
 				return fmt.Errorf("image %s is not on this server — pull it on This server first: %w", image, err)
@@ -204,6 +204,34 @@ func SyncAddonsForBoot(sb *sandbox.Sandbox, ports sandbox.Ports, logf func(strin
 		}
 	}
 	return nil
+}
+
+// addonSyncTimeout bounds one image's tag+push pair. bootMu serializes every
+// boot of the appliance, and a wedged dockerd can make `docker push` never
+// return: an unbounded sync would hold bootMu forever and wedge every later
+// boot too. 5 minutes is generous for the local push this pair is. It is a
+// var so hang tests can shrink it.
+var addonSyncTimeout = 5 * time.Minute
+
+// syncToRegistryBounded runs one image sync under a deadline. The real seam
+// kills the docker CLI when ctx expires, but a process stuck in a syscall —
+// or a seam that ignores cancellation outright — can still never return, so
+// the select does not trust the seam to honour ctx: it bounds the wait
+// itself. The stranded goroutine unblocks as soon as the docker CLI exits.
+func syncToRegistryBounded(image string, registryPort int, logf func(string)) error {
+	ctx, cancel := context.WithTimeout(context.Background(), addonSyncTimeout)
+	defer cancel()
+	// Read the seam value before spawning: a sync stranded past the deadline
+	// must never touch the seam variable again after this point.
+	seam := syncToRegistry
+	done := make(chan error, 1)
+	go func() { done <- seam(ctx, image, registryPort, logf) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("docker image sync timed out for %s after %s", image, addonSyncTimeout)
+	}
 }
 
 func onOff(v bool) string {

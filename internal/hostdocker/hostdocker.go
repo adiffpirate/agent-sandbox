@@ -27,8 +27,9 @@ var cliRun = func(ctx context.Context, name string, args ...string) (string, err
 	return string(out), err
 }
 
-// Available reports whether a docker CLI and a reachable daemon exist, the
-// same probe sync_docker makes before syncing (bash line 2712).
+// Available reports whether a docker CLI and a reachable daemon exist, using
+// an exit-code probe equivalent to the one sync_docker makes before syncing
+// (bash line 2712).
 func Available() error {
 	out, err := cliRun(context.Background(), "docker", "images", "--format", "x")
 	if err != nil {
@@ -62,11 +63,16 @@ func Catalog() ([]Image, error) {
 
 // isRegistryMirror matches names pushed to the loopback registries, which
 // appear as 127.0.0.1:<port>/repo:tag (the shape bash line 2721 greps out).
+// Deliberately narrowed from bash's bare `grep 127.0.0.1` (anywhere in the
+// line) to a prefix match, so an unrelated repo that merely mentions the
+// loopback host mid-name is not mistaken for a mirror.
 func isRegistryMirror(name string) bool {
 	return strings.HasPrefix(name, "127.0.0.1:") || strings.HasPrefix(name, "127.0.0.1/")
 }
 
-// Pull fetches image, forwarding every CLI output line to logf while it runs.
+// Pull fetches image and, once the call finishes, hands logf (when non-nil)
+// every combined stdout/stderr line: delivery is post-completion, not
+// streaming, because the CLI output is collected with CombinedOutput.
 func Pull(ctx context.Context, image string, logf func(string)) error {
 	if err := ValidImageName(image); err != nil {
 		return err

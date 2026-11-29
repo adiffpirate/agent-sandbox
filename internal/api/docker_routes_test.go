@@ -76,13 +76,10 @@ type dockerImagesResponse struct {
 }
 
 func TestDockerImagesListsHostImages(t *testing.T) {
-	// The fake answers the Available probe (images --format x) and the
-	// Catalog template call, and fails loudly on anything else so a wrong
-	// argv can never masquerade as a list.
+	// The fake answers only the Catalog template call and fails loudly on
+	// anything else, so a wrong argv — or a redundant Available probe, which
+	// the handler must not make — can never masquerade as a list.
 	fakeDockerCLI(t, `
-case "$1 $2 $3" in
-  "images --format x") exit 0 ;;
-esac
 if [ "$1" = images ] && [ "$2" = --format ] && [ "$3" = '{{.Repository}}:{{.Tag}}\t{{.Size}}' ]; then
   printf 'ubuntu:22.04\t77.9MB\nalpine:3.20\t7.8MB\n127.0.0.1:5010/alpine:3.20\t7.8MB\n<none>:<none>\t1.21GB\n127.0.0.1/plain\t1MB\nalpine:3.19\t7.7MB\n'
   exit 0

@@ -141,7 +141,19 @@ var (
 )
 
 // Redact strips generated secrets and secret assignments out of anything that
-// can reach a job log or an API error body.
+// can reach a job log or an API error body. The pair of patterns above is
+// calibrated to this appliance's secret inventory:
+//
+//   - OPENCODE_PASSWORD and HERMES_PASSWORD are 48-hex values minted by
+//     sandbox.RandomSecret, so hexSecret catches them anywhere in a line,
+//     whether or not the echo kept the assignment;
+//   - every other generated credential reaches a log as a KEY=value echo,
+//     which assignedSecret catches — that list covers LLM_API_KEY.
+//
+// Known-uncovered shape: bare, unassigned non-hex secrets (e.g. an
+// "Authorization: Bearer sk-…" line) pass through untouched. No current log
+// source prints such a line; a future tail source that can must revisit this
+// inventory before wiring up.
 func Redact(s string) string {
 	s = hexSecret.ReplaceAllString(s, "[REDACTED]")
 	return assignedSecret.ReplaceAllString(s, "${1}=[REDACTED]")

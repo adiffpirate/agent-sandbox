@@ -67,7 +67,7 @@ var filesReadDir = os.ReadDir
 // raw path (the folder itself is only addressable as the empty path, i.e.
 // never through this helper), an absolute raw path, any "."-prefixed
 // component (which covers ".", ".." traversal in any position, and dotfiles
-// like ".evil") and empty components, and — as a second gate after
+// like ".evil"), empty components, and NUL bytes, and — as a second gate after
 // filepath.Clean — any result that is not strictly inside folder. The return
 // value is the absolute target.
 func filesSafePath(folder, raw string) (string, error) {
@@ -79,6 +79,11 @@ func filesSafePath(folder, raw string) (string, error) {
 	}
 	if strings.HasPrefix(raw, "/") || filepath.IsAbs(raw) {
 		return "", fmt.Errorf("Absolute file paths are not allowed (%q).", raw)
+	}
+	if strings.ContainsRune(raw, 0) {
+		// A decoded %00 can never be addressed by any syscall; refusing it
+		// here keeps the routes at bad_request instead of a 500 files_error.
+		return "", fmt.Errorf("File path %q must not contain NUL bytes.", raw)
 	}
 	for _, part := range strings.Split(raw, "/") {
 		if part == "" || strings.HasPrefix(part, ".") {
@@ -102,7 +107,9 @@ func filesSafePath(folder, raw string) (string, error) {
 // errFilesSymlink (with the symlink's own info) as soon as any component is
 // a symlink, so callers apply the refuse-symlinks policy before opening
 // anything, and os.ErrNotExist when a component does not exist (components
-// below it cannot exist either).
+// below it cannot exist either). Known gap: the Lstat walk and the later
+// open/rename/delete are separate steps, so a guest-side TOCTOU symlink swap
+// window — hardening via openat/O_NOFOLLOW is a Plan C task.
 func filesStatPath(folder, rel string) (os.FileInfo, error) {
 	cur := folder
 	parts := strings.Split(rel, "/")

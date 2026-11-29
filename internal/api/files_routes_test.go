@@ -148,8 +148,8 @@ func TestFilesUploadRejectsBadNames(t *testing.T) {
 }
 
 // TestFilesSafePath pins the shared helper directly: rejects absolute, empty,
-// any dot-prefixed component and escapes after Clean; the folder itself is
-// only addressable as the empty path, which the helper refuses.
+// any dot-prefixed component, NUL bytes and escapes after Clean; the folder
+// itself is only addressable as the empty path, which the helper refuses.
 func TestFilesSafePath(t *testing.T) {
 	for _, folder := range []string{"", "relative/folder"} {
 		if _, err := filesSafePath(folder, "x"); !errors.Is(err, errFilesBadFolder) {
@@ -157,7 +157,7 @@ func TestFilesSafePath(t *testing.T) {
 		}
 	}
 	folder := filepath.Join(t.TempDir(), "shared")
-	for _, raw := range []string{"", "/", "/etc/passwd", "/x/../y", ".evil", "..", "../x", "a/../../x", "a/../b", "a/./b", "a//b"} {
+	for _, raw := range []string{"", "/", "/etc/passwd", "/x/../y", ".evil", "..", "../x", "a/../../x", "a/../b", "a/./b", "a//b", "a\x00b"} {
 		if got, err := filesSafePath(folder, raw); err == nil {
 			t.Errorf("filesSafePath(%q) = %q, want refusal", raw, got)
 		}
@@ -170,6 +170,26 @@ func TestFilesSafePath(t *testing.T) {
 		}
 		if got != filepath.Join(folder, filepath.FromSlash(rel)) {
 			t.Errorf("filesSafePath(%q) = %q", rel, got)
+		}
+	}
+}
+
+// TestFilesRejectsNulInPath: a %00 in ?path= decodes to a raw NUL the
+// syscall layer can never address; without a pre-check the Lstat walks fail
+// with an opaque "invalid argument" and every route 500s with files_error.
+// The request must be refused as bad_request (400) on all four routes.
+func TestFilesRejectsNulInPath(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	sb, _ := filesTestSandbox(t, svc)
+	for _, req := range []struct{ method, path string }{
+		{http.MethodGet, "/api/sandboxes/" + sb.ID + "/files?path=notes%00.txt"},
+		{http.MethodGet, "/api/sandboxes/" + sb.ID + "/files/content?path=notes%00.txt"},
+		{http.MethodPost, "/api/sandboxes/" + sb.ID + "/files?path=notes%00.txt"},
+		{http.MethodDelete, "/api/sandboxes/" + sb.ID + "/files?path=notes%00.txt"},
+	} {
+		code, body := doRequest(t, h, req.method, req.path, nil)
+		if code != http.StatusBadRequest || errorCode(t, body) != "bad_request" {
+			t.Errorf("%s %s = %d %s, want 400 bad_request", req.method, req.path, code, body)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/adiffpirate/agent-sandbox/internal/guest"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
@@ -165,6 +166,65 @@ func TestRunSkipsAddonsOnAgentlessTempBoots(t *testing.T) {
 	}
 	if s.qemu != 1 || s.ssh != 1 || s.mount != 1 || s.env != 1 || s.agent != 0 {
 		t.Fatalf("agentless boot pipeline incomplete: %+v", s)
+	}
+}
+
+// TestRunStopsAllWhenAddonSyncHangs: a wedged docker daemon must not wedge
+// bootMu — the appliance's single boot-serialization point — forever. The
+// seam ignores the per-image deadline entirely (the worst case: a docker
+// push stuck in a syscall that never returns), so the wrapper's own bound
+// must fire: the honest "docker image sync timed out" error, Run unwinds
+// through StopAll, and StartAgent never runs.
+func TestRunStopsAllWhenAddonSyncHangs(t *testing.T) {
+	p, st := testState(t, true)
+	var s seamState
+	stubRunSeams(t, &s)
+
+	oldTimeout := addonSyncTimeout
+	t.Cleanup(func() { addonSyncTimeout = oldTimeout })
+	addonSyncTimeout = 40 * time.Millisecond
+
+	// The seam blocks on a channel nothing closes until the test cleanup, so
+	// it is provably still hung when the bound fires (and never leaks past
+	// the test).
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	oldSync := syncToRegistry
+	t.Cleanup(func() { syncToRegistry = oldSync })
+	syncToRegistry = func(_ context.Context, _ string, _ int, _ func(string)) error {
+		<-release
+		return nil
+	}
+
+	st.Network = func(guest.Runner) error { return nil }
+	st.StartAgent = func(guest.Runner, sandbox.Ports, *sandbox.Env) error {
+		s.agent++
+		return nil
+	}
+	var logs []string
+	st.Logf = func(line string) { logs = append(logs, line) }
+
+	err := Run(addonSandbox("alpine:3.20"), st)
+	if err == nil {
+		t.Fatal("Run with a hung sync seam = nil, want the timeout error")
+	}
+	if !strings.Contains(err.Error(), "docker image sync timed out for alpine:3.20") {
+		t.Errorf("Run error = %q, want the honest per-image timeout message", err)
+	}
+	if s.agent != 0 {
+		t.Errorf("StartAgent ran %d times despite the timed-out sync", s.agent)
+	}
+	for name, path := range map[string]string{
+		"virtiofsd": p.VirtiofsdPID, "haproxy": p.HAProxyPID,
+		"registry": p.RegistryPID, "qemu": p.QEMUPID,
+	} {
+		if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("%s pidfile %s survived the sync-timeout unwind (stat error %v)", name, path, statErr)
+		}
+	}
+	joined := strings.Join(logs, "\n")
+	if !strings.Contains(joined, "Stopping virtiofsd...") || !strings.Contains(joined, "Stopping qemu...") {
+		t.Errorf("sync timeout did not unwind through StopAll: %q", joined)
 	}
 }
 

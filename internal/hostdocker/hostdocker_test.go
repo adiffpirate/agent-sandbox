@@ -158,7 +158,9 @@ func TestSyncToRegistryPushFailureFeedsLogf(t *testing.T) {
 	}
 }
 
-func TestPullStreamsStderrToLogf(t *testing.T) {
+// TestPullForwardsCLIOutputToLogf: the fake writes only to stderr; delivery
+// happens after the process exits (CombinedOutput), not as lines appear.
+func TestPullForwardsCLIOutputToLogf(t *testing.T) {
 	argv := fakeArgv(t)
 	fakeDocker(t, `
 [ "$1" = pull ] && [ "$2" = alpine:3.20 ] || { printf 'unexpected argv: %s\n' "$*" >&2; exit 9; }
