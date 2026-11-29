@@ -486,7 +486,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "true" {
 		t.Fatalf(`Restore is not disabled before any choice while the sandbox runs (disabled=%q, want "true")`, dis)
 	}
-	tab.call(`(function(){document.querySelector('.modal .img-row input[type=radio]').click();return 1;})()`, "c-choose-while-running")
+	tab.call(`(function(){document.querySelector('.modal .img-row input[type=radio]').click();return 'OK';})()`, "c-choose-while-running")
 	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "true" {
 		tab.shot("FAILED-c-restore-gate-running")
 		t.Fatalf(`choosing a backup armed Restore WHILE THE SANDBOX RUNS (disabled=%q, want "true" — the route 409s a live restore)`, dis)
@@ -542,14 +542,14 @@ func TestSandboxPageFlows(t *testing.T) {
 	// choosing a seeded backup ARMS Restore. It is then cancelled, NEVER
 	// clicked: a live restore would boot a VM, which this scenario is not
 	// authorized to do — enabling is the pin, exercising the verb is not.
-	tab.navigate(fix.baseURL+"#/s/"+url.PathEscape(vmSandboxID))
+	tab.navigate(fix.baseURL + "#/s/" + url.PathEscape(vmSandboxID))
 	tab.wantTextTimeout("Restore a backup", "c-restore-page-reentered", 30*time.Second)
 	tab.cardAction("Reset to clean state", "Restore a backup", "c-open-restore-armed-modal")
 	tab.wantTextTimeout(newerBackup, "c-restore-list-armed", 10*time.Second)
 	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "true" {
 		t.Fatalf(`Restore should start disabled (no choice yet) even when stopped (disabled=%q)`, dis)
 	}
-	tab.call(`(function(){document.querySelector('.modal .img-row input[type=radio]').click();return 1;})()`, "c-choose-while-stopped")
+	tab.call(`(function(){document.querySelector('.modal .img-row input[type=radio]').click();return 'OK';})()`, "c-choose-while-stopped")
 	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "false" {
 		tab.shot("FAILED-c-restore-armed")
 		t.Fatalf(`Restore stayed disabled with the sandbox STOPPED and a backup chosen (disabled=%q, want "false")`, dis)
