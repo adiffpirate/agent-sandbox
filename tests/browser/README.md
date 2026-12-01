@@ -16,7 +16,7 @@ in-process stub OpenAI endpoint (`/v1/models` with two canned model names:
 |---|---|---|
 | `TestFirstRunSetup` (a) | no | cold daemon → sign-in → "Set up this server" → model endpoint vs stub → passphrase → This-server checklist (honest absent-golden, live probe, done dots) |
 | `TestCreateWizardLive` (b) | **one 4 GB VM** | 5-step wizard incl. the XSS name refusal, live model select, create progress, mid-job RELOAD → dashboard chip, RUNNING card |
-| `TestSandboxPageFlows` (c) | reuses (b)'s | header Restart verb (running-only, strip narration + RUNNING again through state), Reveal/Hide, file named `<img src=x onerror=alert(1)>.png` end-to-end (text-render + dialog trap + encoded download href), delete confirm, logs, amber Stop, dashboard Start, final stop |
+| `TestSandboxPageFlows` (c) | reuses (b)'s | header Restart verb (running-only, strip narration + RUNNING again through state), Reveal/Hide, file named `<img src=x onerror=alert(1)>.png` end-to-end (text-render + dialog trap + encoded download href), delete confirm, logs, amber Stop, dashboard Start, final stop, site-whitelist URL tolerance (pasted web addresses saved as suffix-host chips, dedup + refusal lines; modal CANCELLED, never Saved) |
 | `TestServerPageFlows` (d) | no | model Test + Change modal prefill + two-step key arm, passphrase round trip (orig → temp → orig) with the session surviving, theme persistence, dev-build About honesty |
 
 Order matters: **(b) and (c) share one fixture in one process** — run the

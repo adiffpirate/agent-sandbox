@@ -577,6 +577,80 @@ func TestSandboxPageFlows(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// Site-whitelist URL tolerance (e694fd9 + b96db6a): the "Only these
+	// sites" editor reduces PASTED WEB ADDRESSES to the bare host it saves,
+	// because hostproxy is_allowed matches an entry as itself-or-suffix
+	// (internal/net/hostproxy.go) — "https://www.bbc.co.uk/news/" must be
+	// saved as exactly "bbc.co.uk" (www stripped, path/query gone). The
+	// modal is CANCELLED at the end, never Saved: the draft would PATCH
+	// live settings. Chips are read from the modal's own DOM (.modal scope:
+	// the Internet card itself can render .chip-item once domains exist)
+	// via each chip's FIRST text node — the × button is a child, not the
+	// label.
+	tab.cardAction("Internet access", "Change", "c-open-internet-modal")
+	tab.wantText("Nothing is deleted when the internet option changes.", "c-internet-modal")
+	// The modal's tiles ARE the wizard's label.wiz-tile/.tile-title
+	// (columns=true only swaps the container class), so pickTile fits as-is.
+	tab.pickTile("Only these sites")
+	tab.wantText("+ add site", "c-sites-editor-mounted")
+	chipsJS := `(function(){return JSON.stringify(all('.modal .chip-item').map(function(c){var n=c.firstChild;return norm(n?n.textContent:'');}));})()`
+	wantChips := func(want, slug string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			got := tab.jsStr(chipsJS)
+			if got == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				tab.shot("FAILED-" + slug)
+				t.Fatalf("modal chip list = %s, want exactly %s", got, want)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+
+	tab.setField("Site address", "https://www.bbc.co.uk/news/")
+	tab.modalClick("+ add site", "c-add-bbc")
+	wantChips(`["bbc.co.uk"]`, "c-chips-bbc") // www STRIPPED, path gone
+
+	tab.setField("Site address", "example.com/path?x=1")
+	tab.modalClick("+ add site", "c-add-example-path")
+	wantChips(`["bbc.co.uk","example.com"]`, "c-chips-two") // path/query cut
+
+	tab.setField("Site address", "https://example.com")
+	tab.modalClick("+ add site", "c-add-example-dup")
+	// Dedup speaks on the EXTRACTED value: the bare re-paste collides with
+	// the saved "example.com" chip.
+	tab.wantText("That site is already on the list.", "c-add-dup-refused")
+	wantChips(`["bbc.co.uk","example.com"]`, "c-chips-dup-unchanged")
+
+	tab.setField("Site address", "not a site")
+	tab.modalClick("+ add site", "c-add-invalid")
+	// The refusal for a SPACED input is domainProblem's whitespace branch,
+	// "That is not a site name. Try example.com." (the "does not look
+	// like…" variant belongs to the no-dot branch — same refusal family,
+	// this input lands on the first one).
+	tab.wantText("That is not a site name. Try example.com.", "c-add-invalid-refused")
+	wantChips(`["bbc.co.uk","example.com"]`, "c-chips-invalid-unchanged")
+
+	// Blur-auto-add (the b96db6a deferred re-render path) is NOT pinned
+	// live: setField writes the value programmatically, so the input never
+	// has focus and no real blur fires; forcing synthetic FocusEvents would
+	// pin the harness, not the browser. The blur path is reviewer-verified
+	// only — the add-button path above is the live pin.
+	tab.shot("c15-internet-url-chips")
+	tab.modalClick("Cancel", "c-close-internet-modal")
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-internet-modal-open")
+			t.Fatal("the internet modal did not close on Cancel")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
 	tab.checkNoDialogs() // the XSS tripwire across the whole (c) walk
 	tab.checkAirGap()
 }
