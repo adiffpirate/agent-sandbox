@@ -55,20 +55,45 @@ export function domainProblem(entry) {
   return "";
 }
 
+/* siteFromInput reduces pasted text to the bare host the whitelist wants:
+   trim + lowercase, drop a leading scheme ("http://"…, "//"), cut at the
+   first "/", "?" or "#", drop userinfo ("user:pass@"), drop a trailing
+   ":port", strip trailing dots, and drop a leading "www." ONLY when the
+   remainder still contains a dot — whitelist entries match as suffixes
+   (internal/net/hostproxy.go is_allowed: an entry covers itself and any
+   subdomain, case-insensitively), so bbc.co.uk already carries
+   www.bbc.co.uk, while "www.com" keeps its www. Returns "" when nothing
+   host-shaped survives; the caller's domainProblem decides. */
+export function siteFromInput(raw) {
+  let value = String(raw).trim().toLowerCase();
+  value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^\/\//, "");
+  value = value.split(/[/?#]/)[0];
+  value = value.replace(/^.*@/, "");
+  value = value.replace(/:\d+$/, "");
+  value = value.replace(/\.+$/, "");
+  if (value.startsWith("www.") && value.slice(4).includes(".")) value = value.slice(4);
+  return value;
+}
+
 /* sitesEditor is the domain-chip editor the "Only these sites" mode shows:
    a labelled input + "+ add site" button, the chosen sites as removable
    chips, and a status line for refusals ("not a site name", "already on
-   the list"). It reads the live list through getDomains() and mutates it
-   IN PLACE (push / splice — never reassign), calling onChanged() after
-   every add and remove so the owning view re-validates/re-renders. Enter
-   in the input adds, like the button. */
+   the list"). It accepts pasted full web addresses and saves just the
+   domain — leading www. dropped when the remainder still has a dot, since
+   whitelist entries match as suffixes — and blur auto-adds a valid,
+   non-duplicate input, so paste-then-tab just works (an invalid blur text
+   stays put silently; refusals only fire on an explicit add). It reads the
+   live list through getDomains() and mutates it IN PLACE (push / splice —
+   never reassign), calling onChanged() after every add and remove so the
+   owning view re-validates/re-renders. Enter in the input adds, like the
+   button. */
 export function sitesEditor(getDomains, onChanged) {
   const row = el("div", "wiz-inline");
   const field = el("label", "field");
   field.appendChild(el("span", "field-label", "Site address"));
   const input = document.createElement("input");
   input.type = "text";
-  input.placeholder = "example.com";
+  input.placeholder = "example.com or paste a full web address";
   input.autocomplete = "off";
   field.appendChild(input);
   row.appendChild(field);
@@ -100,8 +125,9 @@ export function sitesEditor(getDomains, onChanged) {
   box.appendChild(line);
 
   function addSite() {
-    const value = input.value.trim();
-    const problem = domainProblem(input.value);
+    if (!box.isConnected) return // re-rendered since (e.g. blur already added it)
+    const value = siteFromInput(input.value); // the chip shows what is SAVED
+    const problem = domainProblem(value);
     if (problem) {
       line.className = "result-line is-bad";
       line.textContent = problem;
@@ -120,6 +146,16 @@ export function sitesEditor(getDomains, onChanged) {
   add.addEventListener("click", addSite);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); addSite(); }
+  });
+  input.addEventListener("blur", () => {
+    // Paste-then-tab/click-away adds silently when the cleaned input is a
+    // valid, new site; anything else (empty, invalid, duplicate) leaves
+    // the text and shows nothing — nagging only belongs to an explicit add.
+    if (!box.isConnected) return;
+    const value = siteFromInput(input.value);
+    if (value === "" || domainProblem(value) !== "" || getDomains().includes(value)) return;
+    getDomains().push(value);
+    onChanged();
   });
   return box;
 }
