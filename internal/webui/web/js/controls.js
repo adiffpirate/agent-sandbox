@@ -154,8 +154,18 @@ export function sitesEditor(getDomains, onChanged) {
     if (!box.isConnected) return;
     const value = siteFromInput(input.value);
     if (value === "" || domainProblem(value) !== "" || getDomains().includes(value)) return;
-    getDomains().push(value);
-    onChanged();
+    getDomains().push(value); // NOW: a same-tick validation read (the
+    // wizard's Next) must already see the domain in the live array...
+    // ...but the RE-RENDER waits a task. A click the user already began
+    // (mousedown on the owning view's button, mouseup after this blur)
+    // would land on a button detached by a synchronous onChanged and be
+    // LOST — one setTimeout(0), not an interval, so the cleanup contract
+    // (route-scoped timers in views) is not implicated. If the deferred
+    // click re-rendered/moved on already (box detached), skip: its own
+    // path re-rendered with our pushed value.
+    setTimeout(() => {
+      if (box.isConnected) onChanged();
+    }, 0);
   });
   return box;
 }
