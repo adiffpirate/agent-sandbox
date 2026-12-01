@@ -350,13 +350,10 @@ func TestSandboxPageFlows(t *testing.T) {
 	}
 	tab.shot("c01b-restarted")
 
-	// Ready gate for every cardAction below: "Docker: off" only renders
-	// once the DETAIL DTO has arrived (the thin state row has no addons).
-	// Without this wait, cardClick can land on the first paint where the
-	// view disabled every verb (busy || !ready) — a disabled button is a
-	// silent no-op for el.click() (run 7 failure; cardClick now reports
-	// DISABLED instead).
-	tab.wantTextTimeout("Docker: off", "c-detail-ready", 30*time.Second)
+	// Card-verb readiness is cardAction's job now (it polls while the
+	// matched button exists but is disabled): the "Docker: off" markers
+	// added in ae246ad are deleted — that line renders from a THIN state
+	// (the Add-ons default desc) and never gated the detail DTO.
 
 	// Password card: Reveal shows a real mono value, Hide re-blurs.
 	if txt := tab.jsStr(`cardText('Password')`); !strings.Contains(txt, "••••••••••••") {
@@ -483,7 +480,6 @@ func TestSandboxPageFlows(t *testing.T) {
 	}
 	tab.call(`jsClick('.back-link')`, "c-back-for-restore")
 	tab.wantTextTimeout("Stop sandbox", "c-at-sandbox-page", 30*time.Second)
-	tab.wantTextTimeout("Docker: off", "c-restore-detail-ready", 30*time.Second)
 	tab.cardAction("Reset to clean state", "Restore a backup", "c-open-restore-modal")
 	tab.wantTextTimeout(newerBackup, "c-restore-list-newer", 10*time.Second)
 	tab.wantTextTimeout(olderBackup, "c-restore-list-older", 10*time.Second)
@@ -553,7 +549,6 @@ func TestSandboxPageFlows(t *testing.T) {
 	// authorized to do — enabling is the pin, exercising the verb is not.
 	tab.navigate(fix.baseURL + "#/s/" + url.PathEscape(vmSandboxID))
 	tab.wantTextTimeout("Restore a backup", "c-restore-page-reentered", 30*time.Second)
-	tab.wantTextTimeout("Docker: off", "c-armed-detail-ready", 30*time.Second)
 	tab.cardAction("Reset to clean state", "Restore a backup", "c-open-restore-armed-modal")
 	tab.wantTextTimeout(newerBackup, "c-restore-list-armed", 10*time.Second)
 	if dis := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Restore',false):null;return b?String(b.disabled):'NOBTN';})()`); dis != "true" {

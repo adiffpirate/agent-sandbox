@@ -955,8 +955,34 @@ func (b *browserTab) clickTextLike(sel, needle, slug string) {
 	b.call(fmt.Sprintf("doClick(%s,%s,true)", q(sel), q(needle)), slug)
 }
 
+// cardAction clicks a card's action verb, POLLING while the matched button
+// EXISTS but is disabled: a detail DTO still in flight renders the view with
+// every verb gated (busy || !ready), and text "ready markers" proved to be
+// lies — run 10 died on cardClick's DISABLED report even though
+// "Docker: off" had been satisfied, because the Add-ons card renders that
+// default from a THIN state ((st.addons||{}).docker||{}, sandbox.js).
+// The JS status contract is unchanged: NOCARD:/NOBTN: return PROMPTLY
+// (structural absence is a test bug, not a race to poll); at the deadline
+// the DISABLED:<card>:<label> report with its explanatory suffix is the
+// failure. Bounded at 10 s per click.
+const cardReadyTimeout = 10 * time.Second
+
 func (b *browserTab) cardAction(cardTitle, label, slug string) {
-	b.call(fmt.Sprintf("cardClick(%s,%s,false)", q(cardTitle), q(label)), slug)
+	b.t.Helper()
+	expr := fmt.Sprintf("cardClick(%s,%s,false)", q(cardTitle), q(label))
+	deadline := time.Now().Add(cardReadyTimeout)
+	var res string
+	for {
+		res = b.jsStr(expr)
+		if res == "OK" || !strings.HasPrefix(res, "DISABLED:") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if res != "OK" {
+		b.shot("FAILED-" + slug)
+		b.t.Fatalf("page action failed: %s (expression: %s)", res, snippet(expr, 140))
+	}
 }
 
 func (b *browserTab) modalClick(label, slug string) {
