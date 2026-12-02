@@ -149,9 +149,11 @@ func TestOpenCodeConfigWebKeys(t *testing.T) {
 		Websearch *struct {
 			Provider string `json:"provider"`
 		} `json:"websearch"`
-		MCP map[string]struct {
-			Type    string   `json:"type"`
-			Command []string `json:"command"`
+		MCP struct {
+			Servers map[string]struct {
+				Type    string   `json:"type"`
+				Command []string `json:"command"`
+			} `json:"servers"`
 		} `json:"mcp"`
 	}
 	if err := json.Unmarshal([]byte(got), &doc); err != nil {
@@ -160,9 +162,9 @@ func TestOpenCodeConfigWebKeys(t *testing.T) {
 	if doc.Websearch == nil || doc.Websearch.Provider != "tavily" {
 		t.Errorf("websearch = %+v, want provider tavily", doc.Websearch)
 	}
-	server, ok := doc.MCP["asb-web"]
+	server, ok := doc.MCP.Servers["asb-web"]
 	if !ok {
-		t.Fatalf("mcp block has no asb-web server, want one: %s", got)
+		t.Fatalf("mcp block has no asb-web server under mcp.servers, want one: %s", got)
 	}
 	if server.Type != "local" {
 		t.Errorf("asb-web type = %q, want local", server.Type)

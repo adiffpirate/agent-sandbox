@@ -39,8 +39,11 @@ const (
 	webfetchHelperPath = "/usr/local/bin/asb-webfetch-mcp.py"
 	opencodeLogPath    = "/home/agent/.local/state/opencode/opencode.log"
 	opencodeErrPath    = "/home/agent/.local/state/opencode/opencode.err"
-	hermesConfigPath   = "/home/agent/.hermes/config.yaml"
-	hermesEnvPath      = "/etc/hermes/webui.env"
+	// OpenCode keeps its own structured log (where "mcp connected" lands),
+	// separate from the unit's stdout/stderr redirects.
+	opencodeInternalLogGlob = "/home/agent/.local/share/opencode/log/*"
+	hermesConfigPath        = "/home/agent/.hermes/config.yaml"
+	hermesEnvPath           = "/etc/hermes/webui.env"
 )
 
 // webAddonsON is the create payload add-on map: web on with the keyless
@@ -142,7 +145,7 @@ func TestWebAddonOpencodeSites(t *testing.T) {
 	}
 	if line == "" {
 		dump := guestExec(t, r, "agent",
-			"tail -n 120 "+opencodeLogPath+" "+opencodeErrPath+" 2>/dev/null || true")
+			"tail -n 120 "+opencodeLogPath+" "+opencodeErrPath+" "+opencodeInternalLogGlob+" 2>/dev/null || true")
 		t.Fatalf("guest OpenCode log never showed the asb-web MCP connect within the wait window; log tail:\n%s",
 			truncate(dump, 3000))
 	}
@@ -212,7 +215,9 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 		t.Fatalf("Hermes /health after the web-off restart: %v", err)
 	}
 	cfg = guestExec(t, r, "agent", "cat "+hermesConfigPath)
-	for _, banned := range []string{"tavily", "backend"} {
+	// Ban only web-own strings: the baked config legitimately carries
+	// terminal.backend: local, so a bare "backend" would false-alarm.
+	for _, banned := range []string{"tavily", "firecrawl", "search_backend", "extract_backend"} {
 		if strings.Contains(cfg, banned) {
 			t.Errorf("config.yaml still mentions %q after the web-off boot:\n%s", banned, truncate(cfg, 3000))
 		}
@@ -221,7 +226,7 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 	// the backend into the unit env would surface here. The file is
 	// root-owned 0600, so read it as root. No secret is echoed either way.
 	envFile := guestExec(t, r, "root", "cat "+hermesEnvPath)
-	for _, banned := range []string{"tavily", "backend", "search_backend", "extract_backend"} {
+	for _, banned := range []string{"tavily", "firecrawl", "search_backend", "extract_backend"} {
 		if strings.Contains(strings.ToLower(envFile), banned) {
 			t.Errorf("%s carries a web key %q after the web-off boot", hermesEnvPath, banned)
 		}
@@ -313,15 +318,16 @@ func whitelistHas(path, want string) error {
 }
 
 // waitForWebMCPConnect polls the OpenCode unit's stdout/stderr append files
-// (the OpenCodeUnit paths) for the asb-web MCP connect line, for a bounded
-// window per round. The connect happens after /api/info readiness, so the
-// boot job completing does not by itself guarantee the line is flushed yet.
+// (the OpenCodeUnit paths) AND OpenCode's own structured log directory for
+// the asb-web MCP connect line, for a bounded window per round. The connect
+// happens after /api/info readiness, so the boot job completing does not by
+// itself guarantee the line is flushed yet.
 func waitForWebMCPConnect(t *testing.T, r guest.Runner) string {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		out, err := guestExecResult(r, "agent",
-			"tail -n 400 "+opencodeLogPath+" "+opencodeErrPath+" 2>/dev/null || true")
+			"tail -n 400 "+opencodeLogPath+" "+opencodeErrPath+" "+opencodeInternalLogGlob+" 2>/dev/null || true")
 		if line := mcpConnectLine(out); line != "" {
 			return line
 		}

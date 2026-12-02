@@ -39,9 +39,11 @@ func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webProvide
     "provider": %q
   },
   "mcp": {
-    "asb-web": {
-      "type": "local",
-      "command": ["python3", %q]
+    "servers": {
+      "asb-web": {
+        "type": "local",
+        "command": ["python3", %q]
+      }
     }
   },
 `, webProvider, webfetchMCPPath)
