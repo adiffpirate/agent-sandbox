@@ -89,7 +89,7 @@ func newSandboxService(deps Deps) *sandboxService {
 		case "hermes":
 			return guest.StartHermes(r, ports, sb.Settings.Model, e, sb.Settings.Addons["web"])
 		default:
-			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e)
+			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e, sb.Settings.Addons["web"])
 		}
 	}
 	return s

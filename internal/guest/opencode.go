@@ -25,9 +25,26 @@ var (
 // OpenCodeConfigJSON renders the byte-exact V2 config of bash's
 // opencode_config_json. An empty apiKey becomes "local" (bash's ${3:-local}),
 // and the output limit is half the context size (bash's $((context / 2))).
-func OpenCodeConfigJSON(model string, contextSize int, apiKey string) string {
+// A non-empty webProvider additionally turns on the native websearch tool for
+// that provider and registers the asb-web MCP server (the page-read leg);
+// the name "webfetch" stays unused because it is OpenCode's built-in tool.
+// An empty webProvider renders neither key, byte-identical to before.
+func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webProvider string) string {
 	if apiKey == "" {
 		apiKey = "local"
+	}
+	web := ""
+	if webProvider != "" {
+		web = fmt.Sprintf(`  "websearch": {
+    "provider": %q
+  },
+  "mcp": {
+    "asb-web": {
+      "type": "local",
+      "command": ["python3", %q]
+    }
+  },
+`, webProvider, webfetchMCPPath)
 	}
 	return fmt.Sprintf(`{
   "$schema": "https://opencode.ai/config.json",
@@ -56,11 +73,11 @@ func OpenCodeConfigJSON(model string, contextSize int, apiKey string) string {
       }
     }
   },
-  "permissions": [
+%s  "permissions": [
     { "action": "*", "resource": "*", "effect": "allow" }
   ]
 }
-`, model, apiKey, model, model, contextSize, contextSize/2)
+`, model, apiKey, model, model, contextSize, contextSize/2, web)
 }
 
 // OpenCodeUnit renders the systemd unit of bash's opencode_unit_text. The port
@@ -105,11 +122,15 @@ func OpenCodeEnvText(pw string) string {
 
 // installChain mirrors the single non-echoed root Exec in bash's
 // start_opencode. Newlines are removed by Runner.Exec just as bash's _ssh does;
-// the placeholders keep the three base64 blobs distinct and unescaped.
+// the placeholders keep the base64 blobs distinct and unescaped. __WEB_STEP__
+// carries the web browse half of the boot: with the add-on on it writes the
+// asb-webfetch helper at 0755, with it off it removes any leftover helper, so
+// an off boot never leaves a page-read tool behind.
 const installChain = `mkdir -p /home/agent/.config/opencode /home/agent/.local/state/opencode /home/agent/.local/share/opencode
 && chown agent:agent /home/agent/.config /home/agent/.local /home/agent/.config/opencode /home/agent/.local/state /home/agent/.local/share /home/agent/.local/state/opencode /home/agent/.local/share/opencode
 && printf '%s' '__CONFIG_B64__' | base64 -d > /home/agent/.config/opencode/opencode.json
 && chown agent:agent /home/agent/.config/opencode/opencode.json
+__WEB_STEP__
 && install -d -m 0755 /etc/opencode
 && ( umask 077; printf '%s' '__ENV_B64__' | base64 -d > /etc/opencode/server.env )
 && chmod 0600 /etc/opencode/server.env
@@ -123,8 +144,12 @@ const installChain = `mkdir -p /home/agent/.config/opencode /home/agent/.local/s
 // StartOpenCode is the orchestrator's StartAgent payload. It releases the
 // other agent's unit first, installs OpenCode in one quiet Exec chain (the
 // config and credentials are base64-encoded, never passed to an echoed
-// command), and waits for the service to answer.
-func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *sandbox.Env) error {
+// command), and waits for the service to answer. The web add-on drives the
+// websearch/mcp keys in opencode.json and the asb-webfetch helper on disk:
+// enabled embeds the provider id and writes the helper, anything else
+// (missing, disabled, or an enabled add-on without a provider) renders the
+// clean config and removes the helper — mirroring the hermes side.
+func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *sandbox.Env, web sandbox.Addon) error {
 	DisableIdle(r, "hermes-webui")
 	if err := EnsureAgentDown(r, "hermes-webui"); err != nil {
 		return err
@@ -133,13 +158,23 @@ func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *
 	if e != nil {
 		apiKey, pw = e.LLMAPIKey, e.OpenCodePassword
 	}
+	webProvider := ""
+	if web.Enabled {
+		webProvider = web.Provider
+	}
 	encode := func(s string) string {
 		return base64.StdEncoding.EncodeToString([]byte(s))
 	}
+	webStep := "&& rm -f " + webfetchMCPPath
+	if webProvider != "" {
+		helper := encode(WebfetchMCPPy(webProvider))
+		webStep = fmt.Sprintf("&& printf '%%s' '%s' | base64 -d > %s\n&& chmod 0755 %s", helper, webfetchMCPPath, webfetchMCPPath)
+	}
 	cmd := strings.NewReplacer(
-		"__CONFIG_B64__", encode(OpenCodeConfigJSON(model, ctxSize, apiKey)),
+		"__CONFIG_B64__", encode(OpenCodeConfigJSON(model, ctxSize, apiKey, webProvider)),
 		"__ENV_B64__", encode(OpenCodeEnvText(pw)),
 		"__UNIT_B64__", encode(OpenCodeUnit(ports.AgentVM)),
+		"__WEB_STEP__", webStep,
 	).Replace(installChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {
 		return fmt.Errorf("ERROR: could not install the OpenCode service in the VM: %w", err)
