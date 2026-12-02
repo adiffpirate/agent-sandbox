@@ -11,56 +11,37 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 )
 
-// TestWebProvidersCatalog pins the catalog shipped after the Task-1 keyless
-// probes (2026-12-02): every row passed both the search leg and the
-// page-read leg from the dev host. Tavily leads; the blurbs are the exact
-// user-visible copy from the plan. Exa's row carries mcp.exa.ai, not the
-// planned api.exa.ai, because api.exa.ai answers 402 (x402 paywall) while
-// the MCP host answers both legs keyless — domains are pinned per probe
-// evidence, and the panel must treat this list as the only source of hosts.
+// TestWebProvidersCatalog pins the MVP catalog after the controller ruling
+// on the Task-1 keyless probes (2026-12-02): Tavily first, then Firecrawl —
+// the two rows that passed both legs on standard hosts, with the exact
+// user-visible blurbs from the plan. Exa is out (api.exa.ai answers 402
+// behind an x402 paywall; the keyless MCP host it answers on may not be
+// what the agents dial natively, and a wrong-host whitelist fails
+// silently) — a MAY-DEFER re-add gated on e2e observing actually-dialed
+// hosts. The panel must treat this list as the only source of hosts.
 func TestWebProvidersCatalog(t *testing.T) {
 	got := webProviders()
-	if len(got) < 1 {
-		t.Fatalf("webProviders() returned %d entries, want at least 1", len(got))
+	want := []WebProvider{
+		{ID: "tavily", Label: "Tavily", Blurb: "Free, no account. Searches the web and reads pages through Tavily. Recommended.", Domains: []string{"api.tavily.com"}},
+		{ID: "firecrawl", Label: "Firecrawl", Blurb: "Free, no account. Searches and reads via Firecrawl — an alternative if Tavily is busy.", Domains: []string{"api.firecrawl.dev"}},
 	}
-	if got[0].ID != "tavily" {
-		t.Errorf("providers[0].id = %q, want tavily (the anchor provider ships first)", got[0].ID)
-	}
-	if !slices.Contains(got[0].Domains, "api.tavily.com") {
-		t.Errorf("tavily domains = %v, want them to contain api.tavily.com", got[0].Domains)
-	}
-	for _, row := range got {
-		if row.ID == "" || row.Label == "" || row.Blurb == "" || len(row.Domains) == 0 {
-			t.Errorf("catalog row %+v has an empty field", row)
-		}
-	}
-	want := []struct {
-		id, label, blurb string
-		domains          []string
-	}{
-		{"tavily", "Tavily", "Free, no account. Searches the web and reads pages through Tavily. Recommended.", []string{"api.tavily.com"}},
-		{"firecrawl", "Firecrawl", "Free, no account. Searches and reads via Firecrawl — an alternative if Tavily is busy.", []string{"api.firecrawl.dev"}},
-		{"exa", "Exa", "Free, no account. Searches and reads via Exa — finds pages by meaning, not just words.", []string{"mcp.exa.ai"}},
-	}
-	rows := make([]WebProvider, 0, len(want))
-	for _, w := range want {
-		row, ok := webProviderByID(w.id)
-		if !ok {
-			t.Fatalf("catalog has no %q row after the probes passed", w.id)
-		}
-		rows = append(rows, row)
-	}
-	if len(rows) != len(want) {
-		t.Fatalf("catalog rows = %+v, want the three verified providers", got)
+	if len(got) != len(want) {
+		t.Fatalf("webProviders() = %+v, want exactly the two verified providers", got)
 	}
 	for i, w := range want {
-		row := rows[i]
-		if row.Label != w.label || row.Blurb != w.blurb {
-			t.Errorf("%s label/blurb = %q / %q, want %q / %q", w.id, row.Label, row.Blurb, w.label, w.blurb)
+		row := got[i]
+		if row.ID != w.ID {
+			t.Errorf("providers[%d].id = %q, want %s (Tavily leads as the anchor)", i, row.ID, w.ID)
 		}
-		if !slices.Contains(row.Domains, w.domains[0]) {
-			t.Errorf("%s domains = %v, want them to contain %s", w.id, row.Domains, w.domains[0])
+		if row.Label != w.Label || row.Blurb != w.Blurb {
+			t.Errorf("%s label/blurb = %q / %q, want %q / %q", w.ID, row.Label, row.Blurb, w.Label, w.Blurb)
 		}
+		if !slices.Contains(row.Domains, w.Domains[0]) || len(row.Domains) != 1 {
+			t.Errorf("%s domains = %v, want exactly %v", w.ID, row.Domains, w.Domains)
+		}
+	}
+	if row, ok := webProviderByID("exa"); ok {
+		t.Errorf("webProviderByID(exa) = %+v, want false: Exa is out of the MVP catalog per the ruling", row)
 	}
 }
 
@@ -73,7 +54,7 @@ func TestWebProviderByID(t *testing.T) {
 			t.Errorf("webProviderByID(%q) = false, want true for every catalog id", row.ID)
 		}
 	}
-	for _, id := range []string{"bogus", "", "Tavily", "parallel"} {
+	for _, id := range []string{"bogus", "", "Tavily", "parallel", "exa"} {
 		if row, ok := webProviderByID(id); ok {
 			t.Errorf("webProviderByID(%q) = %+v, want false", id, row)
 		}

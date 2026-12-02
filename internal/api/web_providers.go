@@ -17,20 +17,21 @@ type WebProvider struct {
 	Domains []string `json:"domains"`
 }
 
-// webProviders returns the catalog in display order, Tavily first. Every row
-// was verified keyless end-to-end — search leg and page-read leg — from the
-// dev host on 2026-12-02 (probe log in the plan workspace's task-1 report):
-// tavily answers /search and /extract on api.tavily.com with the
-// X-Tavily-Access-Mode: keyless header; firecrawl answers /v1/search and
-// /v1/scrape on api.firecrawl.dev with no auth at all; exa only answers
-// keyless on its MCP host (mcp.exa.ai JSON-RPC web_search_exa /
-// web_fetch_exa — api.exa.ai replies 402 behind an x402 paywall), so that
-// is the host the row carries.
+// webProviders returns the catalog in display order, Tavily first. The MVP
+// ships the two rows verified keyless end-to-end — search leg and page-read
+// leg — from the dev host on 2026-12-02 (probe log in the plan workspace's
+// task-1 report): tavily answers /search and /extract on api.tavily.com with
+// the X-Tavily-Access-Mode: keyless header; firecrawl answers /v1/search and
+// /v1/scrape on api.firecrawl.dev with no auth at all. Exa is dropped by the
+// controller ruling: api.exa.ai answers 402 behind an x402 paywall, and the
+// keyless equivalents found on mcp.exa.ai (JSON-RPC/SSE) may not be what the
+// agents dial natively — a whitelist entry for the wrong host fails the
+// provider silently. A re-add is MAY-DEFER, gated on e2e observing the
+// actually-dialed hosts.
 func webProviders() []WebProvider {
 	return []WebProvider{
 		{ID: "tavily", Label: "Tavily", Blurb: "Free, no account. Searches the web and reads pages through Tavily. Recommended.", Domains: []string{"api.tavily.com"}},
 		{ID: "firecrawl", Label: "Firecrawl", Blurb: "Free, no account. Searches and reads via Firecrawl — an alternative if Tavily is busy.", Domains: []string{"api.firecrawl.dev"}},
-		{ID: "exa", Label: "Exa", Blurb: "Free, no account. Searches and reads via Exa — finds pages by meaning, not just words.", Domains: []string{"mcp.exa.ai"}},
 	}
 }
 
@@ -65,7 +66,7 @@ func quoteList(names []string) string {
 // webProviderNames quotes the catalog ids for a validation message, in
 // display order.
 func webProviderNames() string {
-	ids := make([]string, 0, 3)
+	var ids []string
 	for _, row := range webProviders() {
 		ids = append(ids, row.ID)
 	}
