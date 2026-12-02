@@ -360,7 +360,10 @@ func TestCreateWizardLive(t *testing.T) {
 // "Docker: off · Web browse: on (via Tavily)", the Add-ons modal's on-state
 // (Tavily tile selected, plain "Save" — no consent shape on a sites box), the
 // locked api.tavily.com chip (no ×) in the Internet modal beside the URL-
-// tolerance adds, and the web-off toggle → next-start toast + card flip.
+// tolerance adds, and the web-off toggle → live-box restart-job bounce +
+// conditional restart note + card flip (2026-12-02 amended rule: a changed
+// web row bounces a live sandbox; the next-start toast is stopped-box
+// semantics only).
 // Beyond that: the header Restart verb (running-only) early in the walk,
 // password reveal/hide, the file name XSS pin end-to-end, download href
 // encoding, delete-confirm copy, the log tails, and the Stop/Start verbs
@@ -795,11 +798,15 @@ func TestSandboxPageFlows(t *testing.T) {
 	// pins that the earlier Cancel left the draft untouched (pill still
 	// "On ▾"). Switching off asks for no consent and unmounts the provider
 	// tiles (an off add-on never carries a provider); the save verb stays
-	// plain "Save". The add-ons-only PATCH never bounces (sandbox_routes.go
-	// — the sync step runs inside Run), so the page's toast carries the
-	// savedForNextStart sentence and the card line flips to
-	// "Web browse: off" on the page's re-read. The box STAYS in sites mode
-	// (off-means-domains-stay; wizard.js carries the same rule).
+	// plain "Save". With the 2026-12-02 amended rule the add-ons PATCH
+	// changing the WEB row DOES bounce a live box (sandbox_routes.go
+	// webRowChanged — a per-sandbox safety kill-switch), and this box is
+	// LIVE (the one (b) left running), so the Save rides the same
+	// Stop+Run restart job the header Restart verb was pinned on above —
+	// the job strip narrates the bounce; the savedForNextStart toast
+	// belongs to STOPPED boxes only now. The card line flips to
+	// "Web browse: off" on the page's post-job re-read. The box STAYS in
+	// sites mode (off-means-domains-stay; wizard.js carries the same rule).
 	// NOT toggled back on: the suite stays cheap, the off-means-off boot
 	// side is e2e-pinned (tests/e2e/web_test.go), and nothing after this
 	// point in (c) needs web on.
@@ -817,11 +824,18 @@ func TestSandboxPageFlows(t *testing.T) {
 	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Save',false):null;return b?norm(b.textContent):'NOSAVE';})()`); got != "Save" {
 		t.Fatalf(`save verb after switching web off = %q, want plain "Save" — switching OFF never asks for consent`, got)
 	}
+	// The add-ons modal's conditional restart note (digest-pinned copy,
+	// same sentence the Internet/Assistant modals show): live box AND the
+	// web row differs from saved, so the note is visible BEFORE the Save
+	// (a docker-only draft would not show it — it never bounces).
+	tab.wantText("This restarts the sandbox to apply the change.", "c-addons-off-restart-note")
 	tab.shot("c17-addons-off-modal")
 	tab.modalClick("Save", "c-addons-off-save")
-	// ui.js toast: role=status, 4 s lifetime — the polling wantTextTimeout
-	// catches it inside that window (the PATCH is a localhost round trip).
-	tab.wantTextTimeout("Saved. The change applies at the sandbox's next start.", "c-addons-off-toast", 10*time.Second)
+	// The bounce itself: the PATCH answered restart:true with the job, and
+	// the page's strip narrates it — the verbatim same sentence the header
+	// Restart step pins ("Restarting e2e-browser…").
+	tab.wantTextTimeout("Restarting "+wizardSandbox+"…", "c-addons-off-strip", 30*time.Second)
+	tab.shot("c17a-addons-off-restarting")
 	for goneAt := time.Now().Add(10 * time.Second); ; {
 		if tab.js(`!document.querySelector('.modal')`) == true {
 			break
@@ -831,6 +845,21 @@ func TestSandboxPageFlows(t *testing.T) {
 			t.Fatal("the Add-ons modal did not close on the web-off Save")
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+	// The house bounce wait (same shape as the header Restart step): Go
+	// state truth first (status on AND no live job for the sandbox), then
+	// the page header back to RUNNING with the strip gone.
+	fix.waitSandboxStatus(t, wizardSandbox, "on", 3*time.Minute)
+	addonsOffBackDeadline := time.Now().Add(30 * time.Second)
+	for {
+		if ok := tab.js(`(function(){var s=document.querySelector('.sb-status.is-running');return !!(s&&norm(s.textContent)==='RUNNING')&&!document.querySelector('.job-strip');})()`); ok == true {
+			break
+		}
+		if time.Now().After(addonsOffBackDeadline) {
+			tab.shot("FAILED-c-addons-off-back")
+			t.Fatal("the sandbox page header never showed RUNNING again after the web-off restart job finished")
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 	tab.wantTextTimeout("Docker: off · Web browse: off", "c-addons-web-off-card", 30*time.Second)
 	if txt := tab.jsStr(`cardText('Add-ons')`); strings.Contains(txt, "Web browse: on") {

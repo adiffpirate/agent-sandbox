@@ -287,10 +287,15 @@ export function createSandboxModals(page) {
      provider tiles) -------------------------------------------------
      The server REPLACES the whole add-ons map on a settings PATCH, so one
      save carries BOTH rows — sending only the row the user touched would
-     silently switch the other add-on off. A pure add-on change never
-     bounces (the sync step runs inside Run), so the page's Saved line
-     reads "next start" — except the web-consent save, which also switches
-     network mode and then rides the page's normal bounce machinery.
+     silently switch the other add-on off. Amended bounce rule
+     (2026-12-02): changing the web row's enabled bit or provider DOES
+     bounce a LIVE box (a per-sandbox safety kill-switch — off stops
+     browsing now, on configures now), so this modal shows the pinned
+     restart note and the page rides the restart job like any other
+     bounce. Docker-only changes never bounce (their sync step runs
+     inside Run), and on a STOPPED box nothing bounces: the page's Saved
+     line reads "next start" there. The web-consent save additionally
+     switches network mode, which bounces on its own.
      Consent: enabling web on a model-only box is what the server refuses
      outright, so the modal asks first: the digest-pinned warning body
      (verbatim, DOMAINS rendered from the catalog) replaces the plain
@@ -305,6 +310,20 @@ export function createSandboxModals(page) {
       webEnabled: !!webAddon.enabled,
       webProvider: webAddon.provider || "",
     };
+    // The pinned restart note (same verbatim sentence as the Internet and
+    // Assistant modals), but CONDITIONAL: an add-ons save bounces a live
+    // box only when the WEB row actually changes (sandbox_routes.go
+    // webRowChanged), so the note shows only while the draft's web row
+    // (enabled bit, provider value) differs from the saved settings —
+    // docker-only edits never bounce and must not flash it. redraw()
+    // re-evaluates this on every toggle.
+    const restartNote = el("p", "panel-note", "This restarts the sandbox to apply the change.");
+    function webRowDiffers() {
+      const saved = (page.settings().addons || {}).web || {};
+      const provider = draft.webEnabled ? draft.webProvider : "";
+      return !!saved.enabled !== draft.webEnabled
+        || (saved.provider || "") !== provider;
+    }
     const line = errorLine();
     const bodyBox = el("div");
     let handle = null;
@@ -438,6 +457,9 @@ export function createSandboxModals(page) {
       // The consent swap: the button click IS the acknowledgement (the
       // spec's checkbox-free pattern) — the label states the whole verb.
       save.textContent = needsConsent() ? "Switch & enable web browse" : "Save";
+      // Live box AND a changed web row → the bounce is coming, say so;
+      // a stopped box or a docker-only draft keeps the note hidden.
+      restartNote.hidden = !(page.isRunning() && webRowDiffers());
     }
 
     const cancel = button("Cancel", "btn-outline");
@@ -488,7 +510,7 @@ export function createSandboxModals(page) {
     });
     handle = openModal({
       title: "Add-ons",
-      body: [bodyBox, line],
+      body: [restartNote, bodyBox, line],
       actions: [cancel, save],
     });
     addonRedraw = redraw;

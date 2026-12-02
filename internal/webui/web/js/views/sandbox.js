@@ -27,11 +27,15 @@
         {"restart":true,"job":…} — the strip narrates the bounce ("Restarting
         …") live; a stopped one answers {"restart":false} and the UI says the
         change applies at the sandbox's next start.
-      · add-ons PATCH never bounces (the sync step runs inside Run): always
-        "applies at the sandbox's next start" — the one exception being the
-        web-browse consent save, which also switches network mode and so
-        rides the normal live-bounce rules (the modal says so: "The sandbox
-        restarts.").
+      · add-ons PATCH bounces a LIVE box exactly when it changes the web
+        row's enabled bit or provider (the 2026-12-02 kill-switch rule —
+        internal/api/sandbox_routes.go webRowChanged): the strip narrates
+        that bounce like any other. Everything else add-ons-related stays
+        quiet — docker-only edits never bounce (their sync step runs
+        inside Run) — and on a STOPPED box nothing bounces at all: the UI
+        then says the change applies at the sandbox's next start. The
+        web-browse consent save also switches network mode, which bounces
+        on its own (the modal says so: "The sandbox restarts.").
       · rotate-password answers {"job":…} with NO password in the response
         (the job writes .env, then restarts); the new password is only ever
         shown by a fresh explicit Reveal (GET .../password).

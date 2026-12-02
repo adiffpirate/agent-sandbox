@@ -445,6 +445,22 @@ func domainsGrew(before, after []string) bool {
 	return false
 }
 
+// webRowChanged reports whether a settings write flips the web add-on
+// row's (Enabled, Provider) tuple against the stored settings — the
+// 2026-12-02 amended bounce rule: web browse is a per-sandbox safety
+// kill-switch, so a LIVE sandbox must restart (in both directions) for
+// "off" to stop browsing now and "on" or a provider switch to configure
+// now. A missing row reads as the zero value, so adding or dropping the
+// row counts exactly when one of the two bits flips; images are a
+// docker-only concept (validateAddons refuses them on web), so they never
+// factor in. Docker rows keep the never-bounce rule; when a provider
+// switch also grows the whitelist, domainsGrew already covers the bounce —
+// the two booleans simply OR.
+func webRowChanged(before, after map[string]sandbox.Addon) bool {
+	b, a := before["web"], after["web"]
+	return b.Enabled != a.Enabled || b.Provider != a.Provider
+}
+
 // createSandbox handles POST /api/sandboxes and returns the sandbox plus a
 // "create" job that runs the VM in the background.
 func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
@@ -774,8 +790,13 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		bounce = true
 	}
 	if body.Addons != nil {
-		// Add-on selection only takes effect at the next boot (the sync step
-		// inside Run), so it deliberately never bounces a live instance.
+		// The docker row deliberately never bounces: add-on selection
+		// only takes effect at the next boot (the sync step inside Run).
+		// The web row is the exception (2026-12-02 amendment): it is a
+		// per-sandbox safety kill-switch, and the bounce ladder below
+		// restarts a live instance whenever the row's (Enabled, Provider)
+		// tuple changes (webRowChanged) so off stops browsing now and on
+		// configures now.
 		settings.Addons = *body.Addons
 	}
 	if settings.Model == "" {
@@ -786,13 +807,15 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Re-union the provider hosts after the merge, before either persist
-	// path, so no write can drop them (see ensureWebDomains). If the merge
-	// actually added whitelist entries this patch did not spell out, the
-	// changed whitelist must reach the live proxy/firewall: bounce through
-	// the existing restart job. Nothing grew means the merge itself adds no
-	// bounce (addons alone stay bounce-free).
+	// path, so no write can drop them (see ensureWebDomains). Two bounce
+	// triggers, both against the STORED settings (sb.Settings is still the
+	// old value here): the merge actually added whitelist entries this
+	// patch did not spell out (domainsGrew — the changed whitelist must
+	// reach the live proxy/firewall), or the web add-on row's Enabled bit
+	// or Provider value changed (webRowChanged — the kill-switch bounce).
+	// Neither fires means the write stays bounce-free.
 	ensureWebDomains(&settings)
-	if domainsGrew(sb.Settings.Domains, settings.Domains) {
+	if domainsGrew(sb.Settings.Domains, settings.Domains) || webRowChanged(sb.Settings.Addons, settings.Addons) {
 		bounce = true
 	}
 	if !bounce || !h.svc.instanceRunning(h.svc.paths(sb).Dir) {

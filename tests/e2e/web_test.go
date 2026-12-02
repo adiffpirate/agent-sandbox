@@ -284,10 +284,13 @@ func assertHermesWebSelfReport(t *testing.T, r guest.Runner) {
 }
 
 // patchAddonsOffAndRestart writes the whole add-on map with web off and
-// makes it take effect. The settings API deliberately never bounces a live
-// sandbox on add-on edits alone (they "only take effect at the next
-// boot"), so this pairs the PATCH with an explicit restart job — the same
-// wait-for-terminal-job flow agents_test.go uses after a bouncing PATCH.
+// makes it take effect. Two branches, never both: under the amended
+// web-row rule (2026-12-02) a settings PATCH that flips the web row's
+// enabled bit bounces a LIVE sandbox and returns the restart job itself,
+// so this waits for that job when the PATCH hands one back; only when it
+// does not (the box was not live) does this post the explicit restart —
+// the same wait-for-terminal-job flow agents_test.go uses after a
+// bouncing PATCH.
 func patchAddonsOffAndRestart(t *testing.T, id string) {
 	t.Helper()
 	j := patchSettings(t, id, map[string]any{"addons": webAddonsOFF()})
@@ -295,6 +298,7 @@ func patchAddonsOffAndRestart(t *testing.T, id string) {
 		if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {
 			t.Fatalf("web-off patch restart = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 		}
+		return
 	}
 	j = postJob(t, "/api/sandboxes/"+id+"/restart", nil)
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {

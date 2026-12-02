@@ -777,10 +777,12 @@ func TestSerializedBootsEnforceMemory(t *testing.T) {
 	}
 }
 
-// TestAddonSettingsRoutes: create accepts addons into settings; PATCH
-// persists an addons change without ever bouncing a live instance; unknown
-// add-on names, invalid image names and images on a disabled add-on are all
-// refused with the route's bad_request style.
+// TestAddonSettingsRoutes: create accepts addons into settings; a DOCKER
+// add-on edit persists on a live instance without ever bouncing it (the
+// docker half of the bounce rule; the web-row kill-switch bounce is pinned
+// by TestWebRowChangeBouncesLive); unknown add-on names, invalid image
+// names and images on a disabled add-on are all refused with the route's
+// bad_request style.
 func TestAddonSettingsRoutes(t *testing.T) {
 	svc, h, ops, dir := newTestService(t)
 	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
@@ -1120,8 +1122,9 @@ func TestWebAllModeNoDowngrade(t *testing.T) {
 // TestWebEnableBouncesLiveOnlyWhenDomainsGrew: enabling web on a LIVE
 // sites sandbox with no provider host yet unions it in — the merge grew
 // the whitelist, so the write bounces through the existing restart job.
-// Repeating the identical PATCH adds nothing, so restart:false and the
-// addons-never-bounce rule stands.
+// Repeating the identical PATCH adds nothing: the stored web row and the
+// merged one carry the same (Enabled, Provider) tuple, so restart:false
+// and the row-unchanged rule from TestWebRowUnchangedNoBounce stand.
 func TestWebEnableBouncesLiveOnlyWhenDomainsGrew(t *testing.T) {
 	svc, h, ops, dir := newTestService(t)
 	sb, err := svc.reg.Create("live sites", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk"}})
@@ -1160,9 +1163,10 @@ func TestWebEnableBouncesLiveOnlyWhenDomainsGrew(t *testing.T) {
 		t.Errorf("enable-web bounce: stops=%d runs=%d, want 1/1", ops.stops, ops.runs)
 	}
 
-	// Idempotent repeat: the provider host is already stored, the merge
-	// grows nothing, so addons-only stays bounce-free. Fresh struct: the
-	// first response's Job must not bleed into this check.
+	// Idempotent repeat: the provider host is already stored and the web
+	// row arrives identical, so nothing grew and nothing changed — this
+	// PATCH stays bounce-free. Fresh struct: the first response's Job must
+	// not bleed into this check.
 	code, raw = doRequest(t, h, http.MethodPatch, url, webPatch)
 	if code != http.StatusOK {
 		t.Fatalf("repeat PATCH enable web = %d %s", code, raw)
@@ -1190,8 +1194,11 @@ func TestWebEnableBouncesLiveOnlyWhenDomainsGrew(t *testing.T) {
 }
 
 // TestWebOffKeepsDomains: disabling web never auto-removes domains — the
-// provider entry stays in the whitelist (the sites editor owns removal),
-// and the addons-only change does not bounce a live box.
+// provider entry stays in the whitelist (the sites editor owns removal).
+// Under the 2026-12-02 amendment the off-toggle DOES bounce the live box
+// (the kill-switch must stop browsing now), but that bounce leaves the
+// stored whitelist untouched — provider hosts are kept even though the
+// live box no longer needs them.
 func TestWebOffKeepsDomains(t *testing.T) {
 	svc, h, ops, dir := newTestService(t)
 	sb, err := svc.reg.Create("web off", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk", "api.tavily.com"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
@@ -1212,8 +1219,11 @@ func TestWebOffKeepsDomains(t *testing.T) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Restart || resp.Job.ID != "" {
-		t.Fatalf("web-off PATCH response = %s, want restart:false with no job", raw)
+	if !resp.Restart || resp.Job.ID == "" || resp.Job.Kind != "restart" {
+		t.Fatalf("web-off PATCH response = %s, want restart:true with the restart job (the kill-switch bounces a live box)", raw)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("web-off restart job = %#v", snap)
 	}
 	got, err := svc.reg.Get(sb.ID)
 	if err != nil {
@@ -1225,8 +1235,173 @@ func TestWebOffKeepsDomains(t *testing.T) {
 	if len(got.Settings.Domains) != 2 || got.Settings.Domains[0] != "bbc.co.uk" || got.Settings.Domains[1] != "api.tavily.com" {
 		t.Errorf("domains after web off = %#v, want exactly [bbc.co.uk api.tavily.com]", got.Settings.Domains)
 	}
+	if ops.stops != 1 || ops.runs != 1 {
+		t.Errorf("web-off change lifecycle: stops=%d runs=%d, want 1/1 (the amended kill-switch bounce)", ops.stops, ops.runs)
+	}
+}
+
+// TestWebRowChangeBouncesLive: the 2026-12-02 amendment, isolated from the
+// union rule. A LIVE sites box whose whitelist ALREADY carries every
+// provider host (so the merge grows NOTHING and domainsGrew stays silent):
+// each web-row change — OFF, back ON, and a provider switch — bounces
+// through the existing restart job in its own right. Mirrors the
+// TestWebEnableBouncesLiveOnlyWhenDomainsGrew harness exactly.
+func TestWebRowChangeBouncesLive(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("live sites", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk", "api.tavily.com", "api.firecrawl.dev"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true // live instance
+	url := "/api/sandboxes/" + sb.ID + "/settings"
+
+	// Every PATCH below answers the standard restart job and completes.
+	bounced := func(label string, body map[string]any, wantStops, wantRuns int) {
+		t.Helper()
+		code, raw := doRequest(t, h, http.MethodPatch, url, body)
+		if code != http.StatusOK {
+			t.Fatalf("%s PATCH = %d %s", label, code, raw)
+		}
+		var resp struct {
+			Restart bool          `json:"restart"`
+			Job     jobs.Snapshot `json:"job"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if !resp.Restart || resp.Job.ID == "" || resp.Job.Kind != "restart" {
+			t.Fatalf("%s PATCH response = %s, want restart:true with the restart job (the web row alone must bounce)", label, raw)
+		}
+		if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+			t.Fatalf("%s restart job = %#v", label, snap)
+		}
+		if ops.stops != wantStops || ops.runs != wantRuns {
+			t.Errorf("%s bounce lifecycle: stops=%d runs=%d, want %d/%d", label, ops.stops, ops.runs, wantStops, wantRuns)
+		}
+	}
+
+	// 1. ON→OFF with the whitelist untouched by the merge: off stops
+	// browsing NOW.
+	bounced("web off", map[string]any{"addons": map[string]any{"web": map[string]any{"enabled": false}}}, 1, 1)
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.Addons["web"].Enabled {
+		t.Errorf("web-off not persisted: %#v", got.Settings.Addons)
+	}
+	if len(got.Settings.Domains) != 3 {
+		t.Errorf("domains after web off = %#v, want the stored three untouched", got.Settings.Domains)
+	}
+
+	// 2. OFF→ON with the tavily host already whitelisted (its stay-behind
+	// from the create): no growth, yet on configures NOW.
+	bounced("web on", map[string]any{"addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily"}}}, 2, 2)
+
+	// 3. Provider switch tavily→firecrawl with BOTH hosts already in
+	// Domains: the merge grows nothing — the provider bit alone bounces.
+	bounced("web firecrawl", map[string]any{"addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "firecrawl"}}}, 3, 3)
+	got, err = svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.Addons["web"].Provider != "firecrawl" {
+		t.Errorf("provider switch not persisted: %#v", got.Settings.Addons)
+	}
+	if len(got.Settings.Domains) != 3 || countFolded(got.Settings.Domains, "api.tavily.com") != 1 || countFolded(got.Settings.Domains, "api.firecrawl.dev") != 1 {
+		t.Errorf("domains after provider switch = %#v, want the stored three untouched", got.Settings.Domains)
+	}
+}
+
+// TestWebRowUnchangedNoBounce: the never-bounce half of the amended rule,
+// pinned on a LIVE box. Re-sending the identical web row (same enabled bit
+// AND provider) is not a row change, and a docker-row-only edit — the web
+// row re-sent identical because the PATCH replaces the whole map — still
+// never bounces (the Task-2 docker rule stands unchanged).
+func TestWebRowUnchangedNoBounce(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("live sites", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk", "api.tavily.com"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true // live instance
+	url := "/api/sandboxes/" + sb.ID + "/settings"
+	quiet := func(label string, body map[string]any) {
+		t.Helper()
+		code, raw := doRequest(t, h, http.MethodPatch, url, body)
+		if code != http.StatusOK {
+			t.Fatalf("%s PATCH = %d %s", label, code, raw)
+		}
+		var resp struct {
+			Restart bool          `json:"restart"`
+			Job     jobs.Snapshot `json:"job"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Restart || resp.Job.ID != "" {
+			t.Fatalf("%s PATCH response = %s, want restart:false with no job", label, raw)
+		}
+	}
+
+	quiet("identical web row", map[string]any{"addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily"}}})
+
+	// Docker-row-only change: the web row must ride along byte-identical
+	// (the server replaces the whole map), and only docker moves.
+	quiet("docker-only change", map[string]any{"addons": map[string]any{
+		"web":    map[string]any{"enabled": true, "provider": "tavily"},
+		"docker": map[string]any{"enabled": true, "images": []string{"alpine:3.20"}},
+	}})
 	if ops.stops != 0 || ops.runs != 0 {
-		t.Errorf("web-off change invoked the lifecycle: stops=%d runs=%d, want 0/0", ops.stops, ops.runs)
+		t.Errorf("unchanged-row PATCHes invoked the lifecycle: stops=%d runs=%d, want 0/0", ops.stops, ops.runs)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Settings.Addons["web"].Enabled || got.Settings.Addons["web"].Provider != "tavily" {
+		t.Errorf("web row drifted on a docker-only edit: %#v", got.Settings.Addons)
+	}
+	if !got.Settings.Addons["docker"].Enabled || len(got.Settings.Addons["docker"].Images) != 1 || got.Settings.Addons["docker"].Images[0] != "alpine:3.20" {
+		t.Errorf("docker row not persisted: %#v", got.Settings.Addons)
+	}
+}
+
+// TestWebRowChangeStoppedBox: the kill-switch bounce is for LIVE boxes
+// only — a stopped sandbox already keeps the existing "!bounce ||
+// !instanceRunning" pass-through: restart:false, no job at all, settings
+// persisted for the next start.
+func TestWebRowChangeStoppedBox(t *testing.T) {
+	svc, h, ops, _ := newTestService(t) // NOT ops.runningDirs: stopped box
+	sb, err := svc.reg.Create("stopped", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk", "api.tavily.com"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, raw := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{
+		"addons": map[string]any{"web": map[string]any{"enabled": false}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH web off (stopped) = %d %s", code, raw)
+	}
+	var resp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Restart || resp.Job.ID != "" {
+		t.Fatalf("stopped-box web-off PATCH response = %s, want restart:false with no job", raw)
+	}
+	if ops.stops != 0 || ops.runs != 0 {
+		t.Errorf("stopped-box PATCH invoked the lifecycle: stops=%d runs=%d, want 0/0", ops.stops, ops.runs)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.Addons["web"].Enabled {
+		t.Errorf("web-off not persisted on the stopped box: %#v", got.Settings.Addons)
 	}
 }
 
