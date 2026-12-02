@@ -207,6 +207,19 @@ installed service).
 - **A sandbox is stuck at "STOPPED" after a crash?** Stop, then Start; the
   session disk survives. Diagnostics on This-server list what the daemon can
   and cannot reach.
+- **Can a bad web page trick the assistant?** A page can try to give it
+  instructions. The sandbox keeps the assistant inside its box — at worst it
+  misbehaves in there, and "Reset to clean state" gives you a fresh one.
+  Share only folders it should touch.
+- **Can I whitelist a site on my home network?** No — whitelisting a
+  home-network address (a LAN name, or DDNS to a CGNAT address) is
+  unsupported: the whitelist proxy refuses private and CGNAT addresses, so
+  the sandbox never reaches your LAN. Your other devices stay invisible to
+  it.
+- **What does a web browse provider see?** The search text and your home IP
+  go to the provider you chose — keyless means no account is attached. The
+  sandbox itself reaches only that provider's address plus whatever sites
+  you whitelist.
 
 ## Hardening (parity with the bash-era guarantees — all enforced by the Go daemon)
 

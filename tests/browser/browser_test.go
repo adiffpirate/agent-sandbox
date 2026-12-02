@@ -158,6 +158,13 @@ func TestFirstRunSetup(t *testing.T) {
 // reload-resilience pin: reload the page mid-create, land on the dashboard,
 // and the job chip "Setting up…" re-attaches purely from state.jobs.
 //
+// Web browse carry-over (plan 2026-12-02-web-browse-addon): step 5 toggles
+// the web browse add-on ON (provider tiles from the server catalog, Tavily
+// pre-selected) and the wizard's internet interlock moves the draft to
+// "Only these sites" — pinned by the step-5 note plus a return-to-step-3 pin
+// (selected tile + the locked provider chip) BEFORE creating. The box (c)
+// inherits therefore boots sites-mode with web on; (c) pins that carry.
+//
 // Self-gates before touching anything expensive: MemAvailable and the
 // golden seed — both fail loudly, naming the cause, never a soft skip.
 func TestCreateWizardLive(t *testing.T) {
@@ -264,6 +271,57 @@ func TestCreateWizardLive(t *testing.T) {
 		t.Fatalf("docker add-on pill = %q, want %q", got, "Off ▾")
 	}
 	tab.shot("b06-addons")
+
+	// Web browse ON from the step-5 row's pill — scoped to the addon-row
+	// whose tile-title is "Web browse" (the docker row carries the other
+	// .pill). The provider tiles render straight from
+	// GET /api/server/web-providers (wizard.js hardcodes no provider words)
+	// and the catalog's first row (Tavily) pre-picks itself.
+	tab.call(`(function(){var r=all('.addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});if(!r)return 'NOROW:Web browse';var p=r.querySelector('button.pill');if(!p)return 'NOPILL';p.click();return 'OK';})()`, "b-web-pill-on")
+	if got := tab.jsStr(`(function(){var r=all('.addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent)+'|'+String(p.getAttribute('aria-expanded')):'NOPILL';})()`); got != "On ▾|true" {
+		t.Fatalf(`web browse pill after the toggle = %q, want %q`, got, "On ▾|true")
+	}
+	tab.wantText("Free, no account. Searches the web and reads pages through Tavily. Recommended.", "b-web-tavily-blurb")
+	tab.wantText("Free, no account. Searches and reads via Firecrawl — an alternative if Tavily is busy.", "b-web-firecrawl-blurb")
+	if got := tab.jsStr(`(function(){var t=document.querySelector('label.wiz-tile.is-selected');if(!t)return 'NONE';var b=t.querySelector('.tile-title');var i=t.querySelector('input[type=radio]');return norm(b?b.textContent:'')+'|'+String(i?i.checked:false);})()`); got != "Tavily|true" {
+		t.Fatalf(`selected provider tile = %q, want %q (the catalog's first row is the wizard's default pick)`, got, "Tavily|true")
+	}
+	// The interlock note, digest-pinned verbatim (wizard.js): turning web on
+	// in a model-only draft moves it to sites. The tile state itself is
+	// pinned in step 3 below, on the way back.
+	tab.wantText(`Web browse needs internet, so this sandbox uses "Only these sites" with the provider allowed.`, "b-web-interlock-note")
+	tab.shot("b06b-wizard-web-on")
+
+	// Back ×2 to step 3: the flip lives in the draft, so the return must
+	// show "Only these sites" as the selected tile (is-selected + checked
+	// radio), the sites editor mounted, and the provider host as a LOCKED
+	// chip — title "Added by web browse", no × (controls.js: locked chips
+	// belong to the web pill's toggle, not the chip list).
+	tab.clickText("button", "Back", "b-back-to-sizing")
+	tab.wantText("Step 4 of 5 — Sizing", "b-back-step4")
+	tab.clickText("button", "Back", "b-back-to-internet")
+	tab.wantText("Step 3 of 5 — Internet", "b-back-step3")
+	if got := tab.jsStr(`(function(){var t=document.querySelector('label.wiz-tile.is-selected');if(!t)return 'NONE';var b=t.querySelector('.tile-title');var i=t.querySelector('input[type=radio]');return norm(b?b.textContent:'')+'|'+String(i?i.checked:false);})()`); got != "Only these sites|true" {
+		t.Fatalf(`selected internet tile after the interlock = %q, want %q`, got, "Only these sites|true")
+	}
+	tab.wantText("+ add site", "b-sites-editor-mounted")
+	if ok := tab.js(`(function(){var items=all('.chip-item');var locked=items.filter(function(c){return !c.querySelector('.chip-x');});var titled=items.filter(function(c){return c.getAttribute('title')==='Added by web browse';});return locked.length===1&&titled.length===1&&locked[0]===titled[0]&&norm(locked[0].firstChild.textContent)==='api.tavily.com';})()`); ok != true {
+		b, _ := tab.jsErr(`all('.chip-item').map(function(c){return norm(c.firstChild?c.firstChild.textContent:'');}).join('|')`)
+		t.Fatalf(`step 3 must show exactly one locked chip — api.tavily.com, title "Added by web browse", no × (chips: %v)`, b)
+	}
+	tab.shot("b06c-wizard-step3-sites")
+
+	// Forward again: the locked provider host counts toward the
+	// "at least one site" rule (the create path unions it in —
+	// sandbox_routes.go ensureWebDomains), so Next moves with zero user
+	// domains. Keep web ON and create: the box boots sites-mode with the
+	// add-on (the boot machinery is e2e-pinned in tests/e2e/web_test.go —
+	// here the create only has to succeed like before).
+	tab.clickText("button", "Next", "b-step3-next-forward")
+	tab.wantText("Step 4 of 5 — Sizing", "b-forward-step4")
+	tab.clickText("button", "Next", "b-step4-next-again")
+	tab.wantText("Step 5 of 5 — Add-ons", "b-forward-step5")
+	tab.wantText(`Web browse needs internet, so this sandbox uses "Only these sites" with the provider allowed.`, "b-web-note-still")
 	tab.clickText("button", "Create sandbox", "b-create")
 
 	// The in-view progress phase (same-view long-action pattern).
@@ -296,10 +354,17 @@ func TestCreateWizardLive(t *testing.T) {
 // ----------------------- (c) sandbox page flows --------------------------
 
 // TestSandboxPageFlows must run in the SAME PROCESS after (b) (see the file
-// header): it drives the sandbox (b) created. The header Restart verb
-// (running-only) early in the walk, password reveal/hide, the file name XSS
-// pin end-to-end, download href encoding, delete-confirm copy, the log
-// tails, and the Stop/Start verbs through their verbatim modals.
+// header): it drives the sandbox (b) created — a sites-mode box with the web
+// browse add-on ON, the wizard's interlock having flipped the tile — so this
+// walk also pins the web carry-over: the Add-ons card line
+// "Docker: off · Web browse: on (via Tavily)", the Add-ons modal's on-state
+// (Tavily tile selected, plain "Save" — no consent shape on a sites box), the
+// locked api.tavily.com chip (no ×) in the Internet modal beside the URL-
+// tolerance adds, and the web-off toggle → next-start toast + card flip.
+// Beyond that: the header Restart verb (running-only) early in the walk,
+// password reveal/hide, the file name XSS pin end-to-end, download href
+// encoding, delete-confirm copy, the log tails, and the Stop/Start verbs
+// through their verbatim modals.
 func TestSandboxPageFlows(t *testing.T) {
 	gate(t)
 	if vmFixture == nil || vmSandboxID == "" {
@@ -320,6 +385,12 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.clickTextLike("a", wizardSandbox, "c-open-card")
 	tab.wantTextTimeout("Stop sandbox", "c-sandbox-page", 30*time.Second)
 	tab.shot("c01-sandbox-page")
+
+	// The Add-ons card line names BOTH add-ons (sandbox.js desc form), and
+	// the "(via Tavily)" label word rides the lazy GET
+	// /api/server/web-providers read — it can land one re-render after the
+	// card itself, so this waits instead of reading once.
+	tab.wantTextTimeout("Docker: off · Web browse: on (via Tavily)", "c-addons-web-on-early", 30*time.Second)
 
 	// Restart (task 11): the header's outline verb, rendered ONLY while the
 	// sandbox runs (a stopped sandbox has Start, not Restart). Pin the
@@ -572,6 +643,54 @@ func TestSandboxPageFlows(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// Add-ons modal, web-ON state — the carry-over from (b)'s wizard (the
+	// box was CREATED web-on; nothing here toggled it yet). The web row's
+	// pill reads "On ▾" (aria-expanded true), the docker row keeps its own
+	// "Off ▾", the provider tiles are the catalog rows verbatim, and
+	// Tavily — the provider the wizard picked — is the selected tile.
+	// Consent note: the "Switch & enable web browse" warning shape belongs
+	// to model-only boxes (sandboxmodals.js needsConsent); this box is
+	// sites-mode, so the modal must keep the PLAIN shape and the save verb
+	// must read "Save". The consent warning BODY is verified by review +
+	// the digest's verbatim pin (+ the server-side refusal test); it is
+	// never clicked in this suite because the fixtures are sites-mode by
+	// the time (c) runs.
+	webPillState := func() string {
+		return tab.jsStr(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent)+'|'+String(p.getAttribute('aria-expanded')):'NOPILL';})()`)
+	}
+	tab.cardAction("Add-ons", "Manage", "c-open-addons-modal")
+	// The provider catalog read may still be in flight right after the
+	// c13 page reload (the module cache died with it) — the blurb is the
+	// marker that the tiles landed.
+	tab.wantTextTimeout("Free, no account. Searches the web and reads pages through Tavily. Recommended.", "c-addons-modal-catalog", 20*time.Second)
+	if got := webPillState(); got != "On ▾|true" {
+		t.Fatalf(`web browse pill in the Add-ons modal = %q, want "On ▾|true"`, got)
+	}
+	if got := tab.jsStr(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Docker';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent):'NOPILL';})()`); got != "Off ▾" {
+		t.Fatalf(`docker pill in the Add-ons modal = %q, want the untouched "Off ▾"`, got)
+	}
+	if got := tab.jsStr(`(function(){var t=document.querySelector('.modal label.wiz-tile.is-selected');if(!t)return 'NONE';var b=t.querySelector('.tile-title');var i=t.querySelector('input[type=radio]');return norm(b?b.textContent:'')+'|'+String(i?i.checked:false);})()`); got != "Tavily|true" {
+		t.Fatalf(`selected provider tile = %q, want %q (the wizard's pick persists through the DTO)`, got, "Tavily|true")
+	}
+	if mt := tab.jsStr(`modalText()`); !strings.Contains(mt, "Free, no account. Searches and reads via Firecrawl — an alternative if Tavily is busy.") {
+		t.Fatalf("the Add-ons modal does not offer the Firecrawl catalog row too (modal text: %q)", mt)
+	}
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Save',false):null;return b?norm(b.textContent):'NOSAVE';})()`); got != "Save" {
+		t.Fatalf(`save verb on a sites-mode box = %q, want plain "Save" — the consent swap "Switch & enable web browse" is the model-only shape`, got)
+	}
+	tab.shot("c14b-web-addons-modal")
+	tab.modalClick("Cancel", "c-close-addons-modal") // Cancel, not Save: nothing here PATCHes yet
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-addons-modal-open")
+			t.Fatal("the Add-ons modal did not close on Cancel")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
 	// Site-whitelist URL tolerance (e694fd9 + b96db6a): the "Only these
 	// sites" editor reduces PASTED WEB ADDRESSES to the bare host it saves,
 	// because hostproxy is_allowed matches an entry as itself-or-suffix
@@ -581,11 +700,21 @@ func TestSandboxPageFlows(t *testing.T) {
 	// live settings. Chips are read from the modal's own DOM (.modal scope:
 	// the Internet card itself can render .chip-item once domains exist)
 	// via each chip's FIRST text node — the × button is a child, not the
-	// label.
+	// label. Web browse ON adds a second chip source: the saved whitelist
+	// already carries the provider host (sandbox_routes.go ensureWebDomains
+	// appended it at create), and the editor renders it LOCKED (controls.js:
+	// no ×, title "Added by web browse", dedup counts it as on the list).
+	// Chip order follows the live list — stored entries in stored order,
+	// and a locked host already in the list is NOT re-appended — so every
+	// expected chip list below starts with api.tavily.com.
 	tab.cardAction("Internet access", "Change", "c-open-internet-modal")
 	tab.wantText("Nothing is deleted when the internet option changes.", "c-internet-modal")
 	// The modal's tiles ARE the wizard's label.wiz-tile/.tile-title
 	// (columns=true only swaps the container class), so pickTile fits as-is.
+	// This box has lived in sites mode since (b) created it, so the tile is
+	// already the selected one — clicking a checked radio fires no change
+	// event, so the click is a no-op that pins the label copy while the
+	// selected state below pins the mode.
 	tab.pickTile("Only these sites")
 	tab.wantText("+ add site", "c-sites-editor-mounted")
 	chipsJS := `(function(){return JSON.stringify(all('.modal .chip-item').map(function(c){var n=c.firstChild;return norm(n?n.textContent:'');}));})()`
@@ -604,20 +733,28 @@ func TestSandboxPageFlows(t *testing.T) {
 		}
 	}
 
+	// The locked provider chip is present BEFORE any user add — the
+	// create-path union, surfaced by the modal's getLocked wiring.
+	wantChips(`["api.tavily.com"]`, "c-chips-locked-only")
+	if ok := tab.js(`(function(){var items=all('.modal .chip-item');var locked=items.filter(function(c){return !c.querySelector('.chip-x');});var titled=items.filter(function(c){return c.getAttribute('title')==='Added by web browse';});return locked.length===1&&titled.length===1&&locked[0]===titled[0]&&norm(locked[0].firstChild.textContent)==='api.tavily.com';})()`); ok != true {
+		tab.shot("FAILED-c-locked-chip")
+		t.Fatal(`the Internet modal must show exactly one locked chip: api.tavily.com, no .chip-x, title "Added by web browse"`)
+	}
+
 	tab.setField("Site address", "https://www.bbc.co.uk/news/")
 	tab.modalClick("+ add site", "c-add-bbc")
-	wantChips(`["bbc.co.uk"]`, "c-chips-bbc") // www STRIPPED, path gone
+	wantChips(`["api.tavily.com","bbc.co.uk"]`, "c-chips-bbc") // www STRIPPED, path gone; locked chip leads the list
 
 	tab.setField("Site address", "example.com/path?x=1")
 	tab.modalClick("+ add site", "c-add-example-path")
-	wantChips(`["bbc.co.uk","example.com"]`, "c-chips-two") // path/query cut
+	wantChips(`["api.tavily.com","bbc.co.uk","example.com"]`, "c-chips-two") // path/query cut
 
 	tab.setField("Site address", "https://example.com")
 	tab.modalClick("+ add site", "c-add-example-dup")
 	// Dedup speaks on the EXTRACTED value: the bare re-paste collides with
 	// the saved "example.com" chip.
 	tab.wantText("That site is already on the list.", "c-add-dup-refused")
-	wantChips(`["bbc.co.uk","example.com"]`, "c-chips-dup-unchanged")
+	wantChips(`["api.tavily.com","bbc.co.uk","example.com"]`, "c-chips-dup-unchanged")
 
 	tab.setField("Site address", "not a site")
 	tab.modalClick("+ add site", "c-add-invalid")
@@ -626,7 +763,14 @@ func TestSandboxPageFlows(t *testing.T) {
 	// like…" variant belongs to the no-dot branch — same refusal family,
 	// this input lands on the first one).
 	tab.wantText("That is not a site name. Try example.com.", "c-add-invalid-refused")
-	wantChips(`["bbc.co.uk","example.com"]`, "c-chips-invalid-unchanged")
+	wantChips(`["api.tavily.com","bbc.co.uk","example.com"]`, "c-chips-invalid-unchanged")
+
+	// The × shape splits locked from removable: the provider chip carries
+	// NO chip-x descendant, each user chip does.
+	if ok := tab.js(`(function(){var seen={};all('.modal .chip-item').forEach(function(c){seen[norm(c.firstChild?c.firstChild.textContent:'')]=!!c.querySelector('.chip-x');});return seen['api.tavily.com']===false&&seen['bbc.co.uk']===true&&seen['example.com']===true;})()`); ok != true {
+		tab.shot("FAILED-c-chip-x-shape")
+		t.Fatal(`chip × shape wrong: api.tavily.com must have NO .chip-x, bbc.co.uk and example.com must each carry one`)
+	}
 
 	// Blur-auto-add (the b96db6a deferred re-render path) is NOT pinned
 	// live: setField writes the value programmatically, so the input never
@@ -634,6 +778,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	// pin the harness, not the browser. The blur path is reviewer-verified
 	// only — the add-button path above is the live pin.
 	tab.shot("c15-internet-url-chips")
+	tab.shot("c16-web-locked-chip") // the locked provider chip beside the user chips
 	tab.modalClick("Cancel", "c-close-internet-modal")
 	for goneAt := time.Now().Add(10 * time.Second); ; {
 		if tab.js(`!document.querySelector('.modal')`) == true {
@@ -645,6 +790,53 @@ func TestSandboxPageFlows(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+
+	// Toggle web browse OFF in the Add-ons modal and SAVE: re-opening first
+	// pins that the earlier Cancel left the draft untouched (pill still
+	// "On ▾"). Switching off asks for no consent and unmounts the provider
+	// tiles (an off add-on never carries a provider); the save verb stays
+	// plain "Save". The add-ons-only PATCH never bounces (sandbox_routes.go
+	// — the sync step runs inside Run), so the page's toast carries the
+	// savedForNextStart sentence and the card line flips to
+	// "Web browse: off" on the page's re-read. The box STAYS in sites mode
+	// (off-means-domains-stay; wizard.js carries the same rule).
+	// NOT toggled back on: the suite stays cheap, the off-means-off boot
+	// side is e2e-pinned (tests/e2e/web_test.go), and nothing after this
+	// point in (c) needs web on.
+	tab.cardAction("Add-ons", "Manage", "c-open-addons-off-modal")
+	if got := webPillState(); got != "On ▾|true" {
+		t.Fatalf(`web browse pill after the earlier Cancel = %q, want the untouched "On ▾|true"`, got)
+	}
+	tab.call(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});if(!r)return 'NOROW:Web browse';var p=r.querySelector('button.pill');if(!p)return 'NOPILL';p.click();return 'OK';})()`, "c-web-pill-off")
+	if got := webPillState(); got != "Off ▾|false" {
+		t.Fatalf(`web browse pill after the off-toggle = %q, want "Off ▾|false"`, got)
+	}
+	if n := tab.js(`all('.modal label.wiz-tile').length`); fmt.Sprint(n) != "0" {
+		t.Fatalf(`provider tiles still mounted after switching web browse off (count %v)`, n)
+	}
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');var b=m?matchEl(Array.from(m.querySelectorAll('button')),'Save',false):null;return b?norm(b.textContent):'NOSAVE';})()`); got != "Save" {
+		t.Fatalf(`save verb after switching web off = %q, want plain "Save" — switching OFF never asks for consent`, got)
+	}
+	tab.shot("c17-addons-off-modal")
+	tab.modalClick("Save", "c-addons-off-save")
+	// ui.js toast: role=status, 4 s lifetime — the polling wantTextTimeout
+	// catches it inside that window (the PATCH is a localhost round trip).
+	tab.wantTextTimeout("Saved. The change applies at the sandbox's next start.", "c-addons-off-toast", 10*time.Second)
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-addons-off-modal-open")
+			t.Fatal("the Add-ons modal did not close on the web-off Save")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	tab.wantTextTimeout("Docker: off · Web browse: off", "c-addons-web-off-card", 30*time.Second)
+	if txt := tab.jsStr(`cardText('Add-ons')`); strings.Contains(txt, "Web browse: on") {
+		t.Fatalf(`the Add-ons card still claims web browse on after the off-save: %q`, txt)
+	}
+	tab.shot("c17b-addons-off-card")
 
 	tab.checkNoDialogs() // the XSS tripwire across the whole (c) walk
 	tab.checkAirGap()
