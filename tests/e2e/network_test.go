@@ -3,11 +3,13 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestWhitelistRoundTrip proves the guest firewall only allows whitelisted
@@ -50,6 +52,65 @@ func TestWhitelistRoundTrip(t *testing.T) {
 			t.Errorf("%s was reachable in model-only mode", site)
 		}
 	}
+}
+
+// TestPrivateAddressRefusal proves the host proxy never tunnels to a
+// loopback/private address even when one is whitelisted outright (domains
+// are free-form server-side, so "127.0.0.1" passes the API by design). The
+// guest curl shows the user-visible failure; the host-side probe of the
+// proxy port proves the proxy itself refuses the dial and logs it — the
+// guest's nft rules keep in-guest 127.0.0.1 traffic off the DNAT, so the
+// proxy's own refusal can only be observed by talking to it directly.
+func TestPrivateAddressRefusal(t *testing.T) {
+	auditScenario(t)
+	ensureGolden(t)
+	sb, j := createSandboxWithJob(t, sandboxOptions{
+		Name: "Private Refusal", Agent: "opencode",
+		NetworkMode: "sites", Domains: []string{"127.0.0.1", "example.com"},
+	})
+	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {
+		t.Fatalf("sites start = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
+	}
+	r := guestRunner(t, sb)
+
+	// A whitelisted loopback entry must give the guest no tunnel anywhere.
+	if out, err := guestExecResult(r, "agent",
+		"curl -sS -m 10 -o /dev/null -w '%{http_code}' https://127.0.0.1/"); err == nil &&
+		guestHTTPStatus(out) == "200" {
+		t.Fatalf("https://127.0.0.1/ reached a host through the whitelist: %q", out)
+	}
+
+	// Public whitelist entries keep working end-to-end behind the guard:
+	// DNS answer passes the filter and the resolve-once dial connects.
+	pub, err := guestExecResult(r, "agent",
+		"curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.com/")
+	if got := guestHTTPStatus(pub); err != nil || got != "200" {
+		t.Fatalf("example.com through whitelist = %q (status %q, err %v), want 200", pub, got, err)
+	}
+
+	// Direct probe: Host is the whitelisted IP literal, so the allow-check
+	// passes but the private-address guard must refuse the dial, close the
+	// connection without a byte of response, and log the refusal.
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", sb.Ports.HostProxy), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial host proxy port %d: %v", sb.Ports.HostProxy, err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")); err != nil {
+		t.Fatalf("write probe: %v", err)
+	}
+	buf := make([]byte, 512)
+	if n, readErr := conn.Read(buf); n > 0 || readErr == nil {
+		t.Fatalf("proxy answered the refused probe: %d bytes %q (err %v)", n, buf[:n], readErr)
+	}
+	logData, err := os.ReadFile(pathsFor(sb).HostProxyLog)
+	if err != nil || !strings.Contains(string(logData), "refused private address 127.0.0.1") {
+		t.Fatalf("host proxy log lacks the refusal:\n%s\n(read err %v)", logData, err)
+	}
+	t.Logf("proxy refused the whitelisted loopback entry and logged it")
 }
 
 // TestResetDeleteSemantics checks that reset only wipes VM state, that a

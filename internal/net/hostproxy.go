@@ -13,7 +13,11 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/vm"
 )
 
-// HostProxyScript is the quoted PYEOF heredoc from start_host_proxy, verbatim.
+// HostProxyScript is the quoted PYEOF heredoc from start_host_proxy, hardened
+// per Plan D Task 3: every tunnel target and every DNS answer is checked
+// against addr_allowed so a whitelisted name cannot point the proxy (which
+// runs on the host) at the private network. The tests/fixtures copy records
+// this hardened form.
 const HostProxyScript = `#!/usr/bin/env python3
 """Host-side whitelist proxy.
 Handles:
@@ -21,8 +25,11 @@ Handles:
     checks whitelist, tunnels to real server.
   - DNS: connections prefixed with b"DNS" + length + query.
     Forwards to upstream DNS, returns response.
+  - SSRF guard: never dials (or answers DNS with) a private, loopback,
+    link-local, multicast, reserved or CGNAT address, even for a
+    whitelisted name; resolves once and connects to the verified IP.
 """
-import socket, struct, threading, sys
+import ipaddress, socket, struct, sys, threading
 
 BIND_ADDR = "127.0.0.1"
 BIND_PORT = int(sys.argv[1])
@@ -53,6 +60,45 @@ def is_allowed(hostname):
         if '.'.join(parts[i:]) in domains:
             return True
     return False
+
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+def addr_allowed(ip) -> bool:
+    """False for every address the proxy must never dial. The proxy runs on
+    the host, so a whitelisted name that resolves (or is written) as a
+    private address would pivot the VM into the LAN. is_private no longer
+    covers 100.64.0.0/10 (CGNAT) on recent Pythons, hence the explicit check."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if (addr.is_private or addr.is_loopback or addr.is_link_local
+            or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
+        return False
+    if addr.version == 4 and addr in CGNAT_NET:
+        return False
+    return True
+
+def refuse_private(host):
+    print(f"refused private address {host}", file=sys.stderr, flush=True)
+
+def allowed_targets(hostname, port):
+    """Resolve once and return the public IPv4 addresses safe to dial.
+
+    None means the name did not resolve at all; [] means every answer was
+    refused. Callers connect to a returned IP, never to the hostname again,
+    so no second resolution could swap in a private address (DNS rebinding).
+    """
+    try:
+        infos = socket.getaddrinfo(hostname, port, socket.AF_INET, socket.SOCK_STREAM)
+    except OSError:
+        return None
+    targets = []
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        ip = sockaddr[0]
+        if ip not in targets and addr_allowed(ip):
+            targets.append(ip)
+    return targets
 
 def parse_sni(data):
     try:
@@ -161,6 +207,93 @@ def nodata_response(query):
     header = query[:2] + b'\x81\x80' + query[4:6] + b'\x00\x00\x00\x00\x00\x00'
     return header + query[12:]
 
+def dns_read_name(data, i):
+    """Decode a possibly-compressed DNS name: (labels, offset-after) or (None, None)."""
+    labels = []
+    jumped = False
+    next_i = None
+    for _ in range(16):
+        if i >= len(data):
+            return None, None
+        length = data[i]
+        if length == 0:
+            return labels, (i + 1) if not jumped else next_i
+        if length & 0xC0:
+            if i + 1 >= len(data):
+                return None, None
+            if not jumped:
+                next_i = i + 2
+                jumped = True
+            i = struct.unpack('>H', data[i:i + 2])[0] & 0x3FFF
+            continue
+        if i + 1 + length > len(data):
+            return None, None
+        labels.append(data[i + 1:i + 1 + length])
+        i += 1 + length
+    return None, None
+
+def dns_encode_name(labels):
+    return b''.join(bytes([len(l)]) + l for l in labels) + b'\x00'
+
+def filter_dns_response(name, query, resp):
+    """Strip A/AAAA answers that addr_allowed refuses, so the guest-direct
+    DNS path cannot hand out a private address for a whitelisted name.
+
+    The response is returned untouched when nothing was dropped. When some
+    answers were dropped the rest are re-encoded uncompressed (dropping bytes
+    would dangle every compression pointer) with authority/additional removed;
+    when no address record survives, or the parser meets anything it cannot
+    re-emit faithfully, the client gets NXDOMAIN instead of a guess.
+    """
+    if len(resp) < 12:
+        return nxdomain_response(query)
+    qd, an = struct.unpack('>HH', resp[4:8])
+    i = 12
+    for _ in range(qd):
+        _, j = dns_read_name(resp, i)
+        if j is None or j + 4 > len(resp):
+            return nxdomain_response(query)
+        i = j + 4
+    question = resp[12:i]
+    kept = []
+    dropped = False
+    opaque = False
+    for _ in range(an):
+        labels, j = dns_read_name(resp, i)
+        if labels is None or j + 10 > len(resp):
+            return nxdomain_response(query)
+        rtype, rclass, ttl, rdlen = struct.unpack('>HHIH', resp[j:j + 10])
+        end = j + 10 + rdlen
+        if end > len(resp):
+            return nxdomain_response(query)
+        rdata = resp[j + 10:end]
+        i = end
+        if (rtype == 1 and rdlen == 4) or (rtype == 28 and rdlen == 16):
+            if not addr_allowed(str(ipaddress.ip_address(rdata))):
+                dropped = True
+                continue
+            rec = rdata
+        elif rtype == 5:  # CNAME: re-encode so no kept answer points at bytes we may drop
+            target, k = dns_read_name(resp, j + 10)
+            if target is None or k != end:
+                return nxdomain_response(query)
+            rec = dns_encode_name(target)
+        else:
+            # Other types pass through, but their bytes are only safe to copy
+            # verbatim if nothing else in the response is dropped below.
+            rec = rdata
+            opaque = True
+        kept.append((labels, rtype, rclass, ttl, rec))
+    if not dropped:
+        return resp
+    refuse_private(name)
+    if opaque or not any(rtype in (1, 28) for _labels, rtype, _class, _ttl, _rdata in kept):
+        return nxdomain_response(query)
+    out = resp[:2] + resp[2:4] + struct.pack('>HHHH', qd, len(kept), 0, 0) + question
+    for labels, rtype, rclass, ttl, rdata in kept:
+        out += dns_encode_name(labels) + struct.pack('>HHIH', rtype, rclass, ttl, len(rdata)) + rdata
+    return out
+
 def handle_dns(conn, data):
     """DNS: data = b'DNS' + 2-byte-len + query (may need more reads)."""
     try:
@@ -190,7 +323,7 @@ def handle_dns(conn, data):
                 conn.sendall(struct.pack('>H', len(nod)) + nod)
                 return
 
-        resp = udp_resolve(query)
+        resp = filter_dns_response(name, query, udp_resolve(query))
         conn.sendall(struct.pack('>H', len(resp)) + resp)
     except Exception:
         pass
@@ -234,9 +367,32 @@ def handle_http_https(conn, data):
             conn.close()
             return
 
-        upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        upstream.settimeout(15)
-        upstream.connect((hostname, port))
+        # Resolve once and dial only the verified IP: a second getaddrinfo
+        # here would reopen the DNS-rebinding window the whitelist closes,
+        # and IP-literal whitelist entries take the same addr_allowed guard.
+        targets = allowed_targets(hostname, port)
+        if targets is None:
+            print(f"cannot resolve {hostname}", file=sys.stderr, flush=True)
+            conn.close()
+            return
+        if not targets:
+            refuse_private(hostname)
+            conn.close()
+            return
+
+        upstream = None
+        for ip in targets:
+            candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            candidate.settimeout(15)
+            try:
+                candidate.connect((ip, port))
+                upstream = candidate
+                break
+            except OSError:
+                candidate.close()
+        if upstream is None:
+            conn.close()
+            return
         upstream.settimeout(None)
 
         # Forward original bytes to real server

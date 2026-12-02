@@ -39,7 +39,10 @@ func TestFirewallNFTFixture(t *testing.T) {
 }
 
 // TestGuestArtifactsByteEqual requires every generated script/unit to equal
-// its bash heredoc byte-for-byte — any escaping difference changes the guest.
+// its fixture byte-for-byte — any escaping difference changes the guest.
+// The host_proxy.py fixture records the Plan D Task 3 hardened script, not
+// the original bash heredoc: the private-address guard is an intentional
+// divergence, and the fixture now pins that hardened behavior instead.
 func TestGuestArtifactsByteEqual(t *testing.T) {
 	cases := []struct {
 		fixture string
