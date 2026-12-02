@@ -86,8 +86,18 @@ export function siteFromInput(raw) {
    live list through getDomains() and mutates it IN PLACE (push / splice —
    never reassign), calling onChanged() after every add and remove so the
    owning view re-validates/re-renders. Enter in the input adds, like the
-   button. */
-export function sitesEditor(getDomains, onChanged) {
+   button. An optional third arg getLocked = () => string[] names the
+   entries the OWNING view cannot remove (the web-browse provider's hosts
+   while that add-on is on — the server re-unions them into the whitelist
+   on every write, so removing one here would only have it bounce back):
+   they render as chips WITHOUT the × and carry title "Added by web
+   browse", and add/dedup treats them as already on the list (pasting a
+   locked host gets the duplicate refusal, not a silent add). A locked
+   name the live list does not carry yet still gets a chip, appended at
+   the end, so the user always sees the full allowed set; locked names are
+   only ever removed through the owning view's add-on toggle. Two-arg
+   callers are unchanged. */
+export function sitesEditor(getDomains, onChanged, getLocked = null) {
   const row = el("div", "wiz-inline");
   const field = el("label", "field");
   field.appendChild(el("span", "field-label", "Site address"));
@@ -104,8 +114,22 @@ export function sitesEditor(getDomains, onChanged) {
   const box = el("div", "wiz-sites"); // styling hook only (no CSS of its own)
   box.appendChild(row);
 
+  const locked = getLocked ? (getLocked() || []) : [];
+  const lockedHere = new Set(locked.map((site) => String(site).trim().toLowerCase()));
+  const lockedChip = (site) => {
+    const chip = el("span", "chip-item", site);
+    chip.setAttribute("title", "Added by web browse");
+    return chip;
+  };
+
   const chips = el("div", "chip-list");
   getDomains().forEach((site, index) => {
+    if (lockedHere.has(String(site).trim().toLowerCase())) {
+      // Provider host: no × — its removal belongs to the owning view's
+      // add-on toggle, not the chip list.
+      chips.appendChild(lockedChip(site));
+      return;
+    }
     const chip = el("span", "chip-item", site);
     const remove = el("button", "chip-x", "\u00d7");
     remove.type = "button";
@@ -117,6 +141,15 @@ export function sitesEditor(getDomains, onChanged) {
     chip.appendChild(remove);
     chips.appendChild(chip);
   });
+  for (const site of locked) {
+    // A provider host the live list does not carry yet (the add-on is on
+    // and the union lands on the next save): still shown, still locked,
+    // so the allowed set the proxy will actually carry is never hidden.
+    const key = String(site).trim().toLowerCase();
+    if (!getDomains().some((domain) => String(domain).trim().toLowerCase() === key)) {
+      chips.appendChild(lockedChip(site));
+    }
+  }
   box.appendChild(chips);
 
   const line = el("p", "result-line is-muted");
@@ -134,7 +167,7 @@ export function sitesEditor(getDomains, onChanged) {
       line.hidden = false;
       return;
     }
-    if (getDomains().includes(value)) {
+    if (getDomains().includes(value) || lockedHere.has(value)) {
       line.className = "result-line is-muted";
       line.textContent = "That site is already on the list.";
       line.hidden = false;
@@ -153,7 +186,8 @@ export function sitesEditor(getDomains, onChanged) {
     // the text and shows nothing — nagging only belongs to an explicit add.
     if (!box.isConnected) return;
     const value = siteFromInput(input.value);
-    if (value === "" || domainProblem(value) !== "" || getDomains().includes(value)) return;
+    if (value === "" || domainProblem(value) !== "" || getDomains().includes(value)
+      || lockedHere.has(value)) return;
     getDomains().push(value); // NOW: a same-tick validation read (the
     // wizard's Next) must already see the domain in the live array...
     // ...but the RE-RENDER waits a task. A click the user already began
