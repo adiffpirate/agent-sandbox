@@ -2,6 +2,7 @@ package guest
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +59,15 @@ func ReadHermesBuildInfo(r Runner) (agentPython, agentDir string, err error) {
 // has gone empty (including a dangling empty or null block). Every other
 // setting stays untouched.
 func HermesConfigPatchPy(model, webProvider string) string {
+	// The provider id lands in the python source as a JSON string literal:
+	// json.Marshal supplies the quotes and every escape, and JSON's quoted
+	// string syntax is a valid Python string literal, so the render is
+	// unconditionally quote-safe instead of raw-interpolated. Belt — the
+	// API already pins a stored provider to a catalog id (validateAddons);
+	// this keeps any other caller from breaking the script (and the output
+	// for the real ids, "" and the catalog rows, is byte-identical to the
+	// old "%s" form). json.Marshal cannot fail for a plain string.
+	provider, _ := json.Marshal(webProvider)
 	return fmt.Sprintf(`import sys, yaml
 path = sys.argv[1]
 try:
@@ -76,7 +86,7 @@ if not isinstance(mem, dict):
     mem = cfg["memory"] = {}
 mem.setdefault("memory_enabled", True)
 mem.setdefault("user_profile_enabled", True)
-web = "%s"
+web = %s
 if web:
     web_cfg = cfg.get("web")
     if not isinstance(web_cfg, dict):
@@ -91,7 +101,7 @@ else:
     if web_cfg is None or web_cfg == {}:
         cfg.pop("web", None)
 yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
-`, model, webProvider)
+`, model, string(provider))
 }
 
 // HermesWebuiEnvText renders the root-owned env file of bash's

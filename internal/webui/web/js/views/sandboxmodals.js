@@ -500,8 +500,12 @@ export function createSandboxModals(page) {
         // list sent.
         body.networkMode = "sites";
         body.domains = [...(page.settings().domains || [])];
+        // Match the server's normalizeDomain fold (sandbox_routes.go): ALL
+        // internal whitespace stripped plus lowercase — for the dedup
+        // comparison only; stored entries are still SENT as entered.
+        const foldDomain = (d) => String(d).split(/\s+/).join("").toLowerCase();
         for (const domain of picked.domains) {
-          if (!body.domains.some((d) => String(d).toLowerCase() === domain.toLowerCase())) {
+          if (!body.domains.some((d) => foldDomain(d) === foldDomain(domain))) {
             body.domains.push(domain);
           }
         }

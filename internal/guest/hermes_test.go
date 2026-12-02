@@ -203,6 +203,25 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 		}
 	})
 
+	t.Run("on-provider-quoting-is-safe", func(t *testing.T) {
+		// Final review 2026-12-02 belt: the provider id lands in the
+		// python source as a JSON string literal (json.Marshal), never
+		// raw-interpolated. The API already pins provider to a catalog
+		// id, so this is defense-in-depth: an id carrying a quote and a
+		// backslash must render a VALID script (the raw-interpolation cut
+		// would end the literal early and die on a python SyntaxError)
+		// and land in config.yaml verbatim.
+		weird := `tar"ily\x`
+		script := HermesConfigPatchPy("code", weird)
+		if !strings.Contains(script, `web = "tar\"ily\\x"`) {
+			t.Fatalf("provider not rendered as a JSON string literal:\n%s", script)
+		}
+		got := runConfigPatch(t, script, "web: exa\n")
+		if !strings.Contains(got, `tar"ily\x`) || strings.Contains(got, "exa") {
+			t.Errorf("quoted provider id not landed verbatim:\n%s", got)
+		}
+	})
+
 	t.Run("off-equals-legacy-output-without-web", func(t *testing.T) {
 		// A config.yaml that never had the web block renders byte-identically
 		// to what this daemon's patch produced before the web add-on existed.

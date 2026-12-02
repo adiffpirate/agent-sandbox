@@ -508,9 +508,13 @@ export function renderWizard(ctx) {
         webProvidersNote = "This server does not offer any web browse providers.";
       }
       webProvidersLoading = false;
-      // Redraw wherever web state is on display: the add-ons step (tiles +
-      // default pick) and step 3 (locked chips, the relaxed sites rule).
-      if (alive && phase === "wizard" && draft.web) renderStep();
+      // Redraw ONLY where web state is actually on display: the add-ons
+      // step (tiles + default pick) and step 3 (locked chips, the relaxed
+      // sites rule). draft.web alone would redraw ANY step — the catalog
+      // can land while the user is mid-typing on another step, and a
+      // full renderStep() there steals focus (final review 2026-12-02:
+      // step guard; same shape as loadCatalog's step===4 guard).
+      if (alive && phase === "wizard" && draft.web && (step === 4 || step === 2)) renderStep();
     })();
   }
 
