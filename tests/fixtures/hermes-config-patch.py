@@ -16,4 +16,18 @@ if not isinstance(mem, dict):
     mem = cfg["memory"] = {}
 mem.setdefault("memory_enabled", True)
 mem.setdefault("user_profile_enabled", True)
+web = ""
+if web:
+    web_cfg = cfg.get("web")
+    if not isinstance(web_cfg, dict):
+        web_cfg = cfg["web"] = {}
+    web_cfg.update({"backend": web, "search_backend": web,
+                    "extract_backend": web})
+else:
+    web_cfg = cfg.get("web")
+    if isinstance(web_cfg, dict):
+        for owned in ("backend", "search_backend", "extract_backend"):
+            web_cfg.pop(owned, None)
+    if web_cfg is None or web_cfg == {}:
+        cfg.pop("web", None)
 yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)

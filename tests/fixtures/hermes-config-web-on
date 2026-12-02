@@ -1,0 +1,13 @@
+model:
+  default: code
+  provider: custom
+  base_url: http://10.0.2.100:11434/v1
+memory:
+  memory_enabled: false
+  user_profile_enabled: true
+persona:
+  style: concise
+web:
+  backend: tavily
+  search_backend: tavily
+  extract_backend: tavily

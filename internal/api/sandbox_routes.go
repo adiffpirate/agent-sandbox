@@ -87,7 +87,7 @@ func newSandboxService(deps Deps) *sandboxService {
 	s.startAgent = func(sb *sandbox.Sandbox, r guest.Runner, ports sandbox.Ports, e *sandbox.Env) error {
 		switch sb.Settings.Agent {
 		case "hermes":
-			return guest.StartHermes(r, ports, sb.Settings.Model, e)
+			return guest.StartHermes(r, ports, sb.Settings.Model, e, sb.Settings.Addons["web"])
 		default:
 			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e)
 		}

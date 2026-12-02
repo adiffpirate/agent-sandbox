@@ -8,6 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -110,11 +114,153 @@ func TestHermesEnvFixture(t *testing.T) {
 }
 
 // TestHermesConfigPatchFixture pins the agent-side Python patch against the
-// capture of bash's hermes_config_patch_text code.
+// capture of bash's hermes_config_patch_text code plus this daemon's web
+// browse block: the web-off render (empty provider) for model code.
 func TestHermesConfigPatchFixture(t *testing.T) {
-	got := HermesConfigPatchPy("code")
+	got := HermesConfigPatchPy("code", "")
 	if want := hermesFixture(t, "hermes-config-patch.py"); got != want {
 		t.Fatalf("HermesConfigPatchPy =\n%s\nwant fixture:\n%s", got, want)
+	}
+}
+
+// runConfigPatch executes a rendered patch script against a pre-seeded
+// config.yaml, exactly as hermesInstallChain pipes it to the agent's Python.
+// The guest's hermes venv carries PyYAML; the host python3 needs it for this
+// test, so it skips when that import is missing.
+func runConfigPatch(t *testing.T, script, seed string) string {
+	t.Helper()
+	if err := exec.Command("python3", "-c", "import yaml").Run(); err != nil {
+		t.Skip("host python3 has no PyYAML; the guest hermes venv does")
+	}
+	dir := t.TempDir()
+	py, cfg := filepath.Join(dir, "patch.py"), filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(py, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("python3", py, cfg).CombinedOutput(); err != nil {
+		t.Fatalf("patch script failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+// TestHermesConfigPatchWebBlock runs the patch over a guest config that an
+// older boot left with the exa web block. On: the three daemon-owned keys
+// carry the provider id (per-capability plus shared backend, so every hermes
+// read path sees it) and every other setting survives untouched. Off: all
+// three keys pop, the now-empty web block goes with them, and nothing else
+// moves.
+func TestHermesConfigPatchWebBlock(t *testing.T) {
+	seed := hermesFixture(t, "hermes-config-seed")
+
+	t.Run("on", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", "tavily"), seed)
+		if want := hermesFixture(t, "hermes-config-web-on"); got != want {
+			t.Fatalf("web-on config =\n%s\nwant fixture:\n%s", got, want)
+		}
+	})
+
+	t.Run("off", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", ""), seed)
+		if want := hermesFixture(t, "hermes-config-web-off"); got != want {
+			t.Fatalf("web-off config =\n%s\nwant fixture:\n%s", got, want)
+		}
+		for _, frag := range []string{"web:", "exa"} {
+			if strings.Contains(got, frag) {
+				t.Errorf("web-off config still carries %q:\n%s", frag, got)
+			}
+		}
+	})
+
+	t.Run("off-keeps-unowned-web-keys", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", ""),
+			"web:\n  backend: exa\n  extract_char_limit: 20000\n")
+		if !strings.Contains(got, "extract_char_limit: 20000") {
+			t.Errorf("unowned web key dropped:\n%s", got)
+		}
+		if strings.Contains(got, "backend") || strings.Contains(got, "exa") {
+			t.Errorf("owned web keys survived:\n%s", got)
+		}
+	})
+
+	t.Run("off-removes-dangling-empty-web-block", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", ""), "web:\n")
+		if strings.Contains(got, "web") {
+			t.Errorf("empty web block survived:\n%s", got)
+		}
+	})
+
+	t.Run("on-replaces-scalar-web", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", "tavily"), "web: exa\n")
+		if !strings.Contains(got, "backend: tavily") || strings.Contains(got, "exa") {
+			t.Errorf("scalar web block not replaced:\n%s", got)
+		}
+	})
+
+	t.Run("off-equals-legacy-output-without-web", func(t *testing.T) {
+		// A config.yaml that never had the web block renders byte-identically
+		// to what this daemon's patch produced before the web add-on existed.
+		seed := "model:\n  default: old\n"
+		want := "model:\n  default: code\n  provider: custom\n" +
+			"  base_url: http://10.0.2.100:11434/v1\n" +
+			"memory:\n  memory_enabled: true\n  user_profile_enabled: true\n"
+		if got := runConfigPatch(t, HermesConfigPatchPy("code", ""), seed); got != want {
+			t.Fatalf("web-less render =\n%s\nwant:\n%s", got, want)
+		}
+	})
+}
+
+// configPatchB64 extracts the base64 payload that the install chain pipes to
+// the agent Python for config.yaml. Only that one printf is followed by
+// "base64 -d |"; the env and unit payloads redirect into files instead.
+var configPatchB64 = regexp.MustCompile(`printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d \| '`)
+
+// TestStartHermesWebAddon passes the add-on state through to the config
+// patch: an enabled add-on embeds the provider id, while a missing or
+// disabled one renders the popping (off) script even if a stale provider id
+// lingers in settings.
+func TestStartHermesWebAddon(t *testing.T) {
+	stubHermesSleep(t)
+	ports := healthServer(t, nil)
+	cases := []struct {
+		name  string
+		addon sandbox.Addon
+		want  string
+	}{
+		{"on", sandbox.Addon{Enabled: true, Provider: "tavily"}, HermesConfigPatchPy("code", "tavily")},
+		{"missing", sandbox.Addon{}, HermesConfigPatchPy("code", "")},
+		{"disabled-with-stale-provider", sandbox.Addon{Enabled: false, Provider: "firecrawl"}, HermesConfigPatchPy("code", "")},
+		{"enabled-without-provider", sandbox.Addon{Enabled: true}, HermesConfigPatchPy("code", "")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &hermesRunner{reply: hermesReply}
+			err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, tc.addon)
+			if err != nil {
+				t.Fatalf("StartHermes = %v", err)
+			}
+			i := firstCall(r.calls, "base64 -d | '"+fixtureAgentPython+"' -")
+			if i < 0 {
+				t.Fatalf("no config-patch Exec: %+v", r.calls)
+			}
+			m := configPatchB64.FindStringSubmatch(r.calls[i].cmd)
+			if m == nil {
+				t.Fatalf("no config payload in: %s", r.calls[i].cmd)
+			}
+			raw, err := base64.StdEncoding.DecodeString(m[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Errorf("config payload =\n%s\nwant:\n%s", raw, tc.want)
+			}
+		})
 	}
 }
 
@@ -188,7 +334,7 @@ func TestStartHermesOrder(t *testing.T) {
 
 	t.Run("success", func(t *testing.T) {
 		r := &hermesRunner{reply: hermesReply}
-		if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}); err != nil {
+		if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}); err != nil {
 			t.Fatalf("StartHermes = %v", err)
 		}
 		iPython := firstCall(r.calls, "sed -n 's/^agent_python=//p' /etc/hermes/build-info")
@@ -224,7 +370,7 @@ func TestStartHermesOrder(t *testing.T) {
 			}
 			return hermesReply(user, cmd, quiet)
 		}}
-		err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword})
+		err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{})
 		if !errors.Is(err, ErrAgentStillActive) {
 			t.Fatalf("StartHermes error = %v, want ErrAgentStillActive", err)
 		}
@@ -240,7 +386,7 @@ func TestHermesSecretsQuiet(t *testing.T) {
 	stubHermesSleep(t)
 	ports := healthServer(t, nil)
 	r := &hermesRunner{reply: hermesReply}
-	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}); err != nil {
+	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}); err != nil {
 		t.Fatalf("StartHermes = %v", err)
 	}
 	envPayload := base64.StdEncoding.EncodeToString([]byte(hermesFixture(t, "hermes-webui-env")))

@@ -47,11 +47,17 @@ func ReadHermesBuildInfo(r Runner) (agentPython, agentDir string, err error) {
 	return agentPython, agentDir, nil
 }
 
-// HermesConfigPatchPy renders the byte-exact Python patch of bash's
-// hermes_config_patch_text. It updates the baked config.yaml in place: model
-// routing points at the in-VM LLM proxy and the built-in memory stores are
-// switched on, leaving every other setting untouched.
-func HermesConfigPatchPy(model string) string {
+// HermesConfigPatchPy renders the Python patch of bash's
+// hermes_config_patch_text plus this daemon's web browse block. It updates
+// the baked config.yaml in place: model routing points at the in-VM LLM
+// proxy and the built-in memory stores are switched on. The web block is
+// owned by the daemon: a non-empty webProvider sets web.backend,
+// web.search_backend and web.extract_backend to the provider id (per-
+// capability keys plus the shared one, so any hermes read path sees it); an
+// empty one pops exactly those three keys, and the web block itself once it
+// has gone empty (including a dangling empty or null block). Every other
+// setting stays untouched.
+func HermesConfigPatchPy(model, webProvider string) string {
 	return fmt.Sprintf(`import sys, yaml
 path = sys.argv[1]
 try:
@@ -70,8 +76,22 @@ if not isinstance(mem, dict):
     mem = cfg["memory"] = {}
 mem.setdefault("memory_enabled", True)
 mem.setdefault("user_profile_enabled", True)
+web = "%s"
+if web:
+    web_cfg = cfg.get("web")
+    if not isinstance(web_cfg, dict):
+        web_cfg = cfg["web"] = {}
+    web_cfg.update({"backend": web, "search_backend": web,
+                    "extract_backend": web})
+else:
+    web_cfg = cfg.get("web")
+    if isinstance(web_cfg, dict):
+        for owned in ("backend", "search_backend", "extract_backend"):
+            web_cfg.pop(owned, None)
+    if web_cfg is None or web_cfg == {}:
+        cfg.pop("web", None)
 yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
-`, model)
+`, model, webProvider)
 }
 
 // HermesWebuiEnvText renders the root-owned env file of bash's
@@ -154,8 +174,12 @@ const hermesInstallChain = `install -d -m 0755 /etc/hermes
 // in one quiet Exec chain (the env and credentials are base64-encoded, never
 // passed to an echoed command), then waits for the service to answer. The
 // config patch is piped to the agent's own Python (as root, no script left on
-// disk) with the baked config.yaml as argv[1], exactly as in bash.
-func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env) error {
+// disk) with the baked config.yaml as argv[1], exactly as in bash. The web
+// add-on drives the config.yaml web block: enabled embeds the provider id,
+// anything else (missing, disabled, or an enabled add-on without a provider)
+// renders the off script that pops the keys — a disabled add-on never leaves
+// a working web tool behind.
+func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, web sandbox.Addon) error {
 	agentPython, _, err := ReadHermesBuildInfo(r)
 	if err != nil {
 		return err
@@ -164,12 +188,16 @@ func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env) er
 	if err := EnsureAgentDown(r, "opencode"); err != nil {
 		return err
 	}
+	webProvider := ""
+	if web.Enabled {
+		webProvider = web.Provider
+	}
 	encode := func(s string) string {
 		return base64.StdEncoding.EncodeToString([]byte(s))
 	}
 	cmd := strings.NewReplacer(
 		"__ENV_B64__", encode(HermesWebuiEnvText(model, agentPython, ports, e)),
-		"__CONFIG_B64__", encode(HermesConfigPatchPy(model)),
+		"__CONFIG_B64__", encode(HermesConfigPatchPy(model, webProvider)),
 		"__AGENT_PYTHON__", agentPython,
 		"__UNIT_B64__", encode(HermesUnit(agentPython)),
 	).Replace(hermesInstallChain)
