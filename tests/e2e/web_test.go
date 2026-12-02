@@ -8,6 +8,7 @@ package e2e
 // budget while still proving "off means off" on a real boot.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -134,14 +135,14 @@ func TestWebAddonOpencodeSites(t *testing.T) {
 	// The required carry: OpenCode must have CONNECTED the asb-web MCP
 	// server, not merely advertised the config. The connect lands after
 	// /api/info readiness, so poll with a bounded wait.
-	line := waitForWebMCPConnect(t, r)
+	line := waitForWebMCPConnect(t, r, 30*time.Second)
 	if line == "" {
-		// OpenCode 2.x can defer a location's service boot (and with it
-		// the MCP connects) until the first session touches the
-		// directory, so one bounded session poke may be needed.
-		t.Logf("no MCP connect line yet; poking a session to boot the location")
+		// OpenCode 2.x boots a location's services (and with them the MCP
+		// connects) only on the first prompt of a session — live-proven on
+		// the pinned 2.2.7 — so the poke below is what triggers the line.
+		t.Logf("no MCP connect line yet; poking a prompt to boot the location")
 		pokeOpenCodeSession(t, sb)
-		line = waitForWebMCPConnect(t, r)
+		line = waitForWebMCPConnect(t, r, 2*time.Minute)
 	}
 	if line == "" {
 		dump := guestExec(t, r, "agent",
@@ -319,12 +320,12 @@ func whitelistHas(path, want string) error {
 
 // waitForWebMCPConnect polls the OpenCode unit's stdout/stderr append files
 // (the OpenCodeUnit paths) AND OpenCode's own structured log directory for
-// the asb-web MCP connect line, for a bounded window per round. The connect
-// happens after /api/info readiness, so the boot job completing does not by
-// itself guarantee the line is flushed yet.
-func waitForWebMCPConnect(t *testing.T, r guest.Runner) string {
+// the asb-web MCP connect line, for a bounded window. The connect happens
+// only when the location's services boot on a first prompt, so the boot
+// job completing does not by itself guarantee the line is flushed yet.
+func waitForWebMCPConnect(t *testing.T, r guest.Runner, window time.Duration) string {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(window)
 	for {
 		out, err := guestExecResult(r, "agent",
 			"tail -n 400 "+opencodeLogPath+" "+opencodeErrPath+" "+opencodeInternalLogGlob+" 2>/dev/null || true")
@@ -361,32 +362,48 @@ func mcpConnectLine(log string) string {
 	return ""
 }
 
-// pokeOpenCodeSession creates one throwaway session through the published
-// agent port. OpenCode boots a location's services (which is when MCP
-// servers connect) lazily on the first touch of a directory, so if the log
-// has stayed silent this nudge is what a real first session would do
-// anyway. Never Fatal: the caller still has its second polling window and
-// then dumps the log tail either way.
+// pokeOpenCodeSession submits one throwaway prompt through the published
+// agent port. Live proof on the pinned 2.2.7 binary: a plain session POST
+// does NOT boot the location's services — the MCP connects (helper process
+// spawn plus the "mcp connected" log line) only when a prompt is submitted,
+// exactly what a real first chat message does. Creating the session alone
+// would leave the log silent forever, so the poke ends with a prompt.
+// Never Fatal: the caller still has its second polling window and then
+// dumps the log tail either way.
 func pokeOpenCodeSession(t *testing.T, sb liveSandbox) {
 	t.Helper()
 	password := sandboxPassword(t, sb.ID)
-	req, err := http.NewRequest(http.MethodPost,
-		fmt.Sprintf("http://127.0.0.1:%d/api/session", sb.Ports.AgentWeb),
-		strings.NewReader(`{"title":"web boot proof"}`))
-	if err != nil {
-		t.Logf("session poke build: %v", err)
+	post := func(path, body string) (int, string) {
+		req, err := http.NewRequest(http.MethodPost,
+			fmt.Sprintf("http://127.0.0.1:%d%s", sb.Ports.AgentWeb, path),
+			strings.NewReader(body))
+		if err != nil {
+			t.Logf("session poke build: %v", err)
+			return 0, ""
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.SetBasicAuth("opencode", password)
+		resp, err := (&http.Client{Timeout: requestBudget}).Do(req)
+		if err != nil {
+			t.Logf("session poke %s: %v", path, err)
+			return 0, ""
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		return resp.StatusCode, string(data)
+	}
+	status, body := post("/api/session", `{"title":"web boot proof"}`)
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Data.ID == "" {
+		t.Logf("session poke: no session id (HTTP %d): %s", status, truncate(body, 300))
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth("opencode", password)
-	resp, err := (&http.Client{Timeout: requestBudget}).Do(req)
-	if err != nil {
-		t.Logf("session poke: %v", err)
-		return
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	resp.Body.Close()
-	t.Logf("session poke answered HTTP %d", resp.StatusCode)
+	status, body = post("/api/session/"+created.Data.ID+"/prompt", `{"text":"web browse boot proof"}`)
+	t.Logf("session poke prompt answered HTTP %d: %s", status, truncate(body, 200))
 }
 
 // guestFirstLine mirrors internal/guest.parsedValue: OpenSSH's banner and
