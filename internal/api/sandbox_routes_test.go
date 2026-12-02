@@ -866,6 +866,49 @@ func TestAddonSettingsRoutes(t *testing.T) {
 	}
 }
 
+// TestWebAddonNameValidated: "web" is a known add-on; enabling it needs a
+// catalog provider, and images never attach to it. A provider outside the
+// catalog and images on web are refused with the route's bad_request style.
+func TestWebAddonNameValidated(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	for _, bad := range []map[string]any{
+		{"name": "Web Bogus", "addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "bogus"}}},
+		{"name": "Web NoProvider", "addons": map[string]any{"web": map[string]any{"enabled": true}}},
+		{"name": "Web Images", "addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily", "images": []string{"alpine:3.20"}}}},
+		{"name": "Web Images Off", "addons": map[string]any{"web": map[string]any{"enabled": false, "provider": "tavily", "images": []string{"alpine:3.20"}}}},
+	} {
+		code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", bad)
+		if code != http.StatusBadRequest || errorCode(t, body) != "bad_request" {
+			t.Errorf("create %v = %d %s, want 400 bad_request", bad, code, body)
+		}
+	}
+	// The valid form is accepted and the provider persists. "all" mode keeps
+	// this case about the add-on name: the model-only consent rule is a
+	// settings-semantics concern (pinned separately), not validation's.
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Web Demo", "networkMode": "all",
+		"addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily"}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create with web add-on = %d %s", code, body)
+	}
+	var resp struct {
+		Sandbox sandbox.Sandbox `json:"sandbox"`
+		Job     jobs.Snapshot   `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	waitRouteJob(t, svc, resp.Job.ID)
+	addon := resp.Sandbox.Settings.Addons["web"]
+	if !addon.Enabled || addon.Provider != "tavily" || len(addon.Images) != 0 {
+		t.Fatalf("create response web addon = %#v, want enabled tavily with no images", addon)
+	}
+	if got, err := svc.reg.Get(resp.Sandbox.ID); err != nil || got.Settings.Addons["web"].Provider != "tavily" {
+		t.Fatalf("web provider was not persisted: %#v, %v", got, err)
+	}
+}
+
 // TestRestoreRouteRefusesLiveAndBootsTemporarily: a live sandbox is refused
 // synchronously; otherwise the job boots without an agent, installs+extracts
 // the archive and leaves the sandbox stopped.

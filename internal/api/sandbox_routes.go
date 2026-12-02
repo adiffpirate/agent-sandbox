@@ -322,11 +322,12 @@ func validateSettings(s sandbox.Settings) (string, string) {
 
 // knownAddons are the add-ons this daemon understands; the settings API
 // refuses anything else so a typo can never look like a saved success.
-var knownAddons = map[string]bool{"docker": true}
+var knownAddons = map[string]bool{"docker": true, "web": true}
 
 // validateAddons checks the add-on selection with the route's bad_request
 // code style: known names only, image names through the same guard the
-// docker routes use, and no images parked on a disabled add-on. Map
+// docker routes use, no images parked on a disabled add-on, and for the
+// provider-driven web add-on a catalog provider plus no images at all. Map
 // iteration is sorted so the reported offender is deterministic.
 func validateAddons(addons map[string]sandbox.Addon) (string, string) {
 	names := make([]string, 0, len(addons))
@@ -337,7 +338,24 @@ func validateAddons(addons map[string]sandbox.Addon) (string, string) {
 	for _, name := range names {
 		addon := addons[name]
 		if !knownAddons[name] {
-			return "bad_request", fmt.Sprintf("Unknown add-on %q. The only add-on this server supports is \"docker\".", name)
+			return "bad_request", fmt.Sprintf("Unknown add-on %q. This server supports the add-ons %s.", name, addOnNames())
+		}
+		if name == "web" {
+			// Web is provider-driven: enabling it without a catalog
+			// provider would leave the guest agents with nothing to
+			// configure, and images are a docker-only concept.
+			if addon.Enabled {
+				if addon.Provider == "" {
+					return "bad_request", fmt.Sprintf("The web add-on needs a provider. Choose one of %s.", webProviderNames())
+				}
+				if _, ok := webProviderByID(addon.Provider); !ok {
+					return "bad_request", fmt.Sprintf("Unknown web provider %q. Choose one of %s.", addon.Provider, webProviderNames())
+				}
+			}
+			if len(addon.Images) > 0 {
+				return "bad_request", fmt.Sprintf("Add-on %q never attaches images. Clear the images.", name)
+			}
+			continue
 		}
 		if !addon.Enabled && len(addon.Images) > 0 {
 			return "bad_request", fmt.Sprintf("Add-on %q is off but still lists images. Clear the images or enable the add-on.", name)
