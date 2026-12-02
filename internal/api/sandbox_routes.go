@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/adiffpirate/agent-sandbox/internal/build"
@@ -298,6 +299,15 @@ func orDefault(value, fallback string) string {
 	return value
 }
 
+// normalizeDomain folds a whitelist entry for comparison the way
+// net.WriteWhitelist folds it for the proxy: every whitespace character is
+// stripped and empties fall out; the fold is additionally case-insensitive
+// so "API.Example.COM" counts as the same host as "api.example.com".
+// Stored entries are never rewritten — only comparisons use the fold.
+func normalizeDomain(d string) string {
+	return strings.ToLower(strings.Join(strings.Fields(d), ""))
+}
+
 func validateSettings(s sandbox.Settings) (string, string) {
 	switch s.Agent {
 	case "opencode", "hermes":
@@ -317,8 +327,21 @@ func validateSettings(s sandbox.Settings) (string, string) {
 	if s.ContextSize <= 0 {
 		return "invalid_context", "Context size must be positive."
 	}
-	return validateAddons(s.Addons)
+	if code, message := validateAddons(s.Addons); code != "" {
+		return code, message
+	}
+	if s.Addons["web"].Enabled && s.NetworkMode == "model-only" {
+		// Web browse with no internet would be a dead toggle: refuse rather
+		// than silently flip the mode, whichever direction the request
+		// comes from (UI consent always sends the mode change alongside).
+		return "web_needs_internet", webNeedsInternetMessage
+	}
+	return "", ""
 }
+
+// webNeedsInternetMessage is the honest refusal line from the spec, pinned
+// verbatim by TestWebModelOnlyRefused.
+const webNeedsInternetMessage = "Web browse needs internet access. Switch this sandbox to 'Only these sites' or 'Everything' first."
 
 // knownAddons are the add-ons this daemon understands; the settings API
 // refuses anything else so a typo can never look like a saved success.
@@ -369,6 +392,59 @@ func validateAddons(addons map[string]sandbox.Addon) (string, string) {
 	return "", ""
 }
 
+// ensureWebDomains re-unions the chosen provider's catalog hosts into the
+// whitelist on every create/PATCH that leaves the sandbox in sites mode
+// with web on, so a sites-editor full-replacement save can never drop them
+// (Review Focus #2). User entries are stored as entered and never rewritten
+// or reordered; only missing provider hosts are appended. Presence is
+// judged with the same fold net.WriteWhitelist applies when writing the
+// proxy list (all whitespace stripped), plus lowercase, so whitespace or
+// case variants of the provider host never double up. Idempotent, and a
+// no-op unless web is enabled in sites mode — mode all has no whitelist and
+// disabling web never removes entries (the sites editor owns removal).
+// Call it only after validateSettings: an enabled web add-on then always
+// carries a catalog provider.
+func ensureWebDomains(s *sandbox.Settings) {
+	addon := s.Addons["web"]
+	if !addon.Enabled || s.NetworkMode != "sites" {
+		return
+	}
+	row, ok := webProviderByID(addon.Provider)
+	if !ok {
+		return
+	}
+	seen := make(map[string]bool, len(s.Domains))
+	for _, d := range s.Domains {
+		seen[normalizeDomain(d)] = true
+	}
+	for _, d := range row.Domains {
+		key := normalizeDomain(d)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		s.Domains = append(s.Domains, d)
+	}
+}
+
+// domainsGrew reports whether after carries a normalized entry that before
+// lacks — the trigger for the merge-driven settings bounce. Fold-set
+// comparison keeps it whitespace/dup-safe.
+func domainsGrew(before, after []string) bool {
+	known := make(map[string]bool, len(before))
+	for _, d := range before {
+		if n := normalizeDomain(d); n != "" {
+			known[n] = true
+		}
+	}
+	for _, d := range after {
+		if n := normalizeDomain(d); n != "" && !known[n] {
+			return true
+		}
+	}
+	return false
+}
+
 // createSandbox handles POST /api/sandboxes and returns the sandbox plus a
 // "create" job that runs the VM in the background.
 func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
@@ -395,6 +471,9 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
 	}
+	// The wizard payload may omit the provider host; union it in before the
+	// first persist so a web-on sites sandbox is a working box from boot one.
+	ensureWebDomains(&settings)
 	// Reject an escaped folder before consuming a name or port slot.
 	folder := ""
 	if body.Folder != "" {
@@ -705,6 +784,16 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if code, message := validateSettings(settings); code != "" {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
+	}
+	// Re-union the provider hosts after the merge, before either persist
+	// path, so no write can drop them (see ensureWebDomains). If the merge
+	// actually added whitelist entries this patch did not spell out, the
+	// changed whitelist must reach the live proxy/firewall: bounce through
+	// the existing restart job. Nothing grew means the merge itself adds no
+	// bounce (addons alone stay bounce-free).
+	ensureWebDomains(&settings)
+	if domainsGrew(sb.Settings.Domains, settings.Domains) {
+		bounce = true
 	}
 	if !bounce || !h.svc.instanceRunning(h.svc.paths(sb).Dir) {
 		// No restart, so no job lock to serialize against.

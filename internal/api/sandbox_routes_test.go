@@ -909,6 +909,327 @@ func TestWebAddonNameValidated(t *testing.T) {
 	}
 }
 
+// webNeedsInternetText is the verbatim refusal line (Review Focus #1): raw
+// API calls that enable web browse on a model-only sandbox get exactly this
+// message, and the server never flips the mode for them.
+const webNeedsInternetText = "Web browse needs internet access. Switch this sandbox to 'Only these sites' or 'Everything' first."
+
+func errorMessage(t *testing.T, body []byte) string {
+	t.Helper()
+	var resp struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("error body %q is not JSON: %v", body, err)
+	}
+	return resp.Error.Message
+}
+
+func hasDomain(domains []string, want string) bool {
+	for _, d := range domains {
+		if d == want {
+			return true
+		}
+	}
+	return false
+}
+
+func countFolded(domains []string, want string) int {
+	n := 0
+	for _, d := range domains {
+		if normalizeDomain(d) == want {
+			n++
+		}
+	}
+	return n
+}
+
+// TestWebModelOnlyRefused: create AND patch enabling web with mode
+// model-only get a 400 carrying exactly the refusal line, and nothing is
+// persisted or mode-flipped. The mirror rule — PATCHing a web-on sandbox
+// down to model-only — is refused the same way.
+func TestWebModelOnlyRefused(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	for _, body := range []map[string]any{
+		{"name": "Refused One", "networkMode": "model-only", "addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily"}}},
+		{"name": "Refused Two", "addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily"}}}, // default mode is model-only
+	} {
+		code, raw := doRequest(t, h, http.MethodPost, "/api/sandboxes", body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("create %v = %d %s, want 400", body, code, raw)
+		}
+		if got := errorMessage(t, raw); got != webNeedsInternetText {
+			t.Errorf("create refusal message = %q, want exactly %q", got, webNeedsInternetText)
+		}
+	}
+	if got := len(svc.reg.List()); got != 0 {
+		t.Fatalf("refused creates left %d sandboxes registered", got)
+	}
+
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "model-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, raw := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{
+		"addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily"}},
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("PATCH web on model-only = %d %s, want 400", code, raw)
+	}
+	if got := errorMessage(t, raw); got != webNeedsInternetText {
+		t.Errorf("PATCH refusal message = %q, want exactly %q", got, webNeedsInternetText)
+	}
+	if got, err := svc.reg.Get(sb.ID); err != nil || got.Settings.NetworkMode != "model-only" || got.Settings.Addons["web"].Enabled {
+		t.Fatalf("refused PATCH changed the sandbox: %#v, %v", got, err)
+	}
+
+	// Review Focus #1's mirror: a web-on sandbox can never be flipped down
+	// to model-only either.
+	on, err := svc.reg.Create("flipper", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"api.tavily.com"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, raw = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+on.ID+"/settings", map[string]any{"networkMode": "model-only"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("PATCH model-only on web-on = %d %s, want 400", code, raw)
+	}
+	if got := errorMessage(t, raw); got != webNeedsInternetText {
+		t.Errorf("flip refusal message = %q, want exactly %q", got, webNeedsInternetText)
+	}
+	if got, err := svc.reg.Get(on.ID); err != nil || got.Settings.NetworkMode != "sites" {
+		t.Fatalf("refused mode flip changed the sandbox: %#v, %v", got, err)
+	}
+}
+
+// TestWebDomainUnionOnEveryWrite: with web on and mode sites the server
+// re-unions the provider's catalog host into Settings.Domains on EVERY
+// write, so a sites-editor full-replacement save can never drop it
+// (Review Focus #2). Comparison is whitespace/case-folded like
+// net.WriteWhitelist; user entries stay as entered.
+func TestWebDomainUnionOnEveryWrite(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	sb, err := svc.reg.Create("sites box", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "/api/sandboxes/" + sb.ID + "/settings"
+
+	// A mode+domains write never mentioning the provider host still keeps
+	// it: the stored set carries bbc.co.uk AND api.tavily.com.
+	code, raw := doRequest(t, h, http.MethodPatch, url, map[string]any{"networkMode": "sites", "domains": []string{"bbc.co.uk"}})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH sites+domains = %d %s", code, raw)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasDomain(got.Settings.Domains, "bbc.co.uk") || !hasDomain(got.Settings.Domains, "api.tavily.com") {
+		t.Fatalf("domains after mode write = %#v, want bbc.co.uk and api.tavily.com", got.Settings.Domains)
+	}
+
+	// The later replacement save (Review Focus #2): omits the provider
+	// host entirely, which must still survive.
+	code, raw = doRequest(t, h, http.MethodPatch, url, map[string]any{"domains": []string{"bbc.co.uk"}})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH replacement domains = %d %s", code, raw)
+	}
+	got, err = svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasDomain(got.Settings.Domains, "bbc.co.uk") || countFolded(got.Settings.Domains, "api.tavily.com") != 1 {
+		t.Fatalf("replacement save dropped or duplicated the provider host: %#v", got.Settings.Domains)
+	}
+
+	// Case-folded: an entry the user typed that folds to the provider host
+	// counts as present (kept as entered, no second add).
+	code, raw = doRequest(t, h, http.MethodPatch, url, map[string]any{"domains": []string{"bbc.co.uk", "API.Tavily.com"}})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH case variant = %d %s", code, raw)
+	}
+	got, err = svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Settings.Domains) != 2 || got.Settings.Domains[1] != "API.Tavily.com" {
+		t.Fatalf("case-folded provider entry was rewritten or re-added: %#v", got.Settings.Domains)
+	}
+
+	// Whitespace-folded: WriteWhitelist strips all internal whitespace, so
+	// "api . tavily .com" is the same host and must not trigger an add.
+	code, raw = doRequest(t, h, http.MethodPatch, url, map[string]any{"domains": []string{"bbc.co.uk", "api . tavily .com"}})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH whitespace variant = %d %s", code, raw)
+	}
+	got, err = svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Settings.Domains) != 2 || got.Settings.Domains[1] != "api . tavily .com" {
+		t.Fatalf("whitespace-folded provider entry was rewritten or re-added: %#v", got.Settings.Domains)
+	}
+}
+
+// TestWebAllModeNoDowngrade: Review Focus #5 — "Everything" is sacred.
+// Patching a web-on sandbox to mode all is accepted as-is: no whitelist
+// involvement (Domains untouched), no downgrade to sites, and the standard
+// mode-change restart job on a live box.
+func TestWebAllModeNoDowngrade(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("all mode", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true // live instance
+	code, raw := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"networkMode": "all"})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH mode all = %d %s", code, raw)
+	}
+	var resp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Restart || resp.Job.ID == "" || resp.Job.Kind != "restart" {
+		t.Fatalf("mode all PATCH response = %s, want the standard restart job", raw)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("restart job = %#v", snap)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.NetworkMode != "all" || !got.Settings.Addons["web"].Enabled {
+		t.Errorf("settings after mode all = %#v", got.Settings)
+	}
+	if len(got.Settings.Domains) != 1 || got.Settings.Domains[0] != "bbc.co.uk" {
+		t.Errorf("domains after mode all = %#v, want untouched [bbc.co.uk] with no provider host involved", got.Settings.Domains)
+	}
+	if ops.stops != 1 || ops.runs != 1 {
+		t.Errorf("mode all bounce lifecycle: stops=%d runs=%d, want 1/1", ops.stops, ops.runs)
+	}
+}
+
+// TestWebEnableBouncesLiveOnlyWhenDomainsGrew: enabling web on a LIVE
+// sites sandbox with no provider host yet unions it in — the merge grew
+// the whitelist, so the write bounces through the existing restart job.
+// Repeating the identical PATCH adds nothing, so restart:false and the
+// addons-never-bounce rule stands.
+func TestWebEnableBouncesLiveOnlyWhenDomainsGrew(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("live sites", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true // live instance
+	url := "/api/sandboxes/" + sb.ID + "/settings"
+	webPatch := map[string]any{"addons": map[string]any{"web": map[string]any{"enabled": true, "provider": "tavily"}}}
+
+	code, raw := doRequest(t, h, http.MethodPatch, url, webPatch)
+	if code != http.StatusOK {
+		t.Fatalf("PATCH enable web = %d %s", code, raw)
+	}
+	var resp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Restart || resp.Job.ID == "" || resp.Job.Kind != "restart" {
+		t.Fatalf("enable-web PATCH response = %s, want restart:true with the restart job", raw)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("restart job = %#v", snap)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasDomain(got.Settings.Domains, "api.tavily.com") || !got.Settings.Addons["web"].Enabled {
+		t.Fatalf("enable-web not persisted: %#v", got.Settings)
+	}
+	if ops.stops != 1 || ops.runs != 1 {
+		t.Errorf("enable-web bounce: stops=%d runs=%d, want 1/1", ops.stops, ops.runs)
+	}
+
+	// Idempotent repeat: the provider host is already stored, the merge
+	// grows nothing, so addons-only stays bounce-free. Fresh struct: the
+	// first response's Job must not bleed into this check.
+	code, raw = doRequest(t, h, http.MethodPatch, url, webPatch)
+	if code != http.StatusOK {
+		t.Fatalf("repeat PATCH enable web = %d %s", code, raw)
+	}
+	var repeatResp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &repeatResp); err != nil {
+		t.Fatal(err)
+	}
+	if repeatResp.Restart || repeatResp.Job.ID != "" {
+		t.Fatalf("repeat PATCH response = %s, want restart:false with no job", raw)
+	}
+	got, err = svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countFolded(got.Settings.Domains, "api.tavily.com") != 1 {
+		t.Errorf("repeat PATCH duplicated the provider host: %#v", got.Settings.Domains)
+	}
+	if ops.stops != 1 || ops.runs != 1 {
+		t.Errorf("repeat PATCH invoked the lifecycle: stops=%d runs=%d, want 1/1 (only the first bounce)", ops.stops, ops.runs)
+	}
+}
+
+// TestWebOffKeepsDomains: disabling web never auto-removes domains — the
+// provider entry stays in the whitelist (the sites editor owns removal),
+// and the addons-only change does not bounce a live box.
+func TestWebOffKeepsDomains(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("web off", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "sites", Domains: []string{"bbc.co.uk", "api.tavily.com"}, Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true // live instance
+	code, raw := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{
+		"addons": map[string]any{"web": map[string]any{"enabled": false}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH web off = %d %s", code, raw)
+	}
+	var resp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Restart || resp.Job.ID != "" {
+		t.Fatalf("web-off PATCH response = %s, want restart:false with no job", raw)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.Addons["web"].Enabled {
+		t.Errorf("web still enabled: %#v", got.Settings.Addons)
+	}
+	if len(got.Settings.Domains) != 2 || got.Settings.Domains[0] != "bbc.co.uk" || got.Settings.Domains[1] != "api.tavily.com" {
+		t.Errorf("domains after web off = %#v, want exactly [bbc.co.uk api.tavily.com]", got.Settings.Domains)
+	}
+	if ops.stops != 0 || ops.runs != 0 {
+		t.Errorf("web-off change invoked the lifecycle: stops=%d runs=%d, want 0/0", ops.stops, ops.runs)
+	}
+}
+
 // TestRestoreRouteRefusesLiveAndBootsTemporarily: a live sandbox is refused
 // synchronously; otherwise the job boots without an agent, installs+extracts
 // the archive and leaves the sandbox stopped.
