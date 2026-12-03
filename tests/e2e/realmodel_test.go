@@ -52,10 +52,15 @@ const (
 	realMarkerQuote = "REALPIPE-QUOTE:"
 	realMarkerErr   = "REALPIPE-ERROR:"
 
-	// realPipeQuery aims at the vendor news section: fetchable on every
-	// ladder leg (no bot walls there), and the index head is rewritten with
-	// each release, so its first lines are outside the model's memory.
-	realPipeQuery = "raspberry pi news"
+	// realPipeQuery targets the Current Events portal: wikipedia answers on
+	// every ladder leg (tor exits are never walled there), and the portal
+	// body is rewritten around UTC midnight, so its head is outside the
+	// model's memory — a matching verbatim quote can only come from the
+	// fetch that just ran. (raspberrypi.com was tried first and proved
+	// bot-walled for BOTH tor exits and direct from this network; with the
+	// archive leg down it is unreadable, so the smoke stays off vendor
+	// sites.)
+	realPipeQuery = "current events wikipedia portal"
 )
 
 func realPipePrompt() string {

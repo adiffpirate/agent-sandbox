@@ -94,7 +94,7 @@ func TestServerWebServiceRoute(t *testing.T) {
 	fake := &fakeWebServiceManager{statusRows: []webservices.Service{
 		{Name: webservices.SearxngName, State: "running", Image: webservices.SearxngImage},
 		{Name: webservices.TorName, State: webservices.StateAbsent},
-		{Name: webservices.ReaderName, State: "exited", Image: "asb/reader:asb1"},
+		{Name: webservices.ReaderName, State: "exited", Image: "asb/reader:" + webservices.WebImageTag},
 	}}
 	svc.web = fake
 	got = getWebService(t, h2)
@@ -107,7 +107,7 @@ func TestServerWebServiceRoute(t *testing.T) {
 	want := []webServiceRow{
 		{Name: webservices.SearxngName, State: "running", Image: webservices.SearxngImage},
 		{Name: webservices.TorName, State: webservices.StateAbsent, Image: ""},
-		{Name: webservices.ReaderName, State: "exited", Image: "asb/reader:asb1"},
+		{Name: webservices.ReaderName, State: "exited", Image: "asb/reader:" + webservices.WebImageTag},
 	}
 	for i, w := range want {
 		if got.Services[i] != w {

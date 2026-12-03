@@ -33,8 +33,11 @@ const (
 	SearxngImage = "searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e"
 
 	// WebImageTag is the tag of the locally-built tor/reader mini-images;
-	// bumping it forces a rebuild from the embedded Dockerfiles.
-	WebImageTag = "asb1"
+	// bumping it forces a rebuild from the embedded Dockerfiles. (asb2: the
+	// reader's trafilatura call — include_title is not a 2.x extract kwarg,
+	// and the old server crashed on every request, leaving every extraction
+	// to webpipe's crude fallback.)
+	WebImageTag = "asb2"
 
 	// torDataVolume is the named volume holding the tor state; named volumes
 	// inherit the image's /var/lib/tor ownership, so no chown step is needed
