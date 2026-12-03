@@ -16,7 +16,9 @@ import (
 // NotImplementedError) is stubbed with that exact shape, the plugin file is
 // loaded as the file module the loader would build for
 // ~/.hermes/plugins/<name>/__init__.py, register(ctx) runs against a fake
-// ctx, and the provider's answers print as JSON.
+// ctx — which captures both the provider and the asb_web_read register_tool
+// call (schema, check_fn visibility, handler answers) — and the plugin's
+// answers print as JSON.
 //
 // The stub ABC matters twice over: instantiating the plugin's class fails
 // with a TypeError unless it satisfies the real abstract set (so a missing
@@ -76,9 +78,24 @@ spec.loader.exec_module(module)
 class Ctx:
     def __init__(self):
         self.registered = []
+        self.tool = None
+        self.tool_handler = None
 
     def register_web_search_provider(self, provider):
         self.registered.append(provider)
+
+    def register_tool(self, name, toolset, schema, handler, check_fn=None,
+                      requires_env=None, is_async=False, description="",
+                      emoji="", override=False, **kw):
+        self.tool = {
+            "name": name,
+            "toolset": toolset,
+            "required": schema.get("required"),
+            "url_param": (schema.get("properties") or {}).get("url", {}).get("type"),
+            "visible": bool(check_fn()) if callable(check_fn) else None,
+            "description": description,
+        }
+        self.tool_handler = handler
 
 
 ctx = Ctx()
@@ -95,6 +112,10 @@ out["search"] = provider.search(u"open home \u670d\u52a1\u5668", limit=3)
 out["extract"] = provider.extract(
     ["https://open-home.example/docs", "https://never-searched.example/x"],
     format="markdown", max_chars=4000, include_raw=True)
+out["tool"] = ctx.tool
+out["tool_read"] = json.loads(ctx.tool_handler(url="https://open-home.example/docs"))
+out["tool_read_blank"] = json.loads(ctx.tool_handler(url=""))
+out["tool_read_miss"] = json.loads(ctx.tool_handler(url="https://never-searched.example/x"))
 print(json.dumps(out, ensure_ascii=False))
 `
 
@@ -154,6 +175,10 @@ func TestHermesAsbPluginFiles(t *testing.T) {
 		`DISPLAY_NAME = "Web pipe (self-hosted)"`,
 		"def register(ctx) -> None:",
 		"ctx.register_web_search_provider(",
+		"ctx.register_tool(",
+		`name="asb_web_read"`,
+		"def _read_page_tool(",
+		"check_fn=lambda: bool(pipe_base()),",
 		"from agent.web_search_provider import WebSearchProvider, get_provider_env",
 		webPipeURLEnvName,
 		webPipeSearchPath, webPipeFetchPath,
@@ -209,6 +234,31 @@ func TestHermesAsbPluginContract(t *testing.T) {
 
 	if facts["registered"] != float64(1) {
 		t.Fatalf("register(ctx) registered %v providers, want 1", facts["registered"])
+	}
+	// The dedicated page-read tool: registered with the url param required,
+	// visible whenever the pipe endpoint exists, and its handler answers the
+	// pipe's verdicts (hit / §6 refusal / blank-url) as document()/page_error()
+	// rows — the hermes-side twin of OpenCode's web_read, and the only reader
+	// that works when the core extractor's own guard fail-closes.
+	tool, ok := facts["tool"].(map[string]any)
+	if !ok {
+		t.Fatalf("register(ctx) captured no register_tool call: %v", facts["tool"])
+	}
+	if tool["name"] != "asb_web_read" || tool["toolset"] != "web" || tool["url_param"] != "string" {
+		t.Errorf("asb_web_read registration = %v, want web-toolset with a string url param", tool)
+	}
+	if tool["visible"] != true {
+		t.Errorf("tool visible with ASB_WEB_URL set = %v, want true", tool["visible"])
+	}
+	if hit := facts["tool_read"].(map[string]any); hit == nil || hit["content"] != staleNote+"the page text" ||
+		hit["error"] != nil {
+		t.Errorf("tool_read hit row = %v, want the stale-marked page text and no error", facts["tool_read"])
+	}
+	if blank := facts["tool_read_blank"].(map[string]any); blank == nil || blank["error"] == nil {
+		t.Errorf("tool_read blank-url row = %v, want an error row", facts["tool_read_blank"])
+	}
+	if miss := facts["tool_read_miss"].(map[string]any); miss == nil || miss["error"] != refusal {
+		t.Errorf("tool_read refusal row = %v, want the pipe's §6 sentence verbatim", facts["tool_read_miss"])
 	}
 	if facts["isinstance_provider"] != true {
 		t.Errorf("the registered provider is not a WebSearchProvider")
@@ -303,8 +353,10 @@ func TestHermesAsbPluginContract(t *testing.T) {
 	}
 
 	seen := stub.requestsOn()
-	if len(seen) != 3 {
-		t.Fatalf("pipe saw %d requests, want 1 search + 2 fetches: %+v", len(seen), seen)
+	// 1 search + 2 provider extracts + 2 tool reads (the blank-url call is
+	// answered locally and must not reach the pipe).
+	if len(seen) != 5 {
+		t.Fatalf("pipe saw %d requests, want 1 search + 2 fetches + 2 tool reads: %+v", len(seen), seen)
 	}
 	if seen[0].method != "GET" || seen[0].path != webPipeSearchPath {
 		t.Errorf("search leg = %s %s, want GET %s", seen[0].method, seen[0].path, webPipeSearchPath)
@@ -322,6 +374,12 @@ func TestHermesAsbPluginContract(t *testing.T) {
 			t.Errorf("extract leg %d body = %q, want it to carry %s", i, req.body, wantURL)
 		}
 	}
+	for i, wantURL := range []string{"https://open-home.example/docs", "https://never-searched.example/x"} {
+		req := seen[i+3]
+		if req.method != "POST" || req.path != webPipeFetchPath || !strings.Contains(req.body, wantURL) {
+			t.Errorf("tool read leg %d = %s %s %q, want POST %s carrying %s", i, req.method, req.path, req.body, webPipeFetchPath, wantURL)
+		}
+	}
 }
 
 // TestHermesAsbPluginWithoutEnv pins the offline story: with no ASB_WEB_URL
@@ -332,6 +390,14 @@ func TestHermesAsbPluginWithoutEnv(t *testing.T) {
 	facts := runAsbPlugin(t, "")
 	if facts["available"] != false {
 		t.Errorf("is_available with ASB_WEB_URL unset = %v, want False", facts["available"])
+	}
+	if tool, ok := facts["tool"].(map[string]any); !ok || tool["visible"] != false {
+		t.Errorf("asb_web_read visible without ASB_WEB_URL = %v, want hidden (check_fn false)", facts["tool"])
+	}
+	for _, key := range []string{"tool_read", "tool_read_blank", "tool_read_miss"} {
+		if row, ok := facts[key].(map[string]any); !ok || row["error"] == nil {
+			t.Errorf("%s without the env var = %v, want an error row", key, facts[key])
+		}
 	}
 	search, ok := facts["search"].(map[string]any)
 	if !ok || search["success"] != false || search["error"] == "" {
@@ -366,6 +432,11 @@ func TestHermesAsbPluginPipeDown(t *testing.T) {
 	for i, raw := range rows {
 		if row, ok := raw.(map[string]any); !ok || row["error"] == "" {
 			t.Errorf("extract row %d = %v, want an error row", i, raw)
+		}
+	}
+	for _, key := range []string{"tool_read", "tool_read_miss"} {
+		if row, ok := facts[key].(map[string]any); !ok || row["error"] == "" {
+			t.Errorf("%s against a dead pipe = %v, want an error row", key, facts[key])
 		}
 	}
 }

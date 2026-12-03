@@ -407,8 +407,56 @@ class AsbPipeProvider(WebSearchProvider):
         return out
 
 
+def _read_page_tool(url: str = "", **kwargs: Any) -> str:
+    """The pipe's page read, exposed as a dedicated tool. One document()/
+    page_error() row, JSON-stringified — the tool wrapper has no exception
+    path, so this never raises."""
+    target = str(url).strip()
+    if not target:
+        return json.dumps(page_error(str(url), "url is required"), ensure_ascii=False)
+    row = AsbPipeProvider().extract([target])[0]
+    return json.dumps(row, ensure_ascii=False)
+
+
 def register(ctx) -> None:
     ctx.register_web_search_provider(AsbPipeProvider())
+    # The dedicated page reader. Hermes core's built-in extractor runs its own
+    # URL guard (async_is_safe_url) BEFORE routing to any backend: on a
+    # model-only or sites-restricted sandbox the guest has no network that can
+    # resolve a public name, so the guard fail-closes ("Blocked: URL targets a
+    # private or internal network address" — found live by the real-model
+    # smoke) and never reaches this provider. This tool skips that check:
+    # authorization is the pipe's admission (§6), not a local resolution
+    # attempt. check_fn hides the tool entirely when the pipe is not
+    # configured (web-off boots).
+    ctx.register_tool(
+        name="asb_web_read",
+        toolset="web",
+        schema={
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": (
+                        "The page to read. It must have appeared in this "
+                        "sandbox's recent web_search results (or be one of "
+                        "the user's whitelisted sites)."
+                    ),
+                },
+            },
+            "required": ["url"],
+        },
+        handler=_read_page_tool,
+        check_fn=lambda: bool(pipe_base()),
+        description=(
+            "Read the full text of a web page through the appliance's "
+            "self-hosted privacy pipe (Tor-first fetch). Only pages returned "
+            "by this sandbox's recent web_search (or the user's whitelisted "
+            "sites) can be read. On these appliances this is the page reader "
+            "that works: the built-in web extractor has no network of its own "
+            "and refuses pages from sandboxes without full internet."
+        ),
+    )
 `
 
 // b64Write is the house idiom for putting a generated guest file on disk from

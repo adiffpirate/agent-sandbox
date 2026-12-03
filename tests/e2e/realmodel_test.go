@@ -52,21 +52,21 @@ const (
 	realMarkerQuote = "REALPIPE-QUOTE:"
 	realMarkerErr   = "REALPIPE-ERROR:"
 
-	// realPipeQuery surfaces live raspberrypi.org release pages: fetchable
-	// (no bot walls on the vendor news section), and post-cutoff enough
-	// that the page head is not memorized by the model.
-	realPipeQuery = "raspberry pi 5 new release"
+	// realPipeQuery aims at the vendor news section: fetchable on every
+	// ladder leg (no bot walls there), and the index head is rewritten with
+	// each release, so its first lines are outside the model's memory.
+	realPipeQuery = "raspberry pi news"
 )
 
 func realPipePrompt() string {
 	return fmt.Sprintf(`You have web tools. Do exactly this, in this order:
 1. Call your web search tool with the query: %s
 2. Take the FIRST search result.
-3. Call your web fetch/read tool with that result's URL.
+3. Read that page's URL with a web read/fetch tool. If one reader tool refuses, try your other web read/fetch tools until one works; report REALPIPE-ERROR only if every reader tool fails.
 4. End your reply with exactly these two lines:
 %s <the URL you fetched>
 %s <the first 10 words of the fetched page text, copied word for word>
-Never answer from memory. If a tool call errors, put its error text verbatim on one line starting %s instead.`,
+Never answer from memory. If every reader tool errors, put the last tool error text verbatim on one line starting %s instead.`,
 		realPipeQuery, realMarkerURL, realMarkerQuote, realMarkerErr)
 }
 
@@ -310,16 +310,18 @@ var (
 // assertPipeProof runs (A) and (B) against the sandbox's own listener.
 func assertPipeProof(t *testing.T, sb liveSandbox, reply string) {
 	t.Helper()
+	errLine := ""
 	if i := strings.Index(reply, realMarkerErr); i >= 0 {
 		end := strings.IndexAny(reply[i:], "\r\n")
 		if end < 0 {
 			end = len(reply) - i
 		}
-		t.Fatalf("agent reported a pipe tool error: %s", reply[i:i+end])
+		errLine = reply[i : i+end]
 	}
 	urls := realExtractURLs(reply)
 	if len(urls) == 0 {
-		t.Fatalf("reply carries no candidate URL (no %s line?): %q", realMarkerURL, truncate(reply, 700))
+		t.Fatalf("reply carries no candidate URL (no %s line?)%s: %q", realMarkerURL,
+			errDiag(errLine), truncate(reply, 700))
 	}
 	rn := realNormalize(reply)
 	lastDiag := "none"
@@ -356,10 +358,20 @@ func assertPipeProof(t *testing.T, sb liveSandbox, reply string) {
 			t.Fatalf("(B) quote provenance weak: reply does not verbatim-quote the first >=6 words of the admitted page %s (best window %d). Page head: %q; reply tail: %q",
 				u, k, truncate(pr.Text, 200), truncate(reply, 700))
 		}
+		if errLine != "" {
+			t.Logf("note: reply carries a %s line, yet the proof chain passed — a reader errored and another succeeded: %s", realMarkerErr, errLine)
+		}
 		return
 	}
-	t.Fatalf("(A) no candidate URL is admitted by the per-sandbox ledger — the model faked it without a real search. Last: %s; reply: %q",
-		lastDiag, truncate(reply, 700))
+	t.Fatalf("(A) no candidate URL is admitted by the per-sandbox ledger — the model faked it without a real search. Last: %s%s; reply: %q",
+		lastDiag, errDiag(errLine), truncate(reply, 700))
+}
+
+func errDiag(errLine string) string {
+	if errLine == "" {
+		return ""
+	}
+	return " (" + errLine + ")"
 }
 
 func realExtractURLs(reply string) []string {
