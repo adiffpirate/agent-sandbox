@@ -34,11 +34,13 @@ const wantSettingsTmpl = "use_default_settings: true\n" +
 	"    - html\n" +
 	"    - json\n"
 
-// inspectArg is the single probe the Manager reads a container with: status
-// plus the published-port spec, so one inspect answers both questions the
-// convergence logic needs (R7: the published host port is baked in at
-// create, and a config change means the container must be recreated).
-const inspectArg = "{{.State.Status}}|{{json .HostConfig.PortBindings}}"
+// inspectArg is the single probe the Manager reads a container with: status,
+// the image it was created from, plus the published-port spec, so one
+// inspect answers all three questions the convergence logic needs (R7: the
+// published host port is baked in at create, and a config change means the
+// container must be recreated; likewise the image — a tag bump only lands by
+// recreating).
+const inspectArg = "{{.State.Status}}|{{.Config.Image}}|{{json .HostConfig.PortBindings}}"
 
 func fixtureAsset(t *testing.T, name string) []byte {
 	t.Helper()
@@ -63,12 +65,13 @@ func TestPinnedTorrcMatchesFixture(t *testing.T) {
 	}
 }
 
-// fakeContainer is one container the fake docker believes in: its status and
-// the -p publish it was created with.
+// fakeContainer is one container the fake docker believes in: its status,
+// the image it was created from, and the -p publish it was created with.
 type fakeContainer struct {
 	status        string
-	hostPort      int // published 127.0.0.1 host port
-	containerPort int // container-side port of the publish
+	image         string // the image named at create time
+	hostPort      int    // published 127.0.0.1 host port
+	containerPort int    // container-side port of the publish
 }
 
 // fakeCLI records every docker argv and simulates the verbs the Manager
@@ -102,13 +105,13 @@ func (f *fakeCLI) Run(_ context.Context, args ...string) (string, error) {
 			return "Error: No such object: " + name + "\n", errors.New("exit status 1")
 		}
 		if c.containerPort == 0 { // created without a publish
-			return c.status + "|null\n", nil
+			return c.status + "|" + c.image + "|null\n", nil
 		}
-		return fmt.Sprintf("%s|{%q:[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"%d\"}]}\n",
-			c.status, fmt.Sprintf("%d/tcp", c.containerPort), c.hostPort), nil
+		return fmt.Sprintf("%s|%s|{%q:[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"%d\"}]}\n",
+			c.status, c.image, fmt.Sprintf("%d/tcp", c.containerPort), c.hostPort), nil
 	case "run":
 		name := args[3] // run -d --name <name> ...
-		c := &fakeContainer{status: "running"}
+		c := &fakeContainer{status: "running", image: args[len(args)-1]}
 		for i, a := range args {
 			if a == "-p" && i+1 < len(args) {
 				fmt.Sscanf(args[i+1], "127.0.0.1:%d:%d", &c.hostPort, &c.containerPort)
@@ -285,9 +288,9 @@ func TestEnsureIdempotentStates(t *testing.T) {
 
 	t.Run("running", func(t *testing.T) {
 		fake := newFake()
-		putContainer(fake, SearxngName, "running", 8888, 8080)
-		putContainer(fake, TorName, "running", 9050, 9050)
-		putContainer(fake, ReaderName, "running", 8081, 8081)
+		putContainer(fake, SearxngName, "running", SearxngImage, 8888, 8080)
+		putContainer(fake, TorName, "running", torImage(), 9050, 9050)
+		putContainer(fake, ReaderName, "running", readerImage(), 8081, 8081)
 		fake.images["asb/tor:"+WebImageTag] = true
 		fake.images["asb/reader:"+WebImageTag] = true
 		m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
@@ -309,9 +312,9 @@ func TestEnsureIdempotentStates(t *testing.T) {
 
 	t.Run("exited", func(t *testing.T) {
 		fake := newFake()
-		putContainer(fake, SearxngName, "exited", 8888, 8080)
-		putContainer(fake, TorName, "exited", 9050, 9050)
-		putContainer(fake, ReaderName, "exited", 8081, 8081)
+		putContainer(fake, SearxngName, "exited", SearxngImage, 8888, 8080)
+		putContainer(fake, TorName, "exited", torImage(), 9050, 9050)
+		putContainer(fake, ReaderName, "exited", readerImage(), 8081, 8081)
 		fake.images["asb/tor:"+WebImageTag] = true
 		fake.images["asb/reader:"+WebImageTag] = true
 		m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
@@ -355,9 +358,10 @@ func TestEnsureIdempotentStates(t *testing.T) {
 	})
 }
 
-// putContainer seeds the fake with one container and its published port.
-func putContainer(f *fakeCLI, name, status string, hostPort, containerPort int) {
-	f.containers[name] = &fakeContainer{status: status, hostPort: hostPort, containerPort: containerPort}
+// putContainer seeds the fake with one container: its status, the image it
+// was created from, and its published port.
+func putContainer(f *fakeCLI, name, status, image string, hostPort, containerPort int) {
+	f.containers[name] = &fakeContainer{status: status, image: image, hostPort: hostPort, containerPort: containerPort}
 }
 
 // TestEnsureRecreatesOnHostPortChange (R7): the published host port is baked
@@ -371,9 +375,9 @@ func TestEnsureRecreatesOnHostPortChange(t *testing.T) {
 	fake := newFake()
 	fake.images["asb/tor:"+WebImageTag] = true
 	fake.images["asb/reader:"+WebImageTag] = true
-	putContainer(fake, SearxngName, "running", 9999, 8080) // wrong host port, running
-	putContainer(fake, TorName, "exited", 9050, 9050)      // right port, just stopped
-	putContainer(fake, ReaderName, "exited", 7777, 8081)   // wrong host port, exited
+	putContainer(fake, SearxngName, "running", SearxngImage, 9999, 8080) // wrong host port, running
+	putContainer(fake, TorName, "exited", torImage(), 9050, 9050)        // right port, just stopped
+	putContainer(fake, ReaderName, "exited", readerImage(), 7777, 8081)  // wrong host port, exited
 	m := New(dir, Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
 	m.cli = fake
 
@@ -416,6 +420,60 @@ func TestEnsureRecreatesOnHostPortChange(t *testing.T) {
 	}
 
 	// A third Ensure converges: nothing left to recreate.
+	fake.calls = nil
+	if err := m.Ensure(context.Background()); err != nil {
+		t.Fatalf("Ensure after recreate: %v", err)
+	}
+	if n := len(callsWhere(fake, "rm")); n != 0 {
+		t.Errorf("Ensure after recreate issued %d rm calls, want 0", n)
+	}
+	if n := len(callsWhere(fake, "run")); n != 0 {
+		t.Errorf("Ensure after recreate issued %d run calls, want 0", n)
+	}
+}
+
+// TestEnsureRecreatesStaleImageContainer: the image half of convergence. The
+// image is baked in at create, so bumping WebImageTag (or the SearXNG digest
+// pin) can never reach an already-created container unless Ensure notices
+// the mismatch — a host stuck on the stale build forever is exactly how the
+// broken asb1 reader outlived its fix. A container on the right port but an
+// old image is rm -f'd and re-created from the wanted image, and the next
+// Ensure converges with nothing left to do.
+func TestEnsureRecreatesStaleImageContainer(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFake()
+	fake.images["asb/tor:"+WebImageTag] = true
+	fake.images["asb/reader:"+WebImageTag] = true
+	putContainer(fake, SearxngName, "running", "searxng/searxng:stale-pin", 8888, 8080)
+	putContainer(fake, TorName, "running", "asb/tor:asb1", 9050, 9050)
+	putContainer(fake, ReaderName, "exited", "asb/reader:asb1", 8081, 8081)
+	m := New(dir, Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
+	m.cli = fake
+
+	if err := m.Ensure(context.Background()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if n := len(callsWhere(fake, "rm")); n != 3 {
+		t.Errorf("stale-image Ensure issued %d rm calls, want one per service: %v", n, callsWhere(fake, "rm"))
+	}
+	runs := callsWhere(fake, "run")
+	if len(runs) != 3 {
+		t.Fatalf("stale-image Ensure issued %d run calls, want one per recreated service: %v", len(runs), runs)
+	}
+	wantImages := []string{SearxngImage, torImage(), readerImage()}
+	for i, args := range runs {
+		if got := args[len(args)-1]; got != wantImages[i] {
+			t.Errorf("run call %d used image %q, want %s", i, got, wantImages[i])
+		}
+	}
+	for name, want := range map[string]string{SearxngName: SearxngImage, TorName: torImage(), ReaderName: readerImage()} {
+		if c := fake.containers[name]; c == nil || c.image != want {
+			t.Errorf("%s after Ensure = %+v, want a container created from %s", name, c, want)
+		}
+	}
+
+	// Converged: the recreated containers now match, so the next Ensure
+	// removes and creates nothing.
 	fake.calls = nil
 	if err := m.Ensure(context.Background()); err != nil {
 		t.Fatalf("Ensure after recreate: %v", err)
@@ -510,8 +568,8 @@ func TestSettingsYAMLPersistsSecret(t *testing.T) {
 // only for running ones; exited and missing containers are left alone.
 func TestStopSkipsNotRunning(t *testing.T) {
 	fake := newFake()
-	putContainer(fake, SearxngName, "running", 8888, 8080)
-	putContainer(fake, TorName, "exited", 9050, 9050)
+	putContainer(fake, SearxngName, "running", SearxngImage, 8888, 8080)
+	putContainer(fake, TorName, "exited", torImage(), 9050, 9050)
 	// asb-reader absent on purpose
 	m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
 	m.cli = fake
@@ -537,8 +595,8 @@ func TestStopSkipsNotRunning(t *testing.T) {
 // answer, exactly like ensureContainer already distinguishes.
 func TestStopReportsInspectFailure(t *testing.T) {
 	fake := newFake()
-	putContainer(fake, SearxngName, "running", 8888, 8080)
-	putContainer(fake, ReaderName, "running", 8081, 8081)
+	putContainer(fake, SearxngName, "running", SearxngImage, 8888, 8080)
+	putContainer(fake, ReaderName, "running", readerImage(), 8081, 8081)
 	daemonSick := errors.New("exit status 1")
 	fake.failOn = func(args []string) (string, error) {
 		if args[0] == "inspect" && args[3] == TorName {
@@ -615,8 +673,8 @@ func TestMiniImageBuiltWhenAbsent(t *testing.T) {
 // "absent" row for a service with no container.
 func TestStatusReportsAllThreeServices(t *testing.T) {
 	fake := newFake()
-	putContainer(fake, TorName, "running", 9050, 9050)
-	putContainer(fake, ReaderName, "exited", 8081, 8081)
+	putContainer(fake, TorName, "running", torImage(), 9050, 9050)
+	putContainer(fake, ReaderName, "exited", readerImage(), 8081, 8081)
 	m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
 	m.cli = fake
 
