@@ -52,6 +52,9 @@ type sandboxService struct {
 	// web is the daemon-wide web container manager (orchestrator.WebServices,
 	// ruling R8: exactly one, threaded from Deps). nil = no web pipe support.
 	web orchestrator.WebServices
+	// webBootInFlight reads the orchestrator's in-flight web-boot counter
+	// (the reap-race guard); a seam so unit tests can stage the race.
+	webBootInFlight func() bool
 }
 
 func newSandboxService(deps Deps) *sandboxService {
@@ -84,6 +87,7 @@ func newSandboxService(deps Deps) *sandboxService {
 		// pointer, and every "do we have web services" guard would lie.
 		s.web = deps.Web
 	}
+	s.webBootInFlight = orchestrator.WebBootInFlight
 	s.runner = func(sb *sandbox.Sandbox, _ sandbox.Paths, logf func(string)) (guest.Runner, error) {
 		key, err := build.EnsureSSHKey(s.stateDir)
 		if err != nil {
@@ -289,6 +293,13 @@ var webStopTimeout = 2 * time.Minute
 // never a failed stop job. The liveness probe is the qemu pidfile, so a stop
 // that did not land keeps its sandbox counted and the containers up.
 //
+// Reap-vs-boot race guard: a web-enabled boot under bootMu Ensures the
+// containers long before its qemu pidfile appears (minutes on a cold pull),
+// so the running set can lie mid-boot. The orchestrator's in-flight web-boot
+// counter closes that window: while it is nonzero the reap is SKIPPED with an
+// honest log line — the boot itself Ensures, and that boot's own future stop
+// reaps, so skipping never strands the containers.
+//
 // Placement ruling: this ONE helper is called from each api-layer site that
 // can tear a sandbox down (stop/reset/delete/restore jobs, bootJob's
 // pre-boot stop and its fail-unwind, and the rebuild's stopAll paths)
@@ -302,6 +313,12 @@ func (s *sandboxService) stopWebIfIdle(logf func(string)) {
 		if sb != nil && sb.Settings.Addons["web"].Enabled && s.instanceRunning(s.paths(sb).Dir) {
 			return // a live web box still needs the pipe
 		}
+	}
+	if s.webBootInFlight != nil && s.webBootInFlight() {
+		if logf != nil {
+			logf("web reap skipped — web boot in flight")
+		}
+		return
 	}
 	emit := func(line string) {
 		if logf != nil {

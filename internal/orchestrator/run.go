@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -153,7 +154,12 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 	// and the per-slot listener must own its port before qemu's guestfwd
 	// points at it. Both failures unwind through fail() like any other —
 	// fail-closed, the docker-absent sentence reaching the job verbatim.
+	// The in-flight counter brackets the whole rest of Run (the pidfile only
+	// appears at startQEMU): a concurrent stop's container reap must not fire
+	// while a web boot is mid-flight (see WebBootInFlight).
 	if sb.Settings.Addons["web"].Enabled {
+		webBootsInFlight.Add(1)
+		defer webBootsInFlight.Add(-1)
 		if err := ensureWebBoot(sb, st, p, ports, emit); err != nil {
 			return fail(err)
 		}
@@ -208,6 +214,19 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 // serializes boots, so the budget is generous — a wedged pull unbounded would
 // hold every later boot too. It is a var so hang tests can shrink it.
 var webEnsureTimeout = 10 * time.Minute
+
+// webBootsInFlight counts web-enabled Runs from just before their Ensure
+// until the Run returns (success or fail-unwind; the defer covers both). It
+// closes the reap-vs-boot race: between Ensure and startQEMU the booting
+// sandbox is registered but has no qemu pidfile, so a concurrent stop's
+// last-web-box probe would read "no running web box" and Manager.Stop would
+// kill the containers the boot just converged. stopWebIfIdle skips its reap
+// while this is nonzero — skipping is safe because the boot itself Ensures
+// and that sandbox's own future stop reaps.
+var webBootsInFlight atomic.Int32
+
+// WebBootInFlight reports whether a web-enabled boot is inside that window.
+func WebBootInFlight() bool { return webBootsInFlight.Load() > 0 }
 
 // ensureWebBoot converges the host web containers (Manager.Ensure, logged
 // "Ensuring web services..." first) and then starts this slot's webpipe

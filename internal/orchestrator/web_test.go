@@ -18,16 +18,20 @@ import (
 // webservices.Manager (ruling R8: exactly one Manager per daemon, threaded
 // through RunState — the fake keeps unit tests from ever exec-ing docker).
 type fakeWebServices struct {
-	seq       *[]string
-	ensureErr error
-	stopErr   error
-	ports     webservices.Ports
-	ensures   int
-	stops     int
+	seq        *[]string
+	ensureErr  error
+	stopErr    error
+	ports      webservices.Ports
+	ensures    int
+	stops      int
+	ensureHook func() // observed INSIDE Ensure, for in-flight-counter pins
 }
 
 func (f *fakeWebServices) Ensure(context.Context) error {
 	f.ensures++
+	if f.ensureHook != nil {
+		f.ensureHook()
+	}
 	if f.seq != nil {
 		*f.seq = append(*f.seq, "ensure")
 	}
@@ -245,6 +249,68 @@ func TestRunWebOffNeverTouchesWebServices(t *testing.T) {
 	joined := strings.Join(argv, " ")
 	if strings.Contains(joined, "8444") || strings.Contains(joined, "15000") {
 		t.Errorf("web-off qemu argv carries a web segment: %q", joined)
+	}
+}
+
+// TestWebBootInFlightCounterBracketsTheBoot: the reap-race guard. A
+// web-enabled Run must report WebBootInFlight from before Ensure until Run
+// returns on BOTH exits (success and fail-unwind) — that is the window in
+// which the VM has no qemu pidfile yet but its containers are live, exactly
+// when a concurrent stop's reap must not fire.
+func TestWebBootInFlightCounterBracketsTheBoot(t *testing.T) {
+	_, st := testState(t, true)
+	var s seamState
+	stubRunSeams(t, &s)
+	var seq []string
+	var duringEnsure, duringStart bool
+	web := &fakeWebServices{
+		seq:   &seq,
+		ports: webservices.Ports{Searxng: 8888, Tor: 9050, Reader: 8081},
+		ensureHook: func() {
+			duringEnsure = WebBootInFlight()
+		},
+	}
+	st.WebServices = web
+	stubWebSeams(t, &seq, nil, false)
+	oldStart := startWebPipe
+	t.Cleanup(func() { startWebPipe = oldStart })
+	innerStart := startWebPipe
+	startWebPipe = func(p sandbox.Paths, ports sandbox.Ports, c webpipe.Config, logf func(string)) error {
+		duringStart = WebBootInFlight()
+		return innerStart(p, ports, c, logf)
+	}
+	st.StartAgent = func(guest.Runner, sandbox.Ports, *sandbox.Env) error { s.agent++; return nil }
+
+	if WebBootInFlight() {
+		t.Fatal("WebBootInFlight before the boot")
+	}
+	if err := Run(webSandbox(), st); err != nil {
+		t.Fatal(err)
+	}
+	if !duringEnsure || !duringStart {
+		t.Errorf("WebBootInFlight false inside the boot (ensure=%v, startWebPipe=%v)", duringEnsure, duringStart)
+	}
+	if WebBootInFlight() {
+		t.Error("WebBootInFlight still set after a successful Run")
+	}
+
+	// The fail-unwind exit decrements too.
+	web.ensureErr = errors.New("web pipe needs the docker daemon: not reachable")
+	if err := Run(webSandbox(), st); err == nil {
+		t.Fatal("Run with a failing Ensure = nil")
+	}
+	if WebBootInFlight() {
+		t.Error("WebBootInFlight still set after the fail-unwind")
+	}
+	// A web-off boot never touches the counter.
+	if WebBootInFlight() {
+		t.Error("counter nonzero before the web-off boot")
+	}
+	if err := Run(&sandbox.Sandbox{ID: "inst-1", Settings: sandbox.Settings{Memory: "4G", NetworkMode: "model-only"}}, st); err != nil {
+		t.Fatal(err)
+	}
+	if WebBootInFlight() {
+		t.Error("a web-off boot touched the in-flight counter")
 	}
 }
 

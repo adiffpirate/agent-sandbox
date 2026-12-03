@@ -132,6 +132,51 @@ func TestStopWebServicesLastWebBox(t *testing.T) {
 	}
 }
 
+// TestStopWebReapSkippedWhileWebBootInFlight pins the reap-vs-boot race
+// guard: a web-enabled boot that has Ensured but not yet produced a qemu
+// pidfile looks like "no running web box" to the stop-triggered probe. The
+// orchestrator's in-flight web-boot counter must make stopWebIfIdle SKIP the
+// reap and log the honest skip line; once the counter is back to zero, the
+// next stop's reap proceeds.
+func TestStopWebReapSkippedWhileWebBootInFlight(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	web := &fakeWebManager{}
+	svc.web = web
+	inFlight := false
+	svc.webBootInFlight = func() bool { return inFlight }
+	svc.stop = func(_ *sandbox.Sandbox, p sandbox.Paths, _ func(string)) error {
+		ops.stops++
+		delete(ops.runningDirs, p.Dir)
+		return nil
+	}
+
+	box := createWebBox(t, svc, "Racing Box", true)
+	ops.runningDirs[sandbox.PathsFor(dir, box.ID).Dir] = true
+
+	// Mid-race: the boot's Ensure already landed, the pidfile has not.
+	inFlight = true
+	snap := stopViaRoute(t, svc, h, box)
+	if web.stops != 0 {
+		t.Fatalf("reap ran %d times while a web boot was in flight", web.stops)
+	}
+	if !strings.Contains(strings.Join(snap.Logs, "\n"), "web reap skipped — web boot in flight") {
+		t.Errorf("skip line missing from the job log: %q", snap.Logs)
+	}
+
+	// Counter back to zero (the boot failed or finished): the next stop's
+	// reap proceeds normally.
+	next := createWebBox(t, svc, "Next Box", true)
+	ops.runningDirs[sandbox.PathsFor(dir, next.ID).Dir] = true
+	inFlight = false
+	snap = stopViaRoute(t, svc, h, next)
+	if web.stops != 1 {
+		t.Errorf("web container stops = %d, want 1 once no web boot is in flight", web.stops)
+	}
+	if !strings.Contains(strings.Join(snap.Logs, "\n"), "Stopping web services...") {
+		t.Errorf("the deferred reap was not logged: %q", snap.Logs)
+	}
+}
+
 // TestStartMemoryWebReserve: the boot memory budget pays for the web pipe's
 // containers (512+256+384=1152 MB) when the starting sandbox OR any RUNNING
 // sandbox has the web add-on on — and only then.
