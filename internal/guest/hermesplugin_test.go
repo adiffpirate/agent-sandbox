@@ -113,9 +113,15 @@ out["extract"] = provider.extract(
     ["https://open-home.example/docs", "https://never-searched.example/x"],
     format="markdown", max_chars=4000, include_raw=True)
 out["tool"] = ctx.tool
-out["tool_read"] = json.loads(ctx.tool_handler(url="https://open-home.example/docs"))
-out["tool_read_blank"] = json.loads(ctx.tool_handler(url=""))
-out["tool_read_miss"] = json.loads(ctx.tool_handler(url="https://never-searched.example/x"))
+# The handler is driven by the bundle's real plugin contract (pinned at
+# v0.23.5, tools/registry.py:1099 entry.handler(args, **context_kwargs)):
+# the model's arguments arrive as one POSITIONAL dict — plus a stray
+# context kwarg the handler must tolerate — and once more keyword-style to
+# pin the direct-call tolerance.
+out["tool_read"] = json.loads(ctx.tool_handler({"url": "https://open-home.example/docs"}, session_id="task-1"))
+out["tool_read_blank"] = json.loads(ctx.tool_handler({"url": ""}))
+out["tool_read_miss"] = json.loads(ctx.tool_handler({"url": "https://never-searched.example/x"}))
+out["tool_read_kw"] = json.loads(ctx.tool_handler(url="https://open-home.example/docs"))
 print(json.dumps(out, ensure_ascii=False))
 `
 
@@ -178,6 +184,7 @@ func TestHermesAsbPluginFiles(t *testing.T) {
 		"ctx.register_tool(",
 		`name="asb_web_read"`,
 		"def _read_page_tool(",
+		"if isinstance(args, dict):",
 		"check_fn=lambda: bool(pipe_base()),",
 		"from agent.web_search_provider import WebSearchProvider, get_provider_env",
 		webPipeURLEnvName,
@@ -253,6 +260,10 @@ func TestHermesAsbPluginContract(t *testing.T) {
 	if hit := facts["tool_read"].(map[string]any); hit == nil || hit["content"] != staleNote+"the page text" ||
 		hit["error"] != nil {
 		t.Errorf("tool_read hit row = %v, want the stale-marked page text and no error", facts["tool_read"])
+	}
+	if kw := facts["tool_read_kw"].(map[string]any); kw == nil || kw["content"] != staleNote+"the page text" ||
+		kw["error"] != nil {
+		t.Errorf("tool_read_kw hit row = %v, want the same hit via a keyword call (direct-call tolerance)", facts["tool_read_kw"])
 	}
 	if blank := facts["tool_read_blank"].(map[string]any); blank == nil || blank["error"] == nil {
 		t.Errorf("tool_read blank-url row = %v, want an error row", facts["tool_read_blank"])
@@ -353,10 +364,11 @@ func TestHermesAsbPluginContract(t *testing.T) {
 	}
 
 	seen := stub.requestsOn()
-	// 1 search + 2 provider extracts + 2 tool reads (the blank-url call is
+	// 1 search + 2 provider extracts + 3 tool reads (positional-contract
+	// hit, off-ledger miss, keyword-tolerance hit; the blank-url call is
 	// answered locally and must not reach the pipe).
-	if len(seen) != 5 {
-		t.Fatalf("pipe saw %d requests, want 1 search + 2 fetches + 2 tool reads: %+v", len(seen), seen)
+	if len(seen) != 6 {
+		t.Fatalf("pipe saw %d requests, want 1 search + 2 fetches + 3 tool reads: %+v", len(seen), seen)
 	}
 	if seen[0].method != "GET" || seen[0].path != webPipeSearchPath {
 		t.Errorf("search leg = %s %s, want GET %s", seen[0].method, seen[0].path, webPipeSearchPath)
@@ -380,6 +392,11 @@ func TestHermesAsbPluginContract(t *testing.T) {
 			t.Errorf("tool read leg %d = %s %s %q, want POST %s carrying %s", i, req.method, req.path, req.body, webPipeFetchPath, wantURL)
 		}
 	}
+	if req := seen[5]; req.method != "POST" || req.path != webPipeFetchPath ||
+		!strings.Contains(req.body, "https://open-home.example/docs") {
+		t.Errorf("tool read keyword-tolerance leg = %s %s %q, want POST %s carrying the docs URL",
+			req.method, req.path, req.body, webPipeFetchPath)
+	}
 }
 
 // TestHermesAsbPluginWithoutEnv pins the offline story: with no ASB_WEB_URL
@@ -394,7 +411,7 @@ func TestHermesAsbPluginWithoutEnv(t *testing.T) {
 	if tool, ok := facts["tool"].(map[string]any); !ok || tool["visible"] != false {
 		t.Errorf("asb_web_read visible without ASB_WEB_URL = %v, want hidden (check_fn false)", facts["tool"])
 	}
-	for _, key := range []string{"tool_read", "tool_read_blank", "tool_read_miss"} {
+	for _, key := range []string{"tool_read", "tool_read_blank", "tool_read_miss", "tool_read_kw"} {
 		if row, ok := facts[key].(map[string]any); !ok || row["error"] == nil {
 			t.Errorf("%s without the env var = %v, want an error row", key, facts[key])
 		}

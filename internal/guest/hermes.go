@@ -407,13 +407,29 @@ class AsbPipeProvider(WebSearchProvider):
         return out
 
 
-def _read_page_tool(url: str = "", **kwargs: Any) -> str:
+def _read_page_tool(args: Any = None, **kwargs: Any) -> str:
     """The pipe's page read, exposed as a dedicated tool. One document()/
     page_error() row, JSON-stringified — the tool wrapper has no exception
-    path, so this never raises."""
-    target = str(url).strip()
+    path, so this never raises.
+
+    Calling convention is the bundle's plugin contract (pinned at v0.23.5,
+    tools/registry.py: handler(args, **context_kwargs)) — the model's
+    arguments arrive as one positional dict, NOT as keywords; the found live
+    by the real-model smoke: a url= keyword signature bound the dict to url
+    and the pipe received its repr. Accepts the dict positionally (the
+    contract), a bare URL string, or a url= keyword (direct calls, e.g.
+    tests) alike.
+    """
+    if isinstance(args, dict):
+        target = str(args.get("url", "")).strip()
+    elif isinstance(args, str):
+        target = args.strip()
+    else:
+        target = ""
     if not target:
-        return json.dumps(page_error(str(url), "url is required"), ensure_ascii=False)
+        target = str(kwargs.get("url", "")).strip()
+    if not target:
+        return json.dumps(page_error(str(args or ""), "url is required"), ensure_ascii=False)
     row = AsbPipeProvider().extract([target])[0]
     return json.dumps(row, ensure_ascii=False)
 
