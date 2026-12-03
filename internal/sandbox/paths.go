@@ -89,6 +89,7 @@ type Ports struct {
 	AgentVM   int
 	Registry  int
 	HostProxy int
+	WebPipe   int
 }
 
 const portStride = 10
@@ -102,6 +103,7 @@ func PortsForSlot(slot int) Ports {
 		AgentVM:   19090 + slot*portStride,
 		Registry:  5000 + slot*portStride,
 		HostProxy: 14000 + slot*portStride,
+		WebPipe:   15000 + slot*portStride,
 	}
 }
 

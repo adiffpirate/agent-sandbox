@@ -11,20 +11,20 @@ import (
 )
 
 func TestPortsForSlot(t *testing.T) {
-	want0 := Ports{SSH: 2222, LLMProxy: 11434, AgentWeb: 9090, AgentVM: 19090, Registry: 5000, HostProxy: 14000}
+	want0 := Ports{SSH: 2222, LLMProxy: 11434, AgentWeb: 9090, AgentVM: 19090, Registry: 5000, HostProxy: 14000, WebPipe: 15000}
 	if got := PortsForSlot(0); got != want0 {
 		t.Fatalf("slot 0 ports = %+v, want %+v", got, want0)
 	}
-	want1 := Ports{SSH: 2232, LLMProxy: 11444, AgentWeb: 9100, AgentVM: 19100, Registry: 5010, HostProxy: 14010}
+	want1 := Ports{SSH: 2232, LLMProxy: 11444, AgentWeb: 9100, AgentVM: 19100, Registry: 5010, HostProxy: 14010, WebPipe: 15010}
 	if got := PortsForSlot(1); got != want1 {
 		t.Fatalf("slot 1 ports = %+v, want %+v", got, want1)
 	}
-	want7 := Ports{SSH: 2292, LLMProxy: 11504, AgentWeb: 9160, AgentVM: 19160, Registry: 5070, HostProxy: 14070}
+	want7 := Ports{SSH: 2292, LLMProxy: 11504, AgentWeb: 9160, AgentVM: 19160, Registry: 5070, HostProxy: 14070, WebPipe: 15070}
 	if got := PortsForSlot(7); got != want7 {
 		t.Fatalf("slot 7 ports = %+v, want %+v", got, want7)
 	}
 
-	// Each of the six ports must move independently with the slot.
+	// Each of the seven ports must move independently with the slot.
 	p0 := reflect.ValueOf(want0)
 	p1 := reflect.ValueOf(want1)
 	for i := 0; i < p0.NumField(); i++ {
