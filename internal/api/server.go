@@ -8,6 +8,7 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
+	"github.com/adiffpirate/agent-sandbox/internal/webservices"
 )
 
 // Middleware wraps routes with cross-cutting behavior. NewAuth supplies the
@@ -26,6 +27,11 @@ type Deps struct {
 	// Jobs is shared by every route so SSE clients and job creators see the
 	// same store. A nil Manager gets one in NewHandler.
 	Jobs *jobs.Manager
+	// Web is the daemon's ONE host-global web container manager (ruling R8):
+	// constructed once at daemon startup from the server config ports plus the
+	// daemon state dir and threaded into every boot — never built per
+	// sandbox. A nil Web means this daemon cannot run the web pipe.
+	Web *webservices.Manager
 	// service overrides the sandbox service (tests inject hermetic seams).
 	service *sandboxService
 	// server overrides the server-wide service (tests inject build/diagnostic

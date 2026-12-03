@@ -78,6 +78,52 @@ func TestQEMUArgvFixture(t *testing.T) {
 	}
 }
 
+// TestQEMUArgvWebOnGuestfwd pins the web-on netdev: the fixture string (the
+// web-OFF authority) plus exactly one appended guestfwd segment mapping the
+// pinned guest port 8444 to the slot's host-side webpipe port (slot 0 =
+// 15000). The off-path byte-identity stays pinned by TestQEMUArgvFixture.
+func TestQEMUArgvWebOnGuestfwd(t *testing.T) {
+	stateDir := t.TempDir()
+	p := sandbox.PathsFor(stateDir, "inst-1")
+	if err := os.MkdirAll(filepath.Dir(p.OVMFVars), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "OVMF_CODE.fd"), []byte("code"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.OVMFVars, []byte("vars"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ports := sandbox.PortsForSlot(0)
+	if ports.WebPipe != 15000 {
+		t.Fatalf("slot-0 WebPipe = %d, want 15000", ports.WebPipe)
+	}
+	cfg := RunConfig{
+		VMName: "agent-sandbox-inst-1", Memory: "4G", Threads: 8,
+		Accel: "kvm", CPUModel: "host", Restrict: true, WebPipe: ports.WebPipe,
+	}
+	netdev, err := os.ReadFile(fixturePath("qemu-netdev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotNetdev string
+	full := QEMUArgv(p, ports, cfg)
+	for i, arg := range full {
+		if arg == "-netdev" && i+1 < len(full) {
+			gotNetdev = full[i+1]
+		}
+	}
+	want := string(netdev) + ",guestfwd=tcp:10.0.2.100:8444-cmd:socat - TCP:127.0.0.1:15000"
+	if gotNetdev != want {
+		t.Fatalf("-netdev with WebPipe = %q, want %q", gotNetdev, want)
+	}
+	if WebPipeGuestPort != 8444 {
+		t.Errorf("WebPipeGuestPort = %d, want 8444", WebPipeGuestPort)
+	}
+}
+
 func TestPFlashSplitAndCombined(t *testing.T) {
 	stateDir := t.TempDir()
 	p := sandbox.PathsFor(stateDir, "inst-1")

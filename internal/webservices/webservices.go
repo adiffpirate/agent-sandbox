@@ -94,6 +94,12 @@ func New(stateDir string, ports Ports) *Manager {
 	return &Manager{cli: hostdockerCLI{}, stateDir: stateDir, ports: ports}
 }
 
+// Ports returns the configured host-global service ports. The boot path
+// derives the webpipe's upstream URLs (http://127.0.0.1:<searxng>,
+// socks5h://127.0.0.1:<tor>, http://127.0.0.1:<reader>) from them, so the
+// pipe always talks to the ports the containers were published on.
+func (m *Manager) Ports() Ports { return m.ports }
+
 func (m *Manager) webDir() string { return filepath.Join(m.stateDir, "web-service") }
 
 func (m *Manager) settingsPath() string { return filepath.Join(m.webDir(), "settings.yml") }
@@ -268,14 +274,19 @@ func (m *Manager) ensureImage(ctx context.Context, image, dirName string) error 
 }
 
 // Stop takes the pipe down: every running service gets a docker stop; absent
-// or already-stopped ones are skipped. A stop that fails is collected and
-// returned (joined) so the caller still learns which service refused.
+// or already-stopped ones are skipped. Only the CLI's own "no such
+// object/container" answer counts as absent — any other inspect failure is
+// collected and returned (joined) like a failed stop, so the caller learns
+// the daemon refused to answer instead of being told everything came down.
 func (m *Manager) Stop(ctx context.Context) error {
 	var errs []error
 	for _, name := range []string{SearxngName, TorName, ReaderName} {
 		out, err := m.cli.Run(ctx, "inspect", "--format", inspectProbe, name)
 		if err != nil {
-			continue // missing or unreachable: nothing to stop
+			if !missingContainerReply(out) {
+				errs = append(errs, fmt.Errorf("inspect %s: %w", name, err))
+			}
+			continue // missing (or unreachable, already reported): nothing to stop
 		}
 		status, _, err := parseInspect(out)
 		if err != nil || status != "running" {

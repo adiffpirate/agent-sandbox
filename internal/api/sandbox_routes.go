@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/adiffpirate/agent-sandbox/internal/build"
 	"github.com/adiffpirate/agent-sandbox/internal/config"
@@ -38,7 +40,7 @@ type sandboxService struct {
 	backup          func(guest.Runner, sandbox.Paths) (string, error)
 	prune           func(sandbox.Paths) error
 	restoreInto     func(guest.Runner, sandbox.Paths, string) error
-	canStart        func([]*sandbox.Sandbox, string, int) error
+	canStart        func([]*sandbox.Sandbox, string, int, int) error
 	instanceRunning func(string) bool
 	memAvailable    func() (int, error)
 	runner          func(*sandbox.Sandbox, sandbox.Paths, func(string)) (guest.Runner, error)
@@ -47,6 +49,9 @@ type sandboxService struct {
 	randomSecret    func() string
 	networkFor      func(*sandbox.Sandbox) (orchestrator.NetworkSetup, orchestrator.NetworkTeardown)
 	startAgent      func(*sandbox.Sandbox, guest.Runner, sandbox.Ports, *sandbox.Env) error
+	// web is the daemon-wide web container manager (orchestrator.WebServices,
+	// ruling R8: exactly one, threaded from Deps). nil = no web pipe support.
+	web orchestrator.WebServices
 }
 
 func newSandboxService(deps Deps) *sandboxService {
@@ -72,6 +77,12 @@ func newSandboxService(deps Deps) *sandboxService {
 		writeEnv:        sandbox.WriteEnv,
 		randomSecret:    sandbox.RandomSecret,
 		networkFor:      orchestrator.NetworkFor,
+	}
+	if deps.Web != nil {
+		// Keep the nil interface nil: assigning a nil *webservices.Manager to
+		// the interface field would produce a non-nil interface with a nil
+		// pointer, and every "do we have web services" guard would lie.
+		s.web = deps.Web
 	}
 	s.runner = func(sb *sandbox.Sandbox, _ sandbox.Paths, logf func(string)) (guest.Runner, error) {
 		key, err := build.EnsureSSHKey(s.stateDir)
@@ -125,6 +136,7 @@ func (s *sandboxService) runState(sb *sandbox.Sandbox, logf func(string)) (orche
 	return orchestrator.RunState{
 		Paths: p, Ports: sb.Ports, Env: env, Cfg: s.cfg, Guest: r,
 		GoldenImage: s.goldenImage(), Logf: logf, Network: network,
+		WebServices: s.web, // the daemon-wide manager, threaded like StartAgent
 		StartAgent: func(g guest.Runner, ports sandbox.Ports, e *sandbox.Env) error {
 			return s.startAgent(sb, g, ports, e)
 		},
@@ -186,7 +198,13 @@ func (s *sandboxService) runJobForRestore(sb *sandbox.Sandbox, j *jobs.Job) erro
 func (s *sandboxService) bootJob(sb *sandbox.Sandbox, j *jobs.Job, st orchestrator.RunState, stopFirst, checkMemory bool) error {
 	if stopFirst {
 		j.AppendStep("Stopping previous instance")
-		if err := s.stop(sb, st.Paths, j.Log); err != nil {
+		err := s.stop(sb, st.Paths, j.Log)
+		// A StopAll path like any other: even a restart that ends web-OFF
+		// must leave the containers down when it was the last web box (the
+		// web-ON restart below just Ensures them back — churn the last-box
+		// case makes honest).
+		s.stopWebIfIdle(j.Log)
+		if err != nil {
 			return err
 		}
 	}
@@ -200,13 +218,25 @@ func (s *sandboxService) bootJob(sb *sandbox.Sandbox, j *jobs.Job, st orchestrat
 		}
 		// The sandbox being (re)started is excluded: its old VM is being
 		// stopped or is about to fail ErrAlreadyRunning, so it adds no new
-		// demand.
-		if err := s.canStart(s.runningSandboxesExcept(sb.ID), sb.Settings.Memory, avail); err != nil {
+		// demand. The web pipe's three pinned containers (512+256+384 MB at
+		// their --memory caps) come off the same budget whenever the starting
+		// sandbox or any RUNNING one has the web add-on on: they are shared,
+		// so the appliance reserves them exactly once.
+		running := s.runningSandboxesExcept(sb.ID)
+		reserve := 0
+		if webReserveNeeded(sb, running) {
+			reserve = webContainerReserveMB
+		}
+		if err := s.canStart(running, sb.Settings.Memory, avail, reserve); err != nil {
 			return err
 		}
 	}
 	j.AppendStep("Starting VM")
 	if err := s.run(sb, st); err != nil {
+		// Run already unwound its partial boot through StopAll (one of the
+		// three StopAll paths): if that left no running web box, reap the
+		// host containers too.
+		s.stopWebIfIdle(j.Log)
 		return err
 	}
 	j.AppendStep("Sandbox ready")
@@ -225,6 +255,65 @@ func (s *sandboxService) runningSandboxesExcept(id string) []*sandbox.Sandbox {
 		}
 	}
 	return out
+}
+
+// webContainerReserveMB is the boot-time host memory reservation for the web
+// pipe's three pinned containers: their --memory caps are 512 (searxng) +
+// 256 (tor) + 384 (reader). One reservation covers every web box — the
+// containers are host-global.
+const webContainerReserveMB = 512 + 256 + 384
+
+// webReserveNeeded reports whether the boot budget must carry the web
+// containers: true when the starting sandbox or any running one has the
+// web add-on switched on.
+func webReserveNeeded(starting *sandbox.Sandbox, running []*sandbox.Sandbox) bool {
+	if starting != nil && starting.Settings.Addons["web"].Enabled {
+		return true
+	}
+	for _, sb := range running {
+		if sb != nil && sb.Settings.Addons["web"].Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// webStopTimeout bounds the best-effort container reap. docker stop waits per
+// container by default; three containers plus inspects must never hang a
+// stop job indefinitely. It is a var so tests can shrink it.
+var webStopTimeout = 2 * time.Minute
+
+// stopWebIfIdle is the container stop policy (spec §6): after any StopAll
+// path, when NO running sandbox has the web add-on enabled, the host web
+// containers come down too — best effort: a failed Manager.Stop is logged,
+// never a failed stop job. The liveness probe is the qemu pidfile, so a stop
+// that did not land keeps its sandbox counted and the containers up.
+//
+// Placement ruling: this ONE helper is called from each api-layer site that
+// can tear a sandbox down (stop/reset/delete/restore jobs, bootJob's
+// pre-boot stop and its fail-unwind, and the rebuild's stopAll paths)
+// instead of being pushed into orchestrator.Stop's signature — the registry
+// and the manager live here, and the route seams stay stable.
+func (s *sandboxService) stopWebIfIdle(logf func(string)) {
+	if s.web == nil || s.reg == nil {
+		return
+	}
+	for _, sb := range s.reg.List() {
+		if sb != nil && sb.Settings.Addons["web"].Enabled && s.instanceRunning(s.paths(sb).Dir) {
+			return // a live web box still needs the pipe
+		}
+	}
+	emit := func(line string) {
+		if logf != nil {
+			logf(line)
+		}
+	}
+	emit("Stopping web services...")
+	ctx, cancel := context.WithTimeout(context.Background(), webStopTimeout)
+	defer cancel()
+	if err := s.web.Stop(ctx); err != nil {
+		emit("web services stop failed: " + err.Error())
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -598,7 +687,9 @@ func (h *handler) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	p := h.svc.paths(sb)
 	j := queueJob(w, h.svc.jobs, "stop", sb.ID, func(j *jobs.Job) error {
 		j.AppendStep("Stopping VM")
-		if err := h.svc.stop(sb, p, j.Log); err != nil {
+		err := h.svc.stop(sb, p, j.Log)
+		h.svc.stopWebIfIdle(j.Log)
+		if err != nil {
 			return err
 		}
 		j.AppendStep("Stopped")
@@ -643,7 +734,9 @@ func (h *handler) resetSandbox(w http.ResponseWriter, r *http.Request) {
 			j.AppendStep("Backing up agent home")
 		}
 		j.AppendStep("Stopping VM")
-		if err := h.svc.reset(sb, p, body.BackupFirst, j.Log); err != nil {
+		err := h.svc.reset(sb, p, body.BackupFirst, j.Log)
+		h.svc.stopWebIfIdle(j.Log)
+		if err != nil {
 			return err
 		}
 		j.AppendStep("Clean state restored")
@@ -668,7 +761,9 @@ func (h *handler) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	j := queueJob(w, h.svc.jobs, "delete", sb.ID, func(j *jobs.Job) error {
 		j.AppendStep("Deleting sandbox")
-		if err := h.svc.deleteSandbox(sb, h.svc.reg, !body.Purge, h.svc.paths(sb)); err != nil {
+		err := h.svc.deleteSandbox(sb, h.svc.reg, !body.Purge, h.svc.paths(sb))
+		h.svc.stopWebIfIdle(j.Log)
+		if err != nil {
 			return err
 		}
 		j.AppendStep("Sandbox deleted")
@@ -900,6 +995,7 @@ func (h *handler) restoreHome(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if booted { // never leave a temporary VM running after a failure
 				_ = h.svc.stop(sb, p, j.Log)
+				h.svc.stopWebIfIdle(j.Log)
 			}
 		}()
 		j.AppendStep("Installing home backup")
@@ -915,6 +1011,7 @@ func (h *handler) restoreHome(w http.ResponseWriter, r *http.Request) {
 		if err := h.svc.stop(sb, p, j.Log); err != nil {
 			return err
 		}
+		h.svc.stopWebIfIdle(j.Log)
 		booted = false
 		j.AppendStep("Sandbox left stopped")
 		return nil

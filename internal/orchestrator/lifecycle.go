@@ -35,7 +35,11 @@ func emitLog(logf func(string), line string) {
 // Stop tears down host daemons. The in-guest agent units are not contacted
 // here: they disappear with the VM, and only a full Run re-installs them.
 func Stop(sb *sandbox.Sandbox, p Paths, logf func(string)) error {
-	StopAll(p, logf)
+	var ports sandbox.Ports
+	if sb != nil {
+		ports = sb.Ports
+	}
+	StopAll(p, ports, logf)
 	name := "sandbox"
 	if sb != nil && sb.Name != "" {
 		name = sb.Name

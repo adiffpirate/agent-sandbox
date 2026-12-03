@@ -8,6 +8,11 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
+// WebPipeGuestPort is the fixed in-guest endpoint the web pipe is reached
+// through (QEMU guestfwd maps it to the host-side per-slot listener). The
+// guest agents are pinned to this port; it never moves with the slot.
+const WebPipeGuestPort = 8444
+
 // RunConfig is the host-side VM configuration collected from the instance
 // settings and the server config.
 type RunConfig struct {
@@ -17,6 +22,7 @@ type RunConfig struct {
 	Accel    string
 	CPUModel string
 	Restrict bool
+	WebPipe  int // host-side webpipe port; 0 = no web guestfwd segment
 }
 
 // QEMUArgv builds the complete qemu command line in the exact order used by
@@ -34,6 +40,10 @@ func QEMUArgv(p Paths, ports sandbox.Ports, cfg RunConfig) []string {
 		"guestfwd=tcp:10.0.2.100:%d-cmd:socat - TCP:127.0.0.1:%d",
 		restrict, ports.SSH, ports.AgentVM, ports.AgentVM,
 		ports.LLMProxy, ports.Registry, ports.HostProxy, ports.HostProxy)
+	if cfg.WebPipe != 0 {
+		netdev += fmt.Sprintf(",guestfwd=tcp:10.0.2.100:%d-cmd:socat - TCP:127.0.0.1:%d",
+			WebPipeGuestPort, cfg.WebPipe)
+	}
 
 	argv := []string{
 		"qemu-system-x86_64",

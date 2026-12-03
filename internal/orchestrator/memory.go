@@ -27,9 +27,12 @@ func parseMemoryMB(value string) (int, error) {
 }
 
 // CanStart enforces the honest budget: the requested VM plus every currently
-// running VM must fit in 85% of MemAvailable. The refusal names the sandboxes
-// the operator would need to stop, as the panel's copy promises.
-func CanStart(running []*sandbox.Sandbox, want string, availMB int) error {
+// running VM must fit in 85% of MemAvailable MINUS webReserveMB — the host
+// memory the web pipe's three pinned containers claim at their --memory caps
+// (the caller passes 1152 when the starting sandbox or any running one has
+// the web add-on on, else 0). The refusal names the sandboxes the operator
+// would need to stop, as the panel's copy promises.
+func CanStart(running []*sandbox.Sandbox, want string, availMB int, webReserveMB int) error {
 	wantMB, err := parseMemoryMB(want)
 	if err != nil {
 		return err
@@ -47,7 +50,8 @@ func CanStart(running []*sandbox.Sandbox, want string, availMB int) error {
 		total += mb
 		names = append(names, sb.Name)
 	}
-	if float64(total) > float64(availMB)*memoryHeadroom {
+	budget := float64(availMB)*memoryHeadroom - float64(webReserveMB)
+	if float64(total) > budget {
 		if len(names) == 0 {
 			return errors.New("not enough free memory on this server.")
 		}

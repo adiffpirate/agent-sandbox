@@ -17,6 +17,7 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
+	"github.com/adiffpirate/agent-sandbox/internal/webservices"
 	"github.com/adiffpirate/agent-sandbox/internal/webui"
 )
 
@@ -104,6 +105,14 @@ func run(args []string) error {
 	defer reg.Close()
 
 	sessions := api.NewSessions(*stateDir)
+	// The ONE host-global web container manager (ruling R8): built here from
+	// the server config ports plus the daemon state dir, threaded into every
+	// boot through Deps — it is never re-constructed per sandbox.
+	web := webservices.New(*stateDir, webservices.Ports{
+		Searxng: cfg.SearxngPort,
+		Tor:     cfg.TorSocksPort,
+		Reader:  cfg.ReaderPort,
+	})
 	srv := &http.Server{
 		Addr: fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort),
 		Handler: newRootHandler(api.Deps{
@@ -113,6 +122,7 @@ func run(args []string) error {
 			Sessions: sessions,
 			Auth:     api.NewAuth(sessions, cfg),
 			Jobs:     jobs.NewManager(),
+			Web:      web,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

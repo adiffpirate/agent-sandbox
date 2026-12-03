@@ -516,6 +516,49 @@ func TestStopSkipsNotRunning(t *testing.T) {
 	}
 }
 
+// TestStopReportsInspectFailure pins the carry-over fix: only the CLI's own
+// "no such object/container" answer counts as missing (nothing to stop); any
+// OTHER inspect failure is collected into the returned error instead of being
+// silently continued past — the caller must learn the daemon refused to
+// answer, exactly like ensureContainer already distinguishes.
+func TestStopReportsInspectFailure(t *testing.T) {
+	fake := newFake()
+	putContainer(fake, SearxngName, "running", 8888, 8080)
+	putContainer(fake, ReaderName, "running", 8081, 8081)
+	daemonSick := errors.New("exit status 1")
+	fake.failOn = func(args []string) (string, error) {
+		if args[0] == "inspect" && args[3] == TorName {
+			return "Error response from daemon: Cannot connect to the Docker daemon", daemonSick
+		}
+		return "", nil
+	}
+	m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
+	m.cli = fake
+
+	err := m.Stop(context.Background())
+	if err == nil {
+		t.Fatal("Stop with a wedged inspect = nil, want the joined inspect failure")
+	}
+	if !errors.Is(err, daemonSick) {
+		t.Errorf("Stop error %v does not wrap the CLI failure", err)
+	}
+	if !strings.Contains(err.Error(), TorName) {
+		t.Errorf("Stop error %q must name the service whose inspect failed", err.Error())
+	}
+	// The other two services are still stopped; a sick probe of one service
+	// must not strand the others.
+	want := [][]string{
+		{"inspect", "--format", inspectArg, SearxngName},
+		{"stop", SearxngName},
+		{"inspect", "--format", inspectArg, TorName},
+		{"inspect", "--format", inspectArg, ReaderName},
+		{"stop", ReaderName},
+	}
+	if !reflect.DeepEqual(fake.calls, want) {
+		t.Errorf("Stop calls = %v, want %v", fake.calls, want)
+	}
+}
+
 // TestMiniImageBuiltWhenAbsent pins the build argv for both mini-images, the
 // byte-equality of the go:embed assets against the proven fixtures, and that
 // an already-built image skips the build.

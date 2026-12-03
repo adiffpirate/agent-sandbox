@@ -137,7 +137,7 @@ func (s *serverService) fillDefaults(deps Deps, svc *sandboxService) {
 				return nil
 			}
 			for _, sb := range s.reg.List() {
-				orchestrator.StopAll(svc.paths(sb), logf)
+				orchestrator.StopAll(svc.paths(sb), sb.Ports, logf)
 			}
 			return nil
 		}
@@ -618,6 +618,7 @@ func (s *serverService) runBuild(j *jobs.Job, cfg *config.ServerConfig, backupFi
 	if err := s.stopAllFn(j.Log); err != nil {
 		return fmt.Errorf("stop sandboxes before build: %w", err)
 	}
+	s.svc.stopWebIfIdle(j.Log) // a StopAll path: reap the web containers if no web box is left
 
 	// Phase 2: every VM is down now, so temporary boots are safe. Sandboxes
 	// backed up live in phase 1 are skipped; a stopped sandbox with a session
@@ -663,7 +664,13 @@ func (s *serverService) runBuild(j *jobs.Job, cfg *config.ServerConfig, backupFi
 	pflash := s.pflashFn(fwPaths)
 
 	j.AppendStep("Building golden image")
-	stopAll := func() error { return s.stopAllFn(j.Log) } // best effort, as in bash
+	stopAll := func() error {
+		if err := s.stopAllFn(j.Log); err != nil {
+			return err
+		}
+		s.svc.stopWebIfIdle(j.Log)
+		return nil
+	} // best effort, as in bash
 	if err := s.buildGoldenFn(context.Background(), cfg, s.stateDir, j.Log, stopAll, pflash); err != nil {
 		return err
 	}
@@ -725,6 +732,7 @@ func (s *serverService) backupTemporary(sb *sandbox.Sandbox, p sandbox.Paths, j 
 	defer func() {
 		if booted {
 			_ = s.stop(sb, p, j.Log)
+			s.svc.stopWebIfIdle(j.Log)
 		}
 	}()
 	r, err := s.runner(sb, p, j.Log)
@@ -739,6 +747,7 @@ func (s *serverService) backupTemporary(sb *sandbox.Sandbox, p sandbox.Paths, j 
 	if err := s.stop(sb, p, j.Log); err != nil {
 		return fmt.Errorf("stop temporary VM for %s: %w", sb.Name, err)
 	}
+	s.svc.stopWebIfIdle(j.Log)
 	booted = false
 	return nil
 }

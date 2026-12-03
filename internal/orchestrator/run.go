@@ -19,6 +19,8 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/net"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 	"github.com/adiffpirate/agent-sandbox/internal/vm"
+	"github.com/adiffpirate/agent-sandbox/internal/webpipe"
+	"github.com/adiffpirate/agent-sandbox/internal/webservices"
 )
 
 // Paths is the host-side file layout of one instance.
@@ -30,6 +32,18 @@ func PathsFor(stateDir, id string) Paths { return sandbox.PathsFor(stateDir, id)
 // ErrAlreadyRunning is returned when the instance's qemu pidfile belongs to a
 // live qemu process; running two VMs on the same ports would be unsafe.
 var ErrAlreadyRunning = errors.New("VM is already running")
+
+// WebServices is the boot/stop slice of the host-global web container
+// manager (webservices.Manager). Ruling R8: exactly ONE instance exists per
+// daemon — constructed at daemon startup from the server config plus the
+// daemon state dir, and threaded here via RunState, never re-built per
+// sandbox boot. The interface exists so unit tests can stand in for it
+// without docker.
+type WebServices interface {
+	Ensure(ctx context.Context) error
+	Stop(ctx context.Context) error
+	Ports() webservices.Ports
+}
 
 // RunState carries the dependencies of one `run`. The two hooks are supplied
 // by the agent/network tasks; a nil hook is skipped.
@@ -43,6 +57,10 @@ type RunState struct {
 	Logf        func(string)
 	Network     func(r guest.Runner) error
 	StartAgent  func(r guest.Runner, ports sandbox.Ports, e *sandbox.Env) error
+	// WebServices is the daemon-wide web container manager (see above); nil
+	// means "this server cannot run the web pipe", and a web-on boot then
+	// fails closed instead of booting a VM with a dangling 8444 forward.
+	WebServices WebServices
 }
 
 // Pipeline seams. Production uses the real helpers; tests substitute recorders
@@ -55,6 +73,8 @@ var (
 	startHAProxy   = net.StartHAProxy
 	startRegistry  = net.StartRegistry
 	startQEMU      = vm.StartQEMU
+	startWebPipe   = webpipe.Start
+	stopWebPipe    = webpipe.StopPort
 	waitSSH        = guest.WaitSSH
 	mountWorkdir   = guest.MountWorkdir
 	configureVMEnv = guest.ConfigureVMEnv
@@ -112,7 +132,7 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 	spawned := false
 	fail := func(err error) error {
 		if spawned {
-			StopAll(p, st.Logf)
+			StopAll(p, ports, st.Logf)
 		}
 		return err
 	}
@@ -128,9 +148,20 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 		return fail(err)
 	}
 
+	// The web add-on (spec §6): the host containers must be live BEFORE the
+	// VM boots (the guest agents reach the pipe through the 8444 guestfwd),
+	// and the per-slot listener must own its port before qemu's guestfwd
+	// points at it. Both failures unwind through fail() like any other —
+	// fail-closed, the docker-absent sentence reaching the job verbatim.
+	if sb.Settings.Addons["web"].Enabled {
+		if err := ensureWebBoot(sb, st, p, ports, emit); err != nil {
+			return fail(err)
+		}
+	}
+
 	// Network's single composed hook starts the host proxy for `sites` mode
 	// and installs (or tears down) the in-VM firewall after SSH is up.
-	if err := startQEMU(p, vm.QEMUArgv(p, ports, qemuConfig(sb, st.Cfg, restrict))); err != nil {
+	if err := startQEMU(p, vm.QEMUArgv(p, ports, qemuConfig(sb, st.Cfg, restrict, ports))); err != nil {
 		return fail(err)
 	}
 	if st.Guest == nil {
@@ -170,6 +201,38 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 		}
 	}
 	return nil
+}
+
+// webEnsureTimeout bounds one boot's container convergence. The first web-on
+// boot pulls ~400 MB (the digest-pinned SearXNG image), and bootMu already
+// serializes boots, so the budget is generous — a wedged pull unbounded would
+// hold every later boot too. It is a var so hang tests can shrink it.
+var webEnsureTimeout = 10 * time.Minute
+
+// ensureWebBoot converges the host web containers (Manager.Ensure, logged
+// "Ensuring web services..." first) and then starts this slot's webpipe
+// listener. The upstream URLs are built from the Manager's ports so the pipe
+// always faces the ports the containers are published on. Errors return
+// verbatim for the fail() unwind.
+func ensureWebBoot(sb *sandbox.Sandbox, st RunState, p sandbox.Paths, ports sandbox.Ports, emit func(string)) error {
+	if st.WebServices == nil {
+		return errors.New("the web add-on is on, but this server has no web services manager to run the containers")
+	}
+	emit("Ensuring web services...")
+	ctx, cancel := context.WithTimeout(context.Background(), webEnsureTimeout)
+	defer cancel()
+	if err := st.WebServices.Ensure(ctx); err != nil {
+		return err
+	}
+	svc := st.WebServices.Ports()
+	return startWebPipe(p, ports, webpipe.Config{
+		SearxngURL:  fmt.Sprintf("http://127.0.0.1:%d", svc.Searxng),
+		TorProxyURL: fmt.Sprintf("socks5h://127.0.0.1:%d", svc.Tor),
+		ReaderURL:   fmt.Sprintf("http://127.0.0.1:%d", svc.Reader),
+		Mode:        sb.Settings.NetworkMode,
+		Domains:     sb.Settings.Domains,
+		Logf:        st.Logf,
+	}, st.Logf)
 }
 
 // SyncAddonsForBoot stages the Docker add-on's selected images into the
@@ -255,7 +318,7 @@ func llmPort(cfg *config.ServerConfig) int {
 	return 8080
 }
 
-func qemuConfig(sb *sandbox.Sandbox, cfg *config.ServerConfig, restrict bool) vm.RunConfig {
+func qemuConfig(sb *sandbox.Sandbox, cfg *config.ServerConfig, restrict bool, ports sandbox.Ports) vm.RunConfig {
 	name := "agent-sandbox"
 	if sb != nil && sb.ID != "" {
 		name += "-" + sb.ID
@@ -276,19 +339,32 @@ func qemuConfig(sb *sandbox.Sandbox, cfg *config.ServerConfig, restrict bool) vm
 	if accel != "kvm" {
 		cpu = "max"
 	}
+	// The web add-on's 8444 guestfwd is conditional: off means the netdev is
+	// byte-identical to the pre-web fixture (pinned by TestQEMUArgvFixture).
+	webPipe := 0
+	if sb != nil && sb.Settings.Addons["web"].Enabled {
+		webPipe = ports.WebPipe
+	}
 	return vm.RunConfig{
 		VMName: name, Memory: memory, Threads: threads,
-		Accel: accel, CPUModel: cpu, Restrict: restrict,
+		Accel: accel, CPUModel: cpu, Restrict: restrict, WebPipe: webPipe,
 	}
 }
 
-// StopAll tears down every host daemon in bash stop_daemons order: host proxy
-// first, then all pidfiles, and finally the virtiofs socket.
-func StopAll(p Paths, logf func(string)) {
+// StopAll tears down every host daemon in bash stop_daemons order: the web
+// pipe listener first (it can only be reached while its VM's 8444 guestfwd
+// lives), then the host proxy, then all pidfiles, and finally the virtiofs
+// socket. The webpipe stop is unconditional on the add-on: StopPort answers
+// false when the slot has no listener, and no log line claims a stop that
+// never happened.
+func StopAll(p Paths, ports sandbox.Ports, logf func(string)) {
 	emit := func(line string) {
 		if logf != nil {
 			logf(line)
 		}
+	}
+	if stopWebPipe(ports.WebPipe) {
+		emit("Stopping web pipe...")
 	}
 	if _, err := os.Stat(p.HostProxyPID); err == nil {
 		emit("Stopping host_proxy...")
