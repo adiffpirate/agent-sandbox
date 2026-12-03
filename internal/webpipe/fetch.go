@@ -24,6 +24,16 @@ const (
 	readerCap  = 10 * time.Second
 )
 
+// The pinned browser identity every fetch leg presents (pinned by
+// TestFetchLegsSendBrowserIdentity). Real sites wall identity-less clients
+// — Wikimedia answers 403 to Go's default UA — and a stable consumer UA is
+// honest for this appliance while not fingerprinting the household.
+const (
+	fetchUserAgent  = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+	fetchAccept     = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+	fetchAcceptLang = "en-US,en;q=0.5"
+)
+
 // fetchResult is the success payload of /fetch: url/text/via always,
 // title only when known, stale only when the wayback leg answered.
 type fetchResult struct {
@@ -197,6 +207,9 @@ func (p *Pipe) doLeg(ctx context.Context, client *http.Client, rawURL string) ([
 	if err != nil {
 		return nil, 0, err
 	}
+	req.Header.Set("User-Agent", fetchUserAgent)
+	req.Header.Set("Accept", fetchAccept)
+	req.Header.Set("Accept-Language", fetchAcceptLang)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err

@@ -120,6 +120,46 @@ func TestLadderTorFailFallbackDirect(t *testing.T) {
 	}
 }
 
+// TestFetchLegsSendBrowserIdentity: the pipe is a consumer home server's
+// browser, and identity-less Go clients get walled in the real world —
+// Wikimedia answers 403 to the default "Go-http-client" UA and 200 to a
+// plain Firefox one (proven live when the real-model smoke found every
+// direct leg dying on the wikipedia portal). Every fetch leg therefore
+// presents the same pinned, honest browser headers: a stable consumer UA
+// (no unique fingerprint), a standard Accept set, and plain language
+// negotiation. The literal values are pinned on purpose: drift changes
+// which sites admit the pipe.
+func TestFetchLegsSendBrowserIdentity(t *testing.T) {
+	var gotUA, gotAccept, gotLang []string
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = append(gotUA, r.Header.Get("User-Agent"))
+		gotAccept = append(gotAccept, r.Header.Get("Accept"))
+		gotLang = append(gotLang, r.Header.Get("Accept-Language"))
+		fmt.Fprint(w, `<html><head><title>P</title></head><body><p>hello</p></body></html>`)
+	}))
+	t.Cleanup(page.Close)
+	reader, _ := fakeReader(t, "hello")
+
+	p := testPipe(Config{ReaderURL: reader.URL, Mode: "all"})
+	rec := serve(t, p, http.MethodPost, "/fetch", fmt.Sprintf(`{"url":%q}`, page.URL+"/x"))
+	m := decodeMap(t, rec)
+	if m["via"] != "direct" {
+		t.Fatalf("fetch did not take the direct leg: %v", m)
+	}
+	if len(gotUA) != 1 {
+		t.Fatalf("page saw %d requests, want 1", len(gotUA))
+	}
+	if gotUA[0] != fetchUserAgent || gotUA[0] == "" || strings.HasPrefix(gotUA[0], "Go-http-client") {
+		t.Errorf("leg UA = %q, want the pinned browser identity %q", gotUA[0], fetchUserAgent)
+	}
+	if gotAccept[0] != fetchAccept {
+		t.Errorf("leg Accept = %q, want %q", gotAccept[0], fetchAccept)
+	}
+	if gotLang[0] != fetchAcceptLang {
+		t.Errorf("leg Accept-Language = %q, want %q", gotLang[0], fetchAcceptLang)
+	}
+}
+
 // TestRedirectOffHostRefused pins the redirect rule: a cross-host 3xx is
 // refused with the fixed sentence and the redirect target is NEVER fetched;
 // same-host hops ride (up to 3), longer chains are refused too.
