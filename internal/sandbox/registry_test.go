@@ -261,14 +261,14 @@ func TestPathsFor(t *testing.T) {
 // cleanly, the field simply gone. This pin is that json tolerance.
 func TestAddonIgnoresStaleProviderRow(t *testing.T) {
 	var a Addon
-	if err := json.Unmarshal([]byte(`{"enabled":true,"provider":"tavily","images":["alpine:3.20"]}`), &a); err != nil {
+	if err := json.Unmarshal([]byte(`{"enabled":true,"provider":"legacy-row","images":["alpine:3.20"]}`), &a); err != nil {
 		t.Fatal(err)
 	}
 	if want := (Addon{Enabled: true, Images: []string{"alpine:3.20"}}); !reflect.DeepEqual(a, want) {
 		t.Fatalf("stale add-on row decoded as %+v, want %+v", a, want)
 	}
 	var s Settings
-	if err := json.Unmarshal([]byte(`{"addons":{"web":{"enabled":true,"provider":"tavily"}}}`), &s); err != nil {
+	if err := json.Unmarshal([]byte(`{"addons":{"web":{"enabled":true,"provider":"legacy-row"}}}`), &s); err != nil {
 		t.Fatal(err)
 	}
 	if want := (Addon{Enabled: true}); !reflect.DeepEqual(s.Addons["web"], want) {

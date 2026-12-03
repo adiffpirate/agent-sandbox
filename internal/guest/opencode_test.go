@@ -464,7 +464,7 @@ func TestWebfetchMCPPyTemplate(t *testing.T) {
 		}
 	}
 	for _, banned := range []string{
-		"api.tavily", "firecrawl", "X-Tavily", "PROVIDER", "EXTRACT_URL",
+		"legacy-api", "legacy-extract", "X-Legacy", "PROVIDER", "EXTRACT_URL",
 		"target_refusal", "ipaddress", "100.64.0.0/10",
 		webPipeURLMarker,
 	} {

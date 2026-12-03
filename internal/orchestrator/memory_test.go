@@ -45,9 +45,9 @@ func TestCanStartHeadroomBoundary(t *testing.T) {
 	}
 }
 
-// TestCanStartWebReserve: the web pipe's three pinned containers (--memory
-// caps 512+256+384) come straight off the 85% budget when the reserve is
-// passed. 4G alone fits in 6175*0.85=5248.75 with the 5248 reserve, and is
+// TestCanStartWebReserve: the reserve argument comes straight off the 85%
+// budget (the arithmetic seam; the api layer decides the value — 512 today).
+// 4G alone fits in 6175*0.85=5248.75 with a 1152 MB sample reserve, and is
 // refused one MB lower.
 func TestCanStartWebReserve(t *testing.T) {
 	if err := CanStart(nil, "4G", 6175, 1152); err != nil {

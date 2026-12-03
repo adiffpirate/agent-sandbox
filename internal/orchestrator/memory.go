@@ -27,11 +27,12 @@ func parseMemoryMB(value string) (int, error) {
 }
 
 // CanStart enforces the honest budget: the requested VM plus every currently
-// running VM must fit in 85% of MemAvailable MINUS webReserveMB — the host
-// memory the web pipe's three pinned containers claim at their --memory caps
-// (the caller passes 1152 when the starting sandbox or any running one has
-// the web add-on on, else 0). The refusal names the sandboxes the operator
-// would need to stop, as the panel's copy promises.
+// running VM must fit in 85% of MemAvailable MINUS webReserveMB — the web
+// pipe's host-global reservation (the api layer passes the 512 MB expected
+// steady RSS of the three pinned containers when this boot faces them cold,
+// else 0; their --memory caps stay the containers' own limits). The refusal
+// names the sandboxes the operator would need to stop, as the panel's copy
+// promises.
 func CanStart(running []*sandbox.Sandbox, want string, availMB int, webReserveMB int) error {
 	wantMB, err := parseMemoryMB(want)
 	if err != nil {

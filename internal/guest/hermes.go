@@ -206,8 +206,8 @@ const (
 const webPipeURLEnvText = webPipeURLEnvName + "=" + webPipeGuestURL + `\n`
 
 // HermesAsbPluginYAML is the plugin.yaml of the flat user plugin: kind
-// backend plus the web-provider declaration, no dependencies to install (the
-// plugin below is stdlib-only).
+// backend plus hermes' own web backend declaration, no dependencies to
+// install (the plugin below is stdlib-only).
 const HermesAsbPluginYAML = `name: asb
 version: 1.0.0
 description: "AgentSandbox web pipe — search + page read via the appliance's SearXNG/reader services."

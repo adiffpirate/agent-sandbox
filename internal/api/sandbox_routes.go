@@ -222,10 +222,11 @@ func (s *sandboxService) bootJob(sb *sandbox.Sandbox, j *jobs.Job, st orchestrat
 		}
 		// The sandbox being (re)started is excluded: its old VM is being
 		// stopped or is about to fail ErrAlreadyRunning, so it adds no new
-		// demand. The web pipe's three pinned containers (512+256+384 MB at
-		// their --memory caps) come off the same budget whenever the starting
-		// sandbox or any RUNNING one has the web add-on on: they are shared,
-		// so the appliance reserves them exactly once.
+		// demand. The web pipe's shared containers (steady RSS ~512 MB at
+		// their expected sizes; the 512+256+384 MB --memory caps stay the
+		// containers' own limits) come off the same budget ONLY when this
+		// boot faces them cold — with a running web box they are already
+		// up and their RSS is already out of MemAvailable.
 		running := s.runningSandboxesExcept(sb.ID)
 		reserve := 0
 		if webReserveNeeded(sb, running) {
@@ -262,24 +263,32 @@ func (s *sandboxService) runningSandboxesExcept(id string) []*sandbox.Sandbox {
 }
 
 // webContainerReserveMB is the boot-time host memory reservation for the web
-// pipe's three pinned containers: their --memory caps are 512 (searxng) +
-// 256 (tor) + 384 (reader). One reservation covers every web box — the
-// containers are host-global.
-const webContainerReserveMB = 512 + 256 + 384
+// pipe's three pinned containers. It is deliberately NOT the sum of their
+// --memory caps (512+256+384=1152 MB — those caps stay as the containers' own
+// hard limits): it is their EXPECTED STEADY RSS, ~512 MB (searxng ~400 +
+// tor ~60 + reader ~30). Charging the caps would refuse boots the host can
+// actually afford; charging nothing would boot a VM over the containers'
+// real footprint. One reservation covers every web box — the containers are
+// host-global.
+const webContainerReserveMB = 512
 
 // webReserveNeeded reports whether the boot budget must carry the web
-// containers: true when the starting sandbox or any running one has the
-// web add-on switched on.
+// containers: only when the starting sandbox has the web add-on on AND no
+// RUNNING (pidfile-alive) sandbox has it. A running web box means the
+// containers are already up — their RSS is already spent out of
+// MemAvailable, so paying the reserve again would double-charge the same
+// megabytes (and the last-web-box stop reap guarantees a non-running web
+// row really does face cold containers).
 func webReserveNeeded(starting *sandbox.Sandbox, running []*sandbox.Sandbox) bool {
-	if starting != nil && starting.Settings.Addons["web"].Enabled {
-		return true
+	if starting == nil || !starting.Settings.Addons["web"].Enabled {
+		return false
 	}
 	for _, sb := range running {
 		if sb != nil && sb.Settings.Addons["web"].Enabled {
-			return true
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // webStopTimeout bounds the best-effort container reap. docker stop waits per

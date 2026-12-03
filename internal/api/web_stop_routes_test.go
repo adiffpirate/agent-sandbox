@@ -177,16 +177,21 @@ func TestStopWebReapSkippedWhileWebBootInFlight(t *testing.T) {
 	}
 }
 
-// TestStartMemoryWebReserve: the boot memory budget pays for the web pipe's
-// containers (512+256+384=1152 MB) when the starting sandbox OR any RUNNING
-// sandbox has the web add-on on — and only then.
+// TestStartMemoryWebReserve: the boot memory budget pays the web pipe's
+// steady-RSS reserve (512 MB: searxng ~400 + tor ~60 + reader ~30 — NOT the
+// 512+256+384=1152 MB of --memory caps, which stay as the containers' own
+// limits) ONLY while no RUNNING (pidfile-alive) web-on sandbox exists. With
+// one running, the containers are already up and their RSS is already spent
+// out of MemAvailable, so charging the reserve again double-counts it.
 func TestStartMemoryWebReserve(t *testing.T) {
 	svc, h, ops, dir := newTestService(t)
 	webBox := createWebBox(t, svc, "Web Box", true)
 	plainBox := createWebBox(t, svc, "Plain Box", false)
+	webBox2 := createWebBox(t, svc, "Web Box Two", true)
 
-	// Starting web-on 4G box alone: 4096+1152 does not fit in 6000*0.85=5100.
-	ops.memMB = 6000
+	// Starting a cold web-on 4G box (no running web box, containers would be
+	// cold): 4096+512 does not fit in 5421*0.85-512=4095.85.
+	ops.memMB = 5421
 	snap := startViaRoute(t, svc, h, webBox)
 	if snap.Status != jobs.StatusError || !strings.Contains(snap.Error, "not enough free memory") {
 		t.Fatalf("web-reserve refusal job = %#v", snap)
@@ -195,31 +200,35 @@ func TestStartMemoryWebReserve(t *testing.T) {
 		t.Errorf("refused boot ran the VM %d times", ops.runs)
 	}
 
-	// (4096+1152)/0.85 = 6174.12, so 6175 MB is the first host that fits it.
-	ops.memMB = 6175
+	// (4096+512)/0.85 = 5421.18, so 5422 MB is the first host that fits it.
+	ops.memMB = 5422
 	if snap = startViaRoute(t, svc, h, webBox); snap.Status != jobs.StatusDone {
 		t.Fatalf("web boot job = %#v", snap)
 	}
 
-	// A running web box reserves the containers for everyone else's boot:
-	// 4G+4G fit in 10576*0.85 without the reserve, but not with it.
-	ops.memMB = 10576
+	// With a RUNNING web box the containers already live inside
+	// MemAvailable: a plain boot pays ONLY the second VM. 4G+4G fit in
+	// 10239*0.85=8703.15 but 4G+4G+512 would not (8704 > 8703.15), so this
+	// pin fails under the old cap-sum model.
+	ops.memMB = 10239
 	ops.runningDirs[sandbox.PathsFor(dir, webBox.ID).Dir] = true
-	snap = startViaRoute(t, svc, h, plainBox)
-	if snap.Status != jobs.StatusError || !strings.Contains(snap.Error, "not enough free memory") {
-		t.Fatalf("running-web-box refusal job = %#v", snap)
+	if snap = startViaRoute(t, svc, h, plainBox); snap.Status != jobs.StatusDone {
+		t.Fatalf("boot next to a running web box = %#v, want the containers NOT double-charged", snap)
 	}
 
-	// Neither sandbox is web-on, so the same host sizes the plain pair.
-	wb, err := svc.reg.Get(webBox.ID)
-	if err != nil {
-		t.Fatal(err)
+	// Same no-double-charge truth for a SECOND web-on boot while the first
+	// web box runs: the shared containers are already up, so only the VM
+	// comes off the budget (this boot passes at 10239 and would refuse with
+	// any reserve: 8192+512 > 8703.15).
+	if snap = startViaRoute(t, svc, h, webBox2); snap.Status != jobs.StatusDone {
+		t.Fatalf("second web-on boot beside a running web box = %#v", snap)
 	}
-	wb.Settings.Addons = nil
-	if err := svc.reg.Update(wb); err != nil {
-		t.Fatal(err)
-	}
-	if snap = startViaRoute(t, svc, h, plainBox); snap.Status != jobs.StatusDone {
-		t.Fatalf("web-off pair boot job = %#v", snap)
+
+	// And at the cold edge the running web box alone does not carry the
+	// plain pair: 4G+4G need 9638 (8192/0.85=9637.6), not 9637.
+	ops.memMB = 9637
+	snap = startViaRoute(t, svc, h, plainBox)
+	if snap.Status != jobs.StatusError || !strings.Contains(snap.Error, "not enough free memory") {
+		t.Fatalf("plain pair below its own VM floor job = %#v, want a VM-memory refusal", snap)
 	}
 }

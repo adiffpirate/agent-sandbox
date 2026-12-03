@@ -97,6 +97,7 @@ type portFamily struct {
 	AgentVM   int `json:"agentVM"`
 	Registry  int `json:"registry"`
 	HostProxy int `json:"hostProxy"`
+	WebPipe   int `json:"webPipe"`
 }
 
 type liveSandbox struct {
@@ -276,9 +277,9 @@ func newClient(withCookie bool) *http.Client {
 }
 
 func reservePort() (int, error) {
-	reserved := map[int]bool{8080: true}
+	reserved := map[int]bool{8080: true, 8888: true, 9050: true, 8081: true}
 	for slot := 0; slot < 10; slot++ {
-		for _, base := range []int{2222, 11434, 9090, 19090, 5000, 14000} {
+		for _, base := range []int{2222, 11434, 9090, 19090, 5000, 14000, 15000} {
 			reserved[base+slot*10] = true
 		}
 	}
@@ -521,8 +522,8 @@ func createSandboxWithJob(t *testing.T, opts sandboxOptions) (liveSandbox, jobSn
 	decodeOK(t, code, raw, &resp)
 	// Host hygiene per sandbox: register the port audit BEFORE the stop+
 	// delete cleanup so LIFO ordering runs the cleanup first and then proves
-	// this sandbox's six ports are bindable again — even when the scenario
-	// itself failed early.
+	// this sandbox's seven ports (webpipe included) are bindable again — even
+	// when the scenario itself failed early.
 	t.Cleanup(func() { assertPortsFree(t, resp.Sandbox) })
 	t.Cleanup(func() { cleanupSandbox(t, resp.Sandbox.ID) })
 	return resp.Sandbox, resp.Job
@@ -740,6 +741,7 @@ func portFamilyMap(p portFamily) map[string]int {
 	return map[string]int{
 		"ssh": p.SSH, "llmProxy": p.LLMProxy, "agentWeb": p.AgentWeb,
 		"agentVM": p.AgentVM, "registry": p.Registry, "hostProxy": p.HostProxy,
+		"webPipe": p.WebPipe,
 	}
 }
 
@@ -772,9 +774,9 @@ func assertPortsFree(t *testing.T, sb liveSandbox) {
 	}
 }
 
-// busySlotPorts probes all six port families of every registry slot (0..9)
-// and returns one description per busy port. The co-resident bash VM holds
-// none of these ports (see the live matrix's environment facts).
+// busySlotPorts reports one description per busy port of every registry
+// slot's full port family (0..9), webpipe included. The co-resident bash VM
+// holds none of these ports (see the live matrix's environment facts).
 func busySlotPorts() []string {
 	var busy []string
 	for slot := 0; slot < 10; slot++ {
@@ -782,6 +784,7 @@ func busySlotPorts() []string {
 		for _, problem := range busyPorts(portFamilyMap(portFamily{
 			SSH: p.SSH, LLMProxy: p.LLMProxy, AgentWeb: p.AgentWeb,
 			AgentVM: p.AgentVM, Registry: p.Registry, HostProxy: p.HostProxy,
+			WebPipe: p.WebPipe,
 		})) {
 			busy = append(busy, fmt.Sprintf("slot %d %s", slot, problem))
 		}

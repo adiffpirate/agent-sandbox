@@ -110,7 +110,8 @@ recognises it, says so, and asks for that one rebuild.
   agent made for software development*; Hermes: *a general-purpose agent for
   chat, writing, questions and everyday tasks*), Internet
   (*Nothing but the model* / *Only these sites* / *Everything*), Sizing
-  (Standard 4 GB / Large 8 GB) + model, Add-ons (Docker, off by default).
+  (Standard 4 GB / Large 8 GB) + model, Add-ons (Docker, Web browse — each
+  off by default).
   Creating runs as a live job and lands on the sandbox's card.
 - **Open assistant** — on a running card, one filled button; it opens the
   agent's own web UI (sign in with that sandbox's agent password, revealed
@@ -215,11 +216,26 @@ installed service).
   home-network address (a LAN name, or DDNS to a CGNAT address) is
   unsupported: the whitelist proxy refuses private and CGNAT addresses, so
   the sandbox never reaches your LAN. Your other devices stay invisible to
-  it.
-- **What does a web browse provider see?** The search text and your home IP
-  go to the provider you chose — keyless means no account is attached. The
-  sandbox itself reaches only that provider's address plus whatever sites
-  you whitelist.
+  it. The web browse pipe enforces the same rule on its own fetches
+  (refused private address — the guard runs before any network call), so
+  the add-on cannot reach your LAN either.
+- **What does web browse send, and who sees it?** Search text leaves from
+  your own machine: the sandbox asks its web pipe, and the pipe runs the
+  search through **your** self-hosted SearXNG instance (a pinned container
+  on this server). The engines see that instance — your home IP — and
+  nothing else about you: no accounts, no cookies, no profile. Page reads
+  are fetched by the appliance itself, not by the sandbox: the pipe tries
+  Tor first, then a direct fetch, then a public archive copy. And a box
+  only ever reads pages that showed up in its **own** searches, or sites
+  you whitelisted for it.
+- **How web browse works** — the whole loop, in three steps:
+  - **Search:** the assistant's search tool hits the sandbox's own pipe;
+    your SearXNG answers with titles, URLs and snippets.
+  - **Results:** those URLs are the box's short-lived "recently searched"
+    set — this is what makes a later read legal.
+  - **Read:** the read tool asks the pipe for one of those URLs (or a
+    whitelisted site); the pipe admits it, fetches it Tor-first through
+    its own guarded ladder, and hands the assistant the page text.
 
 ## Hardening (parity with the bash-era guarantees — all enforced by the Go daemon)
 
