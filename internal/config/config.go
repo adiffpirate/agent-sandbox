@@ -24,7 +24,12 @@ type ServerConfig struct {
 	ExtraPackages  []string `json:"extra_packages"`
 	BuildTimeout   int      `json:"build_timeout"`
 	// The web pipe (internal/webservices) publishes these host-global ports
-	// on 127.0.0.1 only; serve collision-checks them at boot.
+	// on 127.0.0.1 only. Boot deliberately does NOT collision-check them:
+	// the pipe's own asb-* containers (restart unless-stopped) own these
+	// ports across host and daemon restarts — that is the expected steady
+	// state, and Manager.Ensure tolerates it (it re-adopts or recreates the
+	// containers). Third-party clashes and docker-absent fail closed at
+	// sandbox boot, where Ensure reports them honestly.
 	SearxngPort  int `json:"searxng_port"`
 	TorSocksPort int `json:"tor_socks_port"`
 	ReaderPort   int `json:"reader_port"`

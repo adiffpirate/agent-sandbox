@@ -34,7 +34,11 @@ const wantSettingsTmpl = "use_default_settings: true\n" +
 	"    - html\n" +
 	"    - json\n"
 
-const inspectStatusArg = "{{.State.Status}}"
+// inspectArg is the single probe the Manager reads a container with: status
+// plus the published-port spec, so one inspect answers both questions the
+// convergence logic needs (R7: the published host port is baked in at
+// create, and a config change means the container must be recreated).
+const inspectArg = "{{.State.Status}}|{{json .HostConfig.PortBindings}}"
 
 func fixtureAsset(t *testing.T, name string) []byte {
 	t.Helper()
@@ -45,18 +49,26 @@ func fixtureAsset(t *testing.T, name string) []byte {
 	return data
 }
 
+// fakeContainer is one container the fake docker believes in: its status and
+// the -p publish it was created with.
+type fakeContainer struct {
+	status        string
+	hostPort      int // published 127.0.0.1 host port
+	containerPort int // container-side port of the publish
+}
+
 // fakeCLI records every docker argv and simulates the verbs the Manager
-// issues: inspect, run, start, stop, images, build, ps.
+// issues: inspect, run, start, stop, rm, images, build, ps.
 type fakeCLI struct {
-	calls  [][]string
-	avail  error
-	states map[string]string // container name -> status; absent name = missing
-	images map[string]bool   // image tag -> built
-	failOn func(args []string) (string, error)
+	calls      [][]string
+	avail      error
+	containers map[string]*fakeContainer // absent name = missing
+	images     map[string]bool           // image tag -> built
+	failOn     func(args []string) (string, error)
 }
 
 func newFake() *fakeCLI {
-	return &fakeCLI{states: map[string]string{}, images: map[string]bool{}}
+	return &fakeCLI{containers: map[string]*fakeContainer{}, images: map[string]bool{}}
 }
 
 func (f *fakeCLI) Available() error { return f.avail }
@@ -71,23 +83,41 @@ func (f *fakeCLI) Run(_ context.Context, args ...string) (string, error) {
 	switch args[0] {
 	case "inspect":
 		name := args[3]
-		if st, ok := f.states[name]; ok {
-			return st + "\n", nil
+		c, ok := f.containers[name]
+		if !ok {
+			return "Error: No such object: " + name + "\n", errors.New("exit status 1")
 		}
-		return "Error: No such object: " + name + "\n", errors.New("exit status 1")
+		if c.containerPort == 0 { // created without a publish
+			return c.status + "|null\n", nil
+		}
+		return fmt.Sprintf("%s|{%q:[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"%d\"}]}\n",
+			c.status, fmt.Sprintf("%d/tcp", c.containerPort), c.hostPort), nil
 	case "run":
 		name := args[3] // run -d --name <name> ...
-		f.states[name] = "running"
+		c := &fakeContainer{status: "running"}
+		for i, a := range args {
+			if a == "-p" && i+1 < len(args) {
+				fmt.Sscanf(args[i+1], "127.0.0.1:%d:%d", &c.hostPort, &c.containerPort)
+			}
+		}
+		f.containers[name] = c
 		return "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", nil
 	case "start":
-		f.states[args[1]] = "running"
+		f.containers[args[1]].status = "running"
 		return "", nil
 	case "stop":
-		if _, ok := f.states[args[1]]; !ok {
+		c, ok := f.containers[args[1]]
+		if !ok {
 			return "Error: No such container: " + args[1] + "\n", errors.New("exit status 1")
 		}
-		f.states[args[1]] = "exited"
+		c.status = "exited"
 		return args[1] + "\n", nil
+	case "rm":
+		if _, ok := f.containers[args[2]]; !ok {
+			return "Error: No such container: " + args[2] + "\n", errors.New("exit status 1")
+		}
+		delete(f.containers, args[2])
+		return args[2] + "\n", nil
 	case "images":
 		if tag := args[3]; f.images[tag] {
 			return tag + "\n", nil
@@ -99,8 +129,8 @@ func (f *fakeCLI) Run(_ context.Context, args ...string) (string, error) {
 	case "ps":
 		var b strings.Builder
 		for _, name := range []string{SearxngName, TorName, ReaderName} {
-			if st, ok := f.states[name]; ok {
-				fmt.Fprintf(&b, "%s\t%s\t%s\n", name, st, imageForTest(name))
+			if c, ok := f.containers[name]; ok {
+				fmt.Fprintf(&b, "%s\t%s\t%s\n", name, c.status, imageForTest(name))
 			}
 		}
 		return b.String(), nil
@@ -145,7 +175,7 @@ func TestEnsureCreatesMissingContainers(t *testing.T) {
 
 	ws := filepath.Join(dir, "web-service")
 	want := [][]string{
-		{"inspect", "--format", inspectStatusArg, SearxngName},
+		{"inspect", "--format", inspectArg, SearxngName},
 		{"run", "-d", "--name", SearxngName,
 			"--restart", "unless-stopped",
 			"--memory", "512m",
@@ -158,7 +188,7 @@ func TestEnsureCreatesMissingContainers(t *testing.T) {
 			SearxngImage},
 		{"images", "--format", "{{.Repository}}:{{.Tag}}", "asb/tor:" + WebImageTag},
 		{"build", "-t", "asb/tor:" + WebImageTag, ws + "/build/tor"},
-		{"inspect", "--format", inspectStatusArg, TorName},
+		{"inspect", "--format", inspectArg, TorName},
 		{"run", "-d", "--name", TorName,
 			"--restart", "unless-stopped",
 			"--memory", "256m",
@@ -172,7 +202,7 @@ func TestEnsureCreatesMissingContainers(t *testing.T) {
 			"asb/tor:" + WebImageTag},
 		{"images", "--format", "{{.Repository}}:{{.Tag}}", "asb/reader:" + WebImageTag},
 		{"build", "-t", "asb/reader:" + WebImageTag, ws + "/build/reader"},
-		{"inspect", "--format", inspectStatusArg, ReaderName},
+		{"inspect", "--format", inspectArg, ReaderName},
 		{"run", "-d", "--name", ReaderName,
 			"--restart", "unless-stopped",
 			"--memory", "384m",
@@ -235,15 +265,15 @@ func pinBuildContext(t *testing.T, ws string) {
 // container is untouched, an exited one is started, and a second Ensure over
 // a converged pipe issues no run/start/build calls at all.
 func TestEnsureIdempotentStates(t *testing.T) {
-	inspect := func(name string) []string { return []string{"inspect", "--format", inspectStatusArg, name} }
+	inspect := func(name string) []string { return []string{"inspect", "--format", inspectArg, name} }
 	start := func(name string) []string { return []string{"start", name} }
 	images := func(tag string) []string { return []string{"images", "--format", "{{.Repository}}:{{.Tag}}", tag} }
 
 	t.Run("running", func(t *testing.T) {
 		fake := newFake()
-		for _, n := range []string{SearxngName, TorName, ReaderName} {
-			fake.states[n] = "running"
-		}
+		putContainer(fake, SearxngName, "running", 8888, 8080)
+		putContainer(fake, TorName, "running", 9050, 9050)
+		putContainer(fake, ReaderName, "running", 8081, 8081)
 		fake.images["asb/tor:"+WebImageTag] = true
 		fake.images["asb/reader:"+WebImageTag] = true
 		m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
@@ -265,9 +295,9 @@ func TestEnsureIdempotentStates(t *testing.T) {
 
 	t.Run("exited", func(t *testing.T) {
 		fake := newFake()
-		for _, n := range []string{SearxngName, TorName, ReaderName} {
-			fake.states[n] = "exited"
-		}
+		putContainer(fake, SearxngName, "exited", 8888, 8080)
+		putContainer(fake, TorName, "exited", 9050, 9050)
+		putContainer(fake, ReaderName, "exited", 8081, 8081)
 		fake.images["asb/tor:"+WebImageTag] = true
 		fake.images["asb/reader:"+WebImageTag] = true
 		m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
@@ -309,6 +339,79 @@ func TestEnsureIdempotentStates(t *testing.T) {
 			t.Errorf("second Ensure built %d images, want 0", n)
 		}
 	})
+}
+
+// putContainer seeds the fake with one container and its published port.
+func putContainer(f *fakeCLI, name, status string, hostPort, containerPort int) {
+	f.containers[name] = &fakeContainer{status: status, hostPort: hostPort, containerPort: containerPort}
+}
+
+// TestEnsureRecreatesOnHostPortChange (R7): the published host port is baked
+// into the container at create, so a config change means the existing
+// container can never satisfy the config. A running container on the WRONG
+// published port is rm -f'd and re-created with the new port; a container
+// (running or exited) already on the configured port is left alone or just
+// started.
+func TestEnsureRecreatesOnHostPortChange(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFake()
+	fake.images["asb/tor:"+WebImageTag] = true
+	fake.images["asb/reader:"+WebImageTag] = true
+	putContainer(fake, SearxngName, "running", 9999, 8080) // wrong host port, running
+	putContainer(fake, TorName, "exited", 9050, 9050)      // right port, just stopped
+	putContainer(fake, ReaderName, "exited", 7777, 8081)   // wrong host port, exited
+	m := New(dir, Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
+	m.cli = fake
+
+	if err := m.Ensure(context.Background()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	ws := filepath.Join(dir, "web-service")
+	want := [][]string{
+		{"inspect", "--format", inspectArg, SearxngName},
+		{"rm", "-f", SearxngName},
+		{"run", "-d", "--name", SearxngName,
+			"--restart", "unless-stopped",
+			"--memory", "512m",
+			"--cap-drop", "ALL",
+			"--security-opt", "no-new-privileges",
+			"--read-only",
+			"--tmpfs", "/tmp", "--tmpfs", "/var/cache/searxng", "--tmpfs", "/run",
+			"-v", ws + "/settings.yml:/etc/searxng/settings.yml:ro",
+			"-p", "127.0.0.1:8888:8080",
+			SearxngImage},
+		{"images", "--format", "{{.Repository}}:{{.Tag}}", "asb/tor:" + WebImageTag},
+		{"inspect", "--format", inspectArg, TorName},
+		{"start", TorName},
+		{"images", "--format", "{{.Repository}}:{{.Tag}}", "asb/reader:" + WebImageTag},
+		{"inspect", "--format", inspectArg, ReaderName},
+		{"rm", "-f", ReaderName},
+		{"run", "-d", "--name", ReaderName,
+			"--restart", "unless-stopped",
+			"--memory", "384m",
+			"--cap-drop", "ALL",
+			"--security-opt", "no-new-privileges",
+			"--read-only",
+			"--tmpfs", "/tmp", "--tmpfs", "/run",
+			"-p", "127.0.0.1:8081:8081",
+			"asb/reader:" + WebImageTag},
+	}
+	if !reflect.DeepEqual(fake.calls, want) {
+		t.Fatalf("port-change Ensure mismatch:\n got (%d calls): %v\nwant (%d calls): %v",
+			len(fake.calls), fake.calls, len(want), want)
+	}
+
+	// A third Ensure converges: nothing left to recreate.
+	fake.calls = nil
+	if err := m.Ensure(context.Background()); err != nil {
+		t.Fatalf("Ensure after recreate: %v", err)
+	}
+	if n := len(callsWhere(fake, "rm")); n != 0 {
+		t.Errorf("Ensure after recreate issued %d rm calls, want 0", n)
+	}
+	if n := len(callsWhere(fake, "run")); n != 0 {
+		t.Errorf("Ensure after recreate issued %d run calls, want 0", n)
+	}
 }
 
 // TestEnsureFailsClosedWhenDockerAbsent: Available's honest daemon sentence
@@ -393,8 +496,8 @@ func TestSettingsYAMLPersistsSecret(t *testing.T) {
 // only for running ones; exited and missing containers are left alone.
 func TestStopSkipsNotRunning(t *testing.T) {
 	fake := newFake()
-	fake.states[SearxngName] = "running"
-	fake.states[TorName] = "exited"
+	putContainer(fake, SearxngName, "running", 8888, 8080)
+	putContainer(fake, TorName, "exited", 9050, 9050)
 	// asb-reader absent on purpose
 	m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
 	m.cli = fake
@@ -403,10 +506,10 @@ func TestStopSkipsNotRunning(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 	want := [][]string{
-		{"inspect", "--format", inspectStatusArg, SearxngName},
+		{"inspect", "--format", inspectArg, SearxngName},
 		{"stop", SearxngName},
-		{"inspect", "--format", inspectStatusArg, TorName},
-		{"inspect", "--format", inspectStatusArg, ReaderName},
+		{"inspect", "--format", inspectArg, TorName},
+		{"inspect", "--format", inspectArg, ReaderName},
 	}
 	if !reflect.DeepEqual(fake.calls, want) {
 		t.Errorf("Stop calls = %v, want %v", fake.calls, want)
@@ -455,8 +558,8 @@ func TestMiniImageBuiltWhenAbsent(t *testing.T) {
 // "absent" row for a service with no container.
 func TestStatusReportsAllThreeServices(t *testing.T) {
 	fake := newFake()
-	fake.states[TorName] = "running"
-	fake.states[ReaderName] = "exited"
+	putContainer(fake, TorName, "running", 9050, 9050)
+	putContainer(fake, ReaderName, "exited", 8081, 8081)
 	m := New(t.TempDir(), Ports{Searxng: 8888, Tor: 9050, Reader: 8081})
 	m.cli = fake
 

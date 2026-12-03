@@ -10,10 +10,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/adiffpirate/agent-sandbox/internal/fsutil"
@@ -106,8 +108,9 @@ func (m *Manager) buildCtx(dirName string) string { return filepath.Join(m.webDi
 // writes the pinned service files (reusing the generated secret), and brings
 // each service up — searxng first (digest-pinned, nothing to build), then
 // each mini-image is built from the embedded assets if absent before its
-// container is created. It is idempotent: running containers are left alone,
-// exited ones are started, and existing images are never rebuilt.
+// container is created. It is idempotent: containers already on the
+// configured host port are left alone or started, ones published elsewhere
+// are re-created, and existing images are never rebuilt.
 func (m *Manager) Ensure(ctx context.Context) error {
 	// (0) Fail closed before touching the filesystem. The daemon sentence
 	// Available carries is the honest one API layers will pass through.
@@ -133,28 +136,73 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	// (2) SearXNG first; then build-then-run for each mini-image, since a
 	// missing local build tag can only mean "not built yet" — creating the
 	// container first would make docker try (and fail) to pull it.
-	if err := m.ensureContainer(ctx, m.searxngRun(), SearxngName); err != nil {
+	if err := m.ensureContainer(ctx, m.searxngRun(), SearxngName, 8080, m.ports.Searxng); err != nil {
 		return err
 	}
 	if err := m.ensureImage(ctx, torImage(), "tor"); err != nil {
 		return err
 	}
-	if err := m.ensureContainer(ctx, m.torRun(), TorName); err != nil {
+	if err := m.ensureContainer(ctx, m.torRun(), TorName, 9050, m.ports.Tor); err != nil {
 		return err
 	}
 	if err := m.ensureImage(ctx, readerImage(), "reader"); err != nil {
 		return err
 	}
-	return m.ensureContainer(ctx, m.readerRun(), ReaderName)
+	return m.ensureContainer(ctx, m.readerRun(), ReaderName, 8081, m.ports.Reader)
 }
 
-// ensureContainer converges one service on "running": live containers are
-// untouched, stopped ones are started, and a missing one is created with the
-// pinned run argv. Only the CLI's own "no such object/container" answer
+// inspectProbe is the one container probe the manager issues: status plus
+// the published-port spec (json of HostConfig.PortBindings, "null" when the
+// container has no -p publish), so a single inspect answers both questions
+// convergence needs.
+const inspectProbe = "{{.State.Status}}|{{json .HostConfig.PortBindings}}"
+
+// portBinding is one entry of HostConfig.PortBindings' json form, e.g.
+// {"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"8888"}]}.
+type portBinding struct {
+	HostIp   string `json:"HostIp"`
+	HostPort string `json:"HostPort"`
+}
+
+type portBindings map[string][]portBinding
+
+// parseInspect splits an inspectProbe reply into the status word and the
+// published-port spec (nil when nothing is published).
+func parseInspect(out string) (string, portBindings, error) {
+	status, rest, ok := strings.Cut(strings.TrimSpace(out), "|")
+	if status == "" || !ok {
+		return "", nil, fmt.Errorf("unexpected inspect output %q", out)
+	}
+	if rest == "" || rest == "null" {
+		return status, nil, nil
+	}
+	var pb portBindings
+	if err := json.Unmarshal([]byte(rest), &pb); err != nil {
+		return "", nil, fmt.Errorf("unexpected inspect output %q: %w", out, err)
+	}
+	return status, pb, nil
+}
+
+// publishedHost returns the host port published for containerPort, if any.
+func publishedHost(pb portBindings, containerPort int) (string, bool) {
+	bindings := pb[fmt.Sprintf("%d/tcp", containerPort)]
+	if len(bindings) == 0 || bindings[0].HostPort == "" {
+		return "", false
+	}
+	return bindings[0].HostPort, true
+}
+
+// ensureContainer converges one service on "running at the configured host
+// port": live containers on the right port are untouched, stopped ones on
+// the right port are started, a missing one is created with the pinned run
+// argv, and one whose published host port differs from the config is
+// removed and re-created — the publish is baked in at create time, so no
+// start can ever fix it (a stray container without the publish lands in the
+// same recreate path). Only the CLI's own "no such object/container" answer
 // counts as missing; any other inspect failure is returned, so the manager
 // never creates a duplicate container behind the daemon's back.
-func (m *Manager) ensureContainer(ctx context.Context, runArgs []string, name string) error {
-	out, err := m.cli.Run(ctx, "inspect", "--format", "{{.State.Status}}", name)
+func (m *Manager) ensureContainer(ctx context.Context, runArgs []string, name string, containerPort, hostPort int) error {
+	out, err := m.cli.Run(ctx, "inspect", "--format", inspectProbe, name)
 	if err != nil {
 		if !missingContainerReply(out) {
 			return fmt.Errorf("inspect %s: %w", name, err)
@@ -164,15 +212,33 @@ func (m *Manager) ensureContainer(ctx context.Context, runArgs []string, name st
 		}
 		return nil
 	}
-	switch statusLine(out) {
-	case "running":
-		return nil
-	default:
-		if _, err := m.cli.Run(ctx, "start", name); err != nil {
-			return fmt.Errorf("start %s: %w", name, err)
+	status, pb, err := parseInspect(out)
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", name, err)
+	}
+	if got, ok := publishedHost(pb, containerPort); !ok || got != strconv.Itoa(hostPort) {
+		if _, err := m.cli.Run(ctx, "rm", "-f", name); err != nil {
+			return fmt.Errorf("remove stale %s (published port %s, want %d): %w", name, portOrNone(got), hostPort, err)
+		}
+		if _, err := m.cli.Run(ctx, runArgs...); err != nil {
+			return fmt.Errorf("recreate %s: %w", name, err)
 		}
 		return nil
 	}
+	if status == "running" {
+		return nil
+	}
+	if _, err := m.cli.Run(ctx, "start", name); err != nil {
+		return fmt.Errorf("start %s: %w", name, err)
+	}
+	return nil
+}
+
+func portOrNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
 }
 
 // ensureImage makes sure the mini-image image exists, building it from the
@@ -207,9 +273,13 @@ func (m *Manager) ensureImage(ctx context.Context, image, dirName string) error 
 func (m *Manager) Stop(ctx context.Context) error {
 	var errs []error
 	for _, name := range []string{SearxngName, TorName, ReaderName} {
-		out, err := m.cli.Run(ctx, "inspect", "--format", "{{.State.Status}}", name)
-		if err != nil || statusLine(out) != "running" {
-			continue // missing, stopped, or unreachable: nothing to stop
+		out, err := m.cli.Run(ctx, "inspect", "--format", inspectProbe, name)
+		if err != nil {
+			continue // missing or unreachable: nothing to stop
+		}
+		status, _, err := parseInspect(out)
+		if err != nil || status != "running" {
+			continue // not running, or a reply we cannot read: leave it
 		}
 		if _, err := m.cli.Run(ctx, "stop", name); err != nil {
 			errs = append(errs, fmt.Errorf("stop %s: %w", name, err))
@@ -370,15 +440,6 @@ func (m *Manager) readerRun() []string {
 func missingContainerReply(out string) bool {
 	low := strings.ToLower(out)
 	return strings.Contains(low, "no such object") || strings.Contains(low, "no such container")
-}
-
-// statusLine is the first non-empty line of an inspect reply.
-func statusLine(out string) string {
-	out = strings.TrimSpace(out)
-	if i := strings.IndexByte(out, '\n'); i >= 0 {
-		out = out[:i]
-	}
-	return out
 }
 
 // splitRows splits a docker --format table into lines.
