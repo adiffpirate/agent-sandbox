@@ -405,15 +405,6 @@ func orDefault(value, fallback string) string {
 	return value
 }
 
-// normalizeDomain folds a whitelist entry for comparison the way
-// net.WriteWhitelist folds it for the proxy: every whitespace character is
-// stripped and empties fall out; the fold is additionally case-insensitive
-// so "API.Example.COM" counts as the same host as "api.example.com".
-// Stored entries are never rewritten — only comparisons use the fold.
-func normalizeDomain(d string) string {
-	return strings.ToLower(strings.Join(strings.Fields(d), ""))
-}
-
 func validateSettings(s sandbox.Settings) (string, string) {
 	switch s.Agent {
 	case "opencode", "hermes":
@@ -436,28 +427,49 @@ func validateSettings(s sandbox.Settings) (string, string) {
 	if code, message := validateAddons(s.Addons); code != "" {
 		return code, message
 	}
-	if s.Addons["web"].Enabled && s.NetworkMode == "model-only" {
-		// Web browse with no internet would be a dead toggle: refuse rather
-		// than silently flip the mode, whichever direction the request
-		// comes from (UI consent always sends the mode change alongside).
-		return "web_needs_internet", webNeedsInternetMessage
-	}
 	return "", ""
 }
 
-// webNeedsInternetMessage is the honest refusal line from the spec, pinned
-// verbatim by TestWebModelOnlyRefused.
-const webNeedsInternetMessage = "Web browse needs internet access. Switch this sandbox to 'Only these sites' or 'Everything' first."
-
 // knownAddons are the add-ons this daemon understands; the settings API
 // refuses anything else so a typo can never look like a saved success.
+// The web add-on is legal in EVERY network mode (partner ruling): the host
+// web pipe it enables is the sandbox's own exit path, gated per fetch by
+// the webpipe app itself, not by the sandbox's whitelist.
 var knownAddons = map[string]bool{"docker": true, "web": true}
+
+// quoteList renders names as a deterministic quoted "a", "b" and "c" run
+// for the validation messages.
+func quoteList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = `"` + name + `"`
+	}
+	switch len(quoted) {
+	case 0:
+		return ""
+	case 1:
+		return quoted[0]
+	default:
+		return strings.Join(quoted[:len(quoted)-1], ", ") + " and " + quoted[len(quoted)-1]
+	}
+}
+
+// addOnNames quotes the known add-on names for a validation message,
+// sorted so the offered list is deterministic like validateAddons' walk.
+func addOnNames() string {
+	names := make([]string, 0, len(knownAddons))
+	for name := range knownAddons {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return quoteList(names)
+}
 
 // validateAddons checks the add-on selection with the route's bad_request
 // code style: known names only, image names through the same guard the
-// docker routes use, no images parked on a disabled add-on, and for the
-// provider-driven web add-on a catalog provider plus no images at all. Map
-// iteration is sorted so the reported offender is deterministic.
+// docker routes use, no images parked on a disabled add-on, and no images
+// at all on the provider-free web add-on. Map iteration is sorted so the
+// reported offender is deterministic.
 func validateAddons(addons map[string]sandbox.Addon) (string, string) {
 	names := make([]string, 0, len(addons))
 	for name := range addons {
@@ -470,17 +482,8 @@ func validateAddons(addons map[string]sandbox.Addon) (string, string) {
 			return "bad_request", fmt.Sprintf("Unknown add-on %q. This server supports the add-ons %s.", name, addOnNames())
 		}
 		if name == "web" {
-			// Web is provider-driven: enabling it without a catalog
-			// provider would leave the guest agents with nothing to
-			// configure, and images are a docker-only concept.
-			if addon.Enabled {
-				if addon.Provider == "" {
-					return "bad_request", fmt.Sprintf("The web add-on needs a provider. Choose one of %s.", webProviderNames())
-				}
-				if _, ok := webProviderByID(addon.Provider); !ok {
-					return "bad_request", fmt.Sprintf("Unknown web provider %q. Choose one of %s.", addon.Provider, webProviderNames())
-				}
-			}
+			// Web is the {enabled} bit and nothing else: images are a
+			// docker-only concept.
 			if len(addon.Images) > 0 {
 				return "bad_request", fmt.Sprintf("Add-on %q never attaches images. Clear the images.", name)
 			}
@@ -498,73 +501,18 @@ func validateAddons(addons map[string]sandbox.Addon) (string, string) {
 	return "", ""
 }
 
-// ensureWebDomains re-unions the chosen provider's catalog hosts into the
-// whitelist on every create/PATCH that leaves the sandbox in sites mode
-// with web on, so a sites-editor full-replacement save can never drop them
-// (Review Focus #2). User entries are stored as entered and never rewritten
-// or reordered; only missing provider hosts are appended. Presence is
-// judged with the same fold net.WriteWhitelist applies when writing the
-// proxy list (all whitespace stripped), plus lowercase, so whitespace or
-// case variants of the provider host never double up. Idempotent, and a
-// no-op unless web is enabled in sites mode — mode all has no whitelist and
-// disabling web never removes entries (the sites editor owns removal).
-// Call it only after validateSettings: an enabled web add-on then always
-// carries a catalog provider.
-func ensureWebDomains(s *sandbox.Settings) {
-	addon := s.Addons["web"]
-	if !addon.Enabled || s.NetworkMode != "sites" {
-		return
-	}
-	row, ok := webProviderByID(addon.Provider)
-	if !ok {
-		return
-	}
-	seen := make(map[string]bool, len(s.Domains))
-	for _, d := range s.Domains {
-		seen[normalizeDomain(d)] = true
-	}
-	for _, d := range row.Domains {
-		key := normalizeDomain(d)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		s.Domains = append(s.Domains, d)
-	}
-}
-
-// domainsGrew reports whether after carries a normalized entry that before
-// lacks — the trigger for the merge-driven settings bounce. Fold-set
-// comparison keeps it whitespace/dup-safe.
-func domainsGrew(before, after []string) bool {
-	known := make(map[string]bool, len(before))
-	for _, d := range before {
-		if n := normalizeDomain(d); n != "" {
-			known[n] = true
-		}
-	}
-	for _, d := range after {
-		if n := normalizeDomain(d); n != "" && !known[n] {
-			return true
-		}
-	}
-	return false
-}
-
 // webRowChanged reports whether a settings write flips the web add-on
-// row's (Enabled, Provider) tuple against the stored settings — the
-// 2026-12-02 amended bounce rule: web browse is a per-sandbox safety
-// kill-switch, so a LIVE sandbox must restart (in both directions) for
-// "off" to stop browsing now and "on" or a provider switch to configure
-// now. A missing row reads as the zero value, so adding or dropping the
-// row counts exactly when one of the two bits flips; images are a
-// docker-only concept (validateAddons refuses them on web), so they never
-// factor in. Docker rows keep the never-bounce rule; when a provider
-// switch also grows the whitelist, domainsGrew already covers the bounce —
-// the two booleans simply OR.
+// row's Enabled bit against the stored settings — the amended bounce rule:
+// web browse is a per-sandbox safety kill-switch, so a LIVE sandbox must
+// restart (in both directions) for "off" to stop browsing now (the per-slot
+// pipe listener, the 8444 guestfwd and the guest artifacts all come down
+// with the boot) and "on" to wire the pipe now. A missing row reads as the
+// zero value, so adding or dropping the row counts exactly when the bit
+// flips; images are a docker-only concept (validateAddons refuses them on
+// web), so they never factor in. Docker rows keep the never-bounce rule.
 func webRowChanged(before, after map[string]sandbox.Addon) bool {
 	b, a := before["web"], after["web"]
-	return b.Enabled != a.Enabled || b.Provider != a.Provider
+	return b.Enabled != a.Enabled
 }
 
 // createSandbox handles POST /api/sandboxes and returns the sandbox plus a
@@ -593,9 +541,6 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
 	}
-	// The wizard payload may omit the provider host; union it in before the
-	// first persist so a web-on sites sandbox is a working box from boot one.
-	ensureWebDomains(&settings)
 	// Reject an escaped folder before consuming a name or port slot.
 	folder := ""
 	if body.Folder != "" {
@@ -906,9 +851,12 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		// only takes effect at the next boot (the sync step inside Run).
 		// The web row is the exception (2026-12-02 amendment): it is a
 		// per-sandbox safety kill-switch, and the bounce ladder below
-		// restarts a live instance whenever the row's (Enabled, Provider)
-		// tuple changes (webRowChanged) so off stops browsing now and on
-		// configures now.
+		// restarts a live instance whenever the row's Enabled bit
+		// changes (webRowChanged) — web is {enabled} only, so the toggle
+		// is the whole row. Off-means-off is complete: the per-slot
+		// webpipe listener, the 8444 guestfwd and the guest web artifacts
+		// all ride the restart, so a bounced-off box cannot browse and a
+		// bounced-on box has the pipe wired now.
 		settings.Addons = *body.Addons
 	}
 	if settings.Model == "" {
@@ -918,16 +866,13 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
 	}
-	// Re-union the provider hosts after the merge, before either persist
-	// path, so no write can drop them (see ensureWebDomains). Two bounce
-	// triggers, both against the STORED settings (sb.Settings is still the
-	// old value here): the merge actually added whitelist entries this
-	// patch did not spell out (domainsGrew — the changed whitelist must
-	// reach the live proxy/firewall), or the web add-on row's Enabled bit
-	// or Provider value changed (webRowChanged — the kill-switch bounce).
-	// Neither fires means the write stays bounce-free.
-	ensureWebDomains(&settings)
-	if domainsGrew(sb.Settings.Domains, settings.Domains) || webRowChanged(sb.Settings.Addons, settings.Addons) {
+	// The one row-level bounce trigger, checked against the STORED
+	// settings (sb.Settings is still the old value here): the web add-on
+	// row's Enabled bit flipped (webRowChanged — the kill-switch bounce).
+	// There is no merge left to grow the whitelist (no provider hosts),
+	// so a whitelist edit reaches the live proxy only through its own
+	// bounce above. No trigger fires means the write stays bounce-free.
+	if webRowChanged(sb.Settings.Addons, settings.Addons) {
 		bounce = true
 	}
 	if !bounce || !h.svc.instanceRunning(h.svc.paths(sb).Dir) {

@@ -22,11 +22,11 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
-// webProviderHost is the tavily catalog row's only domain (internal/api/
-// web_providers.go). ensureWebDomains unions it into the whitelist on every
-// create/PATCH that leaves the sandbox in sites mode with web on, so the
-// tests below never spell it into Domains themselves: its presence in the
-// instance's dns-whitelist.txt is exactly that merge's proof.
+// webProviderHost is the tavily catalog row's only domain — the provider
+// era's whitelist entry. The catalog and its whitelist union are gone (the
+// web add-on is {enabled}-only now), so this host is only ever spelled
+// into Domains by the tests themselves; Task 6 rewrites this file for the
+// pipe era.
 const webProviderHost = "api.tavily.com"
 
 // In-guest paths. opencode.json and the helper are written by StartOpenCode
@@ -47,13 +47,13 @@ const (
 	hermesEnvPath           = "/etc/hermes/webui.env"
 )
 
-// webAddonsON is the create payload add-on map: web on with the keyless
-// tavily provider, docker present as an explicit off row (the docker_test.go
-// idiom of always sending the full add-on set, so the server-stored map
-// never carries an implicit gap).
+// webAddonsON is the create payload add-on map: web on (the row is
+// {enabled} only now), docker present as an explicit off row (the
+// docker_test.go idiom of always sending the full add-on set, so the
+// server-stored map never carries an implicit gap).
 func webAddonsON() map[string]sandbox.Addon {
 	return map[string]sandbox.Addon{
-		"web":    {Enabled: true, Provider: "tavily"},
+		"web":    {Enabled: true},
 		"docker": {},
 	}
 }
@@ -89,8 +89,8 @@ func TestWebAddonOpencodeSites(t *testing.T) {
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {
 		t.Fatalf("sites+web create = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 	}
-	if addon, ok := sb.Settings.Addons["web"]; !ok || !addon.Enabled || addon.Provider != "tavily" {
-		t.Fatalf("sandbox settings addons = %+v, want web enabled with provider tavily", sb.Settings.Addons)
+	if addon, ok := sb.Settings.Addons["web"]; !ok || !addon.Enabled {
+		t.Fatalf("sandbox settings addons = %+v, want web enabled", sb.Settings.Addons)
 	}
 	// The create job already ran WaitOpenCode; this is the agents_test.go
 	// ready probe on top (a 401 from the Basic-auth route still proves the

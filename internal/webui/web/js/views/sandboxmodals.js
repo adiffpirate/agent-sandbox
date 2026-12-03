@@ -27,13 +27,9 @@
    XSS house rule as everywhere: strings (names, domains, image names,
    server sentences) enter the DOM through el()/textContent only.
 
-   Lazy probes (model list, Docker catalog, web provider catalog) are
-   cached HERE; each modal redraws in place when its probe lands, and the
-   redraw no-ops once the modal is gone (isConnected guard). The web
-   provider catalog is cached at MODULE level and exported (webCatalogNow
-   / getWebCatalog) because the Add-ons CARD reads it too for the provider
-   label word — the JS never hardcodes a provider id, label or host; the
-   words come straight from the GET /api/server/web-providers rows.
+   Lazy probes (model list, Docker catalog) are cached HERE; each modal
+   redraws in place when its probe lands, and the redraw no-ops once the
+   modal is gone (isConnected guard).
 */
 
 import { apiFetch, ApiError } from "/js/api.js";
@@ -58,41 +54,6 @@ const AGENT_ENTRIES = [
     desc: "A general-purpose agent for chat, writing, questions and everyday tasks. Remembers you and your past conversations between sessions." },
 ];
 
-/* ---- web provider catalog: one shared lazy read (see header note) ------
-   GET /api/server/web-providers is static and read-only, so the panel
-   fetches it at most once per session. webCatalogNow() answers null until
-   the read lands (the honest "still reading…" state in the modals) and
-   webCatalogNote carries the failure sentence when it failed; the JS
-   keeps no provider ids, labels or hosts of its own anywhere. */
-let webCatalog = null;
-let webCatalogNote = "";
-let webCatalogPromise = null;
-
-export function webCatalogNow() {
-  return webCatalog; // null = still unread; else the catalog rows, in display order
-}
-
-export function getWebCatalog() {
-  if (!webCatalogPromise) {
-    webCatalogPromise = (async () => {
-      try {
-        const data = await apiFetch("/api/server/web-providers");
-        webCatalog = data && Array.isArray(data.providers) ? data.providers : [];
-      } catch (err) {
-        webCatalog = [];
-        webCatalogNote = err instanceof ApiError
-          ? err.message
-          : "The provider list could not be read.";
-      }
-      if (webCatalog.length === 0 && webCatalogNote === "") {
-        webCatalogNote = "This server does not offer any web browse providers.";
-      }
-      return webCatalog;
-    })();
-  }
-  return webCatalogPromise;
-}
-
 function errorLine() {
   const line = el("p", "error-line");
   line.hidden = true;
@@ -113,7 +74,6 @@ export function createSandboxModals(page) {
   let catalog = null; // null = not loaded; else the docker/images DTO
   let catalogLoading = false;
   let addonRedraw = null; // set while the Add-ons modal is mounted
-  let webRedraw = null; // set while a modal that reads the provider catalog is mounted
 
   /* ---- Card 1: Internet access (reuses the wizard's internet controls) ---- */
   function internet() {
@@ -128,20 +88,8 @@ export function createSandboxModals(page) {
     const bodyBox = el("div");
     let handle = null;
 
-    // While web browse is on and this draft sits in sites mode, the
-    // provider's hosts belong to the add-on, not to the user: they render
-    // as locked chips (no ×) — the server re-unions them on every write
-    // anyway — and their removal is the add-ons toggle's job.
-    function lockedDomains() {
-      if (draft.networkMode !== "sites") return [];
-      const web = (page.settings().addons || {}).web || {};
-      if (!web.enabled) return [];
-      const row = (webCatalogNow() || []).find((p) => p.id === web.provider);
-      return row ? row.domains : [];
-    }
-
     function redraw() {
-      // Only while mounted: the provider catalog can land late.
+      // Only while mounted.
       if (!handle || !handle.node.isConnected) return;
       clear(bodyBox);
       bodyBox.appendChild(tileGroup({
@@ -152,11 +100,7 @@ export function createSandboxModals(page) {
         onSelect: (value) => { draft.networkMode = value; redraw(); },
       }));
       if (draft.networkMode === "sites") {
-        bodyBox.appendChild(sitesEditor(() => draft.domains, () => redraw(), lockedDomains));
-        if (webCatalogNow() === null
-          && ((page.settings().addons || {}).web || {}).enabled) {
-          getWebCatalog().then(() => { if (webRedraw === redraw) redraw(); });
-        }
+        bodyBox.appendChild(sitesEditor(() => draft.domains, () => redraw()));
       }
     }
 
@@ -180,7 +124,6 @@ export function createSandboxModals(page) {
       body: [note, restartNote, bodyBox, line],
       actions: [cancel, save],
     });
-    webRedraw = redraw;
     redraw();
   }
 
@@ -283,24 +226,17 @@ export function createSandboxModals(page) {
     })();
   }
 
-  /* ---- Card 5: Add-ons (docker pill + image catalog, web browse pill +
-     provider tiles) -------------------------------------------------
+  /* ---- Card 5: Add-ons (docker pill + image catalog, web browse pill) --
      The server REPLACES the whole add-ons map on a settings PATCH, so one
      save carries BOTH rows — sending only the row the user touched would
      silently switch the other add-on off. Amended bounce rule
-     (2026-12-02): changing the web row's enabled bit or provider DOES
-     bounce a LIVE box (a per-sandbox safety kill-switch — off stops
-     browsing now, on configures now), so this modal shows the pinned
-     restart note and the page rides the restart job like any other
-     bounce. Docker-only changes never bounce (their sync step runs
+     (2026-12-02): flipping the web row's enabled bit DOES bounce a LIVE
+     box (a per-sandbox safety kill-switch — off stops browsing now, on
+     wires the pipe now; the row is {enabled} only), so this modal shows
+     the pinned restart note and the page rides the restart job like any
+     other bounce. Docker-only changes never bounce (their sync step runs
      inside Run), and on a STOPPED box nothing bounces: the page's Saved
-     line reads "next start" there. The web-consent save additionally
-     switches network mode, which bounces on its own.
-     Consent: enabling web on a model-only box is what the server refuses
-     outright, so the modal asks first: the digest-pinned warning body
-     (verbatim, DOMAINS rendered from the catalog) replaces the plain
-     note and the Save button reads "Switch & enable web browse" — that
-     click IS the acknowledgement. */
+     line reads "next start" there. */
   function addons() {
     const dockerAddon = (page.settings().addons || {}).docker || {};
     const webAddon = (page.settings().addons || {}).web || {};
@@ -308,21 +244,18 @@ export function createSandboxModals(page) {
       enabled: !!dockerAddon.enabled,
       images: [...(dockerAddon.images || [])],
       webEnabled: !!webAddon.enabled,
-      webProvider: webAddon.provider || "",
     };
     // The pinned restart note (same verbatim sentence as the Internet and
     // Assistant modals), but CONDITIONAL: an add-ons save bounces a live
     // box only when the WEB row actually changes (sandbox_routes.go
-    // webRowChanged), so the note shows only while the draft's web row
-    // (enabled bit, provider value) differs from the saved settings —
+    // webRowChanged), so the note shows only while the draft's web bit
+    // differs from the saved settings (the row is {enabled} only) —
     // docker-only edits never bounce and must not flash it. redraw()
     // re-evaluates this on every toggle.
     const restartNote = el("p", "panel-note", "This restarts the sandbox to apply the change.");
     function webRowDiffers() {
       const saved = (page.settings().addons || {}).web || {};
-      const provider = draft.webEnabled ? draft.webProvider : "";
-      return !!saved.enabled !== draft.webEnabled
-        || (saved.provider || "") !== provider;
+      return !!saved.enabled !== draft.webEnabled;
     }
     const line = errorLine();
     const bodyBox = el("div");
@@ -378,47 +311,6 @@ export function createSandboxModals(page) {
       return row;
     }
 
-    function providerRow() {
-      return (webCatalogNow() || []).find((row) => row.id === draft.webProvider) || null;
-    }
-
-    // Consent is about model-only boxes only: a sites box already carries
-    // a whitelist the provider host joins, an "Everything" box already
-    // reaches anything (both stay as-is, no downgrade), and web-on +
-    // model-only is a state the server refuses, so it cannot be saved.
-    function needsConsent() {
-      return draft.webEnabled && (page.settings().network_mode || "model-only") === "model-only";
-    }
-
-    function ensureWebCatalog() {
-      if (webCatalogNow() === null) {
-        getWebCatalog().then(() => { if (webRedraw === redraw) redraw(); });
-      }
-    }
-
-    function webProviderBox() {
-      const cat = webCatalogNow();
-      const box = el("div", "addon-picker");
-      if (cat === null) {
-        box.appendChild(el("p", "panel-note", "Reading the provider list\u2026"));
-        return box;
-      }
-      if (cat.length === 0) {
-        // Honest empty state — or the read's own refusal sentence.
-        box.appendChild(el("p", "result-line is-muted",
-          webCatalogNote || "This server does not offer any web browse providers."));
-        return box;
-      }
-      box.appendChild(tileGroup({
-        name: "web",
-        columns: true,
-        entries: cat.map((row) => ({ value: row.id, title: row.label, desc: row.blurb })),
-        selected: draft.webProvider,
-        onSelect: (value) => { draft.webProvider = value; redraw(); },
-      }));
-      return box;
-    }
-
     function redraw() {
       // Only meaningful while this modal is mounted; the probes can land late.
       if (!handle || !handle.node.isConnected) return;
@@ -431,33 +323,11 @@ export function createSandboxModals(page) {
       }));
       if (draft.enabled) bodyBox.appendChild(imageBox());
 
-      if (draft.webEnabled && !draft.webProvider) {
-        const cat = webCatalogNow();
-        if (cat && cat.length) draft.webProvider = cat[0].id; // the catalog's first row is its default
-      }
       bodyBox.appendChild(addonRow("Web browse", draft.webEnabled, () => {
         draft.webEnabled = !draft.webEnabled;
-        if (draft.webEnabled) ensureWebCatalog(); // the tiles need the catalog now
         redraw();
       }));
-      if (draft.webEnabled) {
-        bodyBox.appendChild(webProviderBox());
-        const picked = needsConsent() ? providerRow() : null;
-        if (picked) {
-          // The consent warning (digest-pinned, verbatim; DOMAINS rendered
-          // from the picked provider's catalog row) in place of the plain
-          // note, next to the swapped footer button.
-          bodyBox.appendChild(el("p", "panel-note",
-            "Web browse lets the assistant search the web and read pages through a provider. "
-            + "It needs internet access. Accepting switches this sandbox to \"Only these sites\" "
-            + "mode: only the provider's address (" + picked.domains.join(", ") + ") stays "
-            + "allowed \u2014 nothing else, and nothing on your home network. The sandbox restarts."));
-        }
-      }
-      // The consent swap: the button click IS the acknowledgement (the
-      // spec's checkbox-free pattern) — the label states the whole verb.
-      save.textContent = needsConsent() ? "Switch & enable web browse" : "Save";
-      // Live box AND a changed web row → the bounce is coming, say so;
+      // Live box AND a flipped web bit → the bounce is coming, say so;
       // a stopped box or a docker-only draft keeps the note hidden.
       restartNote.hidden = !(page.isRunning() && webRowDiffers());
     }
@@ -471,45 +341,14 @@ export function createSandboxModals(page) {
         line.hidden = false;
         return;
       }
-      if (draft.webEnabled) {
-        if (webCatalogNow() === null) {
-          line.textContent = "Still reading the provider list. Try again in a moment.";
-          line.hidden = false;
-          return;
-        }
-        if (!draft.webProvider) {
-          line.textContent = "Pick a web browse provider.";
-          line.hidden = false;
-          return;
-        }
-      }
       save.disabled = true;
       const body = {
         // One PATCH, both rows: the server replaces the whole add-ons map.
         addons: {
           docker: { enabled: draft.enabled, images: draft.enabled ? draft.images : [] },
-          web: { enabled: draft.webEnabled, provider: draft.webEnabled ? draft.webProvider : "" },
+          web: { enabled: draft.webEnabled },
         },
       };
-      const picked = providerRow();
-      if (draft.webEnabled && needsConsent() && picked) {
-        // Consent save: the same PATCH switches the mode and carries the
-        // whitelist the warning promised — current domains ∪ the picked
-        // provider's catalog hosts. The server re-unions on every write
-        // regardless, but the modal said this exact list, so this is the
-        // list sent.
-        body.networkMode = "sites";
-        body.domains = [...(page.settings().domains || [])];
-        // Match the server's normalizeDomain fold (sandbox_routes.go): ALL
-        // internal whitespace stripped plus lowercase — for the dedup
-        // comparison only; stored entries are still SENT as entered.
-        const foldDomain = (d) => String(d).split(/\s+/).join("").toLowerCase();
-        for (const domain of picked.domains) {
-          if (!body.domains.some((d) => foldDomain(d) === foldDomain(domain))) {
-            body.domains.push(domain);
-          }
-        }
-      }
       page.patch(body, handle, line, save);
     });
     handle = openModal({
@@ -518,10 +357,8 @@ export function createSandboxModals(page) {
       actions: [cancel, save],
     });
     addonRedraw = redraw;
-    webRedraw = redraw;
     redraw();
     if (!catalog && !catalogLoading) loadCatalog();
-    if (draft.webEnabled) ensureWebCatalog();
   }
 
   function loadCatalog() {

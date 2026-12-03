@@ -360,11 +360,11 @@ func TestStartOpenCodeQuietInstall(t *testing.T) {
 	}
 }
 
-// TestStartOpenCodeWebAddonChain pins the install chain per add-on state, and
-// pins that the provider concept is GONE from this layer (R4): both rows that
-// still carry a stale Provider value must render exactly like their
-// provider-free siblings, because nothing reads the field any more (Task 5
-// deletes it). "enabled" writes the two-tool helper as a base64 payload and
+// TestStartOpenCodeWebAddonChain pins the install chain per add-on state,
+// on the provider-free Addon row (R4, Task 5: the Provider field is gone
+// from the type, so no row can carry one any more — the registry's json
+// tolerance for stale on-disk rows is pinned in internal/sandbox).
+// "enabled" writes the two-tool helper as a base64 payload and
 // chmods it 0755, next to the web-on config; "missing" and "disabled" remove
 // the helper with rm -f and render the plain config.
 func TestStartOpenCodeWebAddonChain(t *testing.T) {
@@ -377,9 +377,9 @@ func TestStartOpenCodeWebAddonChain(t *testing.T) {
 		addon  sandbox.Addon
 		helper string
 	}{
-		{"enabled", sandbox.Addon{Enabled: true, Provider: "legacy-row"}, "write"},
+		{"enabled", sandbox.Addon{Enabled: true}, "write"},
 		{"missing", sandbox.Addon{}, "rm"},
-		{"disabled", sandbox.Addon{Enabled: false, Provider: "legacy-row"}, "rm"},
+		{"disabled", sandbox.Addon{Enabled: false}, "rm"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

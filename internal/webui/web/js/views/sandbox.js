@@ -27,15 +27,13 @@
         {"restart":true,"job":…} — the strip narrates the bounce ("Restarting
         …") live; a stopped one answers {"restart":false} and the UI says the
         change applies at the sandbox's next start.
-      · add-ons PATCH bounces a LIVE box exactly when it changes the web
-        row's enabled bit or provider (the 2026-12-02 kill-switch rule —
+      · add-ons PATCH bounces a LIVE box exactly when it flips the web
+        row's enabled bit (the 2026-12-02 kill-switch rule —
         internal/api/sandbox_routes.go webRowChanged): the strip narrates
         that bounce like any other. Everything else add-ons-related stays
         quiet — docker-only edits never bounce (their sync step runs
         inside Run) — and on a STOPPED box nothing bounces at all: the UI
-        then says the change applies at the sandbox's next start. The
-        web-browse consent save also switches network mode, which bounces
-        on its own (the modal says so: "The sandbox restarts.").
+        then says the change applies at the sandbox's next start.
       · rotate-password answers {"job":…} with NO password in the response
         (the job writes .env, then restarts); the new password is only ever
         shown by a fresh explicit Reveal (GET .../password).
@@ -61,7 +59,7 @@
 
 import { apiFetch, getState, startJob, jobEventSource, ApiError } from "/js/api.js";
 import { el, svgIcon, clear, toast } from "/js/ui.js";
-import { createSandboxModals, getWebCatalog, webCatalogNow } from "/js/views/sandboxmodals.js";
+import { createSandboxModals } from "/js/views/sandboxmodals.js";
 import { renderFiles } from "/js/views/files.js";
 import { renderLogs } from "/js/views/logs.js";
 
@@ -574,11 +572,8 @@ export function renderSandbox(ctx, params) {
     // 4 · Password.
     cards.appendChild(passwordCard(busy));
 
-    // 5 · Add-ons — one line naming BOTH add-ons (digest desc form). The
-    // web provider's label word comes from the shared catalog cache (the
-    // JS hardcodes no provider words): while the read is still in flight
-    // the "(via …)" part waits and a single re-render lands it; if the
-    // read failed the raw provider id is the honest fallback.
+    // 5 · Add-ons — one line naming BOTH add-ons (digest desc form). Web
+    // browse is {enabled} only: no label to read, no catalog to wait for.
     const docker = (st.addons || {}).docker || {};
     const web = (st.addons || {}).web || {};
     let addonsDesc = "Docker: off";
@@ -587,13 +582,7 @@ export function renderSandbox(ctx, params) {
       addonsDesc = "Docker: on" + (n ? " (" + n + (n === 1 ? " image" : " images") + ")" : "");
     }
     if (web.enabled) {
-      const cat = webCatalogNow();
-      const row = (cat || []).find((p) => p.id === web.provider);
-      const label = row ? row.label : (cat ? web.provider : "");
-      addonsDesc += " \u00b7 Web browse: on" + (label ? " (via " + label + ")" : "");
-      if (cat === null) {
-        getWebCatalog().then(() => { if (alive) render(); }); // the label, once readable
-      }
+      addonsDesc += " \u00b7 Web browse: on";
     } else {
       addonsDesc += " \u00b7 Web browse: off";
     }

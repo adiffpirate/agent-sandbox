@@ -54,7 +54,7 @@ func (f *fakeWebServices) Ports() webservices.Ports {
 func webSandbox() *sandbox.Sandbox {
 	return &sandbox.Sandbox{ID: "inst-1", Settings: sandbox.Settings{
 		Memory: "4G", NetworkMode: "sites", Domains: []string{"example.com"},
-		Addons: map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}},
+		Addons: map[string]sandbox.Addon{"web": {Enabled: true}},
 	}}
 }
 

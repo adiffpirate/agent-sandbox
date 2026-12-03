@@ -60,18 +60,11 @@
    Task 5's sandbox-page "Internet change" and "Add-ons Manage" import the
    SAME builders rather than forking this file.
 
-   Web browse add-on (Plan D Task 7): the step-5 row's provider tiles come
-   from GET /api/server/web-providers — this file hardcodes no provider id,
-   label or host. The interlock (spec Review Focus #5): enabling web moves
-   a "model-only" draft to "Only these sites" (a draft already at
-   "Everything" is NEVER downgraded), and picking "Nothing but the model"
-   in step 3 while web is on turns web back off instead — web + model-only
-   can therefore never reach the server, whose refusal line stays reserved
-   for raw-API misuse. The create payload carries BOTH add-on rows (the
-   server replaces the whole add-ons map), and the domains may omit the
-   provider's hosts: the create path unions them into the whitelist
-   (sandbox_routes.go, Task 2), and the step-3 sites editor shows them as
-   locked chips so the user sees the full allowed set.
+   Web browse add-on: the step-5 row is a plain {enabled} toggle — the
+   searches go through the appliance's own SearXNG pipe, so web browse is
+   legal in EVERY internet mode and this file holds no provider words.
+   The create payload carries BOTH add-on rows (the server replaces the
+   whole add-ons map), and the whitelist is exactly what the user typed.
 */
 
 import { apiFetch, getState, jobEventSource, ApiError } from "/js/api.js";
@@ -130,7 +123,6 @@ export function renderWizard(ctx) {
     docker: false,
     images: [],
     web: false,
-    webProvider: "",
   };
 
   // Step 4 / 5 endpoint probes, loaded lazily on first entry and cached
@@ -138,10 +130,6 @@ export function renderWizard(ctx) {
   let modelProbe = null; // null = not loaded; else {manual, models, note}
   let modelLoading = false;
   let catalog = null; // null = not loaded; else the docker/images DTO
-  let webProviders = null; // null = not read; else the web-providers rows, in display order
-  let webProvidersNote = ""; // honest sentence when the provider read failed
-  let webProvidersLoading = false; // one fetch at a time (the picker's "still reading…" state)
-  let steerNote = ""; // step-3 one-liner for the click that turned web off
 
   function closeJobSources() {
     for (const es of sources) es.close();
@@ -223,32 +211,10 @@ export function renderWizard(ctx) {
           desc: "The assistant reaches any site on the internet." },
       ],
       selected: draft.networkMode,
-      onSelect: (value) => {
-        // The web interlock, other direction: web browse reaches the world
-        // through one provider host, so a draft cannot sit in model-only
-        // with web on (the server refuses that pairing on create and
-        // patch). Picking model-only turns web off instead — the honest
-        // one-liner says so, and no refused payload can leave this step.
-        if (value === "model-only" && draft.web) {
-          draft.web = false;
-          draft.webProvider = ""; // an off add-on never carries a provider
-          steerNote = "Web browse needs internet, so switching to \"Nothing but the model\" also turned web browse off.";
-        } else {
-          steerNote = "";
-        }
-        draft.networkMode = value;
-        renderStep();
-      },
+      onSelect: (value) => { draft.networkMode = value; renderStep(); },
     }));
-    if (steerNote) panel.appendChild(el("p", "panel-note", steerNote));
     if (draft.networkMode === "sites") {
-      // While web browse is on, the picked provider's hosts belong to the
-      // add-on: locked chips (no ×, title "Added by web browse"). The
-      // server unions them into the whitelist on every write anyway, so
-      // removing one here would only have it bounce back — its removal is
-      // the web pill's job. No provider id, label or host is hardcoded:
-      // the chips render straight from the catalog row.
-      panel.appendChild(sitesEditor(() => draft.domains, () => renderStep(), webLockedDomains));
+      panel.appendChild(sitesEditor(() => draft.domains, () => renderStep()));
     }
   }
 
@@ -340,9 +306,8 @@ export function renderWizard(ctx) {
      binding copy. The pill is a button (keyboard-reachable) that expands
      the server image catalog; the catalog's availability verdict comes
      from GET /api/server/docker/images and its no-daemon sentence renders
-     verbatim. The Web browse row follows the same row anatomy: its pill
-     expands provider tiles read from GET /api/server/web-providers, and
-     toggling it drives the step-3 internet interlock (see the header). */
+     verbatim. The Web browse row follows the same row anatomy minus the
+     expansion: its pill flips the {enabled} bit and nothing else. */
   function stepAddons() {
     const row = el("div", "addon-row");
     const icon = el("span", "icon-tile");
@@ -373,37 +338,17 @@ export function renderWizard(ctx) {
     const webBody = el("div", "addon-body");
     webBody.appendChild(el("b", "tile-title", "Web browse"));
     webBody.appendChild(el("div", "tile-desc",
-      "Lets the assistant search the web and read pages through a provider."));
+      "Search the web and read pages \u2014 searches go through your own SearXNG, and pages are only fetched after showing up in a search."));
     webRow.appendChild(webBody);
     const webPill = el("button", "pill", (draft.web ? "On" : "Off") + " \u25be");
     webPill.type = "button";
     webPill.setAttribute("aria-expanded", String(draft.web));
     webPill.addEventListener("click", () => {
       draft.web = !draft.web;
-      steerNote = ""; // the step-3 sentence belongs to the click that caused it
-      if (!draft.web) draft.webProvider = ""; // an off add-on never carries a provider (same rule as docker's images)
-      if (draft.web) {
-        ensureWebCatalog(); // the tiles need the catalog now
-        // The interlock (spec Review Focus #5): web browse needs internet,
-        // so a model-only draft moves to "Only these sites" — the whitelist
-        // mode the provider host joins on create. A draft already at
-        // "Everything" is NEVER downgraded; it reaches the provider as-is.
-        if (draft.networkMode === "model-only") draft.networkMode = "sites";
-      }
       renderStep();
     });
     webRow.appendChild(webPill);
     panel.appendChild(webRow);
-
-    if (draft.web) {
-      panel.appendChild(webProviderPicker());
-      if (draft.networkMode === "sites") {
-        // Digest-pinned copy (plan 2026-12-02-web-browse-addon, verbatim):
-        // states the mode the interlock left the draft in and why.
-        panel.appendChild(el("p", "panel-note",
-          "Web browse needs internet, so this sandbox uses \"Only these sites\" with the provider allowed."));
-      }
-    }
 
     panel.appendChild(el("p", "panel-note",
       "Nothing needed here? Leave everything off \u2014 you can add add-ons later from the sandbox page."));
@@ -463,91 +408,13 @@ export function renderWizard(ctx) {
     })();
   }
 
-  /* Web browse's provider catalog: same lazy-read pattern as the image
-     catalog, same DTO shape handling as the sandbox page's modals
-     (sandboxmodals.js getWebCatalog) — one read per wizard visit, cached
-     here. Nothing in this file hardcodes a provider id, label or host. */
-  function webProviderPicker() {
-    const box = el("div", "addon-picker");
-    if (webProviders === null) {
-      box.appendChild(el("p", "panel-note", "Reading the provider list\u2026"));
-      ensureWebCatalog();
-      return box;
-    }
-    if (webProviders.length === 0) {
-      // Honest empty state — or the read's own refusal sentence.
-      box.appendChild(el("p", "result-line is-muted",
-        webProvidersNote || "This server does not offer any web browse providers."));
-      return box;
-    }
-    if (!draft.webProvider) draft.webProvider = webProviders[0].id; // the catalog's first row is its default
-    box.appendChild(tileGroup({
-      name: "web",
-      columns: true,
-      entries: webProviders.map((row) => ({ value: row.id, title: row.label, desc: row.blurb })),
-      selected: draft.webProvider,
-      onSelect: (value) => { draft.webProvider = value; renderStep(); },
-    }));
-    return box;
-  }
-
-  function ensureWebCatalog() {
-    if (webProviders || webProvidersLoading) return;
-    webProvidersLoading = true;
-    (async () => {
-      try {
-        const data = await apiFetch("/api/server/web-providers");
-        webProviders = data && Array.isArray(data.providers) ? data.providers : [];
-      } catch (err) {
-        webProviders = [];
-        webProvidersNote = err instanceof ApiError
-          ? err.message
-          : "The provider list could not be read.";
-      }
-      if (webProviders.length === 0 && webProvidersNote === "") {
-        webProvidersNote = "This server does not offer any web browse providers.";
-      }
-      webProvidersLoading = false;
-      // Redraw ONLY where web state is actually on display: the add-ons
-      // step (tiles + default pick) and step 3 (locked chips, the relaxed
-      // sites rule). draft.web alone would redraw ANY step — the catalog
-      // can land while the user is mid-typing on another step, and a
-      // full renderStep() there steals focus (final review 2026-12-02:
-      // step guard; same shape as loadCatalog's step===4 guard).
-      if (alive && phase === "wizard" && draft.web && (step === 4 || step === 2)) renderStep();
-    })();
-  }
-
-  // The catalog row the draft picked (null while unread or unpicked).
-  function pickedWebProvider() {
-    if (!draft.web || !webProviders) return null;
-    return webProviders.find((row) => row.id === draft.webProvider) || null;
-  }
-
-  // The provider's hosts while web browse is on: locked chips in the step-3
-  // sites editor, and they count toward the "at least one site" rule there
-  // (the create path unions them into the whitelist, so a sites+web draft
-  // with no user domains still boots a working box — refusing it here
-  // would refuse a create the server accepts).
-  function webLockedDomains() {
-    if (draft.networkMode !== "sites") return [];
-    const row = pickedWebProvider();
-    return row ? row.domains : [];
-  }
-
   /* --------------------------- step machinery -------------------------- */
   const BUILDERS = [stepName, stepAssistant, stepInternet, stepSizing, stepAddons];
 
   function validateStep() {
     if (step === 0) return nameProblem(draft.name);
     if (step === 2 && draft.networkMode === "sites") {
-      if (draft.domains.length === 0 && draft.web && webProviders === null) {
-        return "Still reading the provider list. Try Next again in a moment.";
-      }
-      // The provider's hosts count toward the rule (webLockedDomains) —
-      // mirroring the server's create-side union instead of refusing a
-      // draft the server would happily boot.
-      if (draft.domains.length + webLockedDomains().length === 0) {
+      if (draft.domains.length === 0) {
         return "Add at least one site, or pick a different internet option.";
       }
     }
@@ -557,10 +424,6 @@ export function renderWizard(ctx) {
     }
     if (step === 4 && draft.docker && !catalog) {
       return "Still reading the server's image list. Try again in a moment.";
-    }
-    if (step === 4 && draft.web) {
-      if (webProviders === null) return "Still reading the provider list. Try again in a moment.";
-      if (!draft.webProvider) return "Pick a web browse provider.";
     }
     return "";
   }
@@ -624,7 +487,7 @@ export function renderWizard(ctx) {
         // map, so a payload carrying only one row would silently switch the
         // other off (same rule as the modals' PATCH, sandbox_routes.go).
         docker: { enabled: draft.docker, images: draft.docker ? draft.images : [] },
-        web: { enabled: draft.web, provider: draft.web ? draft.webProvider : "" },
+        web: { enabled: draft.web },
       },
     };
     try {

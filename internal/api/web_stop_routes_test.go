@@ -37,7 +37,7 @@ func createWebBox(t *testing.T, svc *sandboxService, name string, webOn bool) *s
 	t.Helper()
 	settings := sandbox.Settings{Agent: "opencode", Memory: "4G", NetworkMode: "all"}
 	if webOn {
-		settings.Addons = map[string]sandbox.Addon{"web": {Enabled: true, Provider: "tavily"}}
+		settings.Addons = map[string]sandbox.Addon{"web": {Enabled: true}}
 	}
 	sb, err := svc.reg.Create(name, "", settings)
 	if err != nil {

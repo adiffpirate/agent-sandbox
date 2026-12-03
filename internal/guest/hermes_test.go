@@ -347,11 +347,10 @@ func chainPayloads(t *testing.T, chain string) map[string]string {
 	return out
 }
 
-// TestStartHermesWebAddon pins the add-on state's two chains, and pins that
-// this layer no longer reads Addon.Provider (R4): the rows that still carry a
-// stale provider id must render exactly like their provider-free siblings,
-// because the plugin is the appliance's own and admission is the pipe's job
-// (Task 5 deletes the field).
+// TestStartHermesWebAddon pins the add-on state's two chains, on the
+// provider-free Addon row (R4, Task 5: the Provider field is gone from the
+// type; the registry's json tolerance for stale on-disk rows is pinned in
+// internal/sandbox). Admission is the pipe's job.
 //
 // Web-ON: the config patch carries the asb web keys, the chain writes the two
 // plugin files byte-identical to the consts, mkdirs the plugin dir, upserts
@@ -368,9 +367,8 @@ func TestStartHermesWebAddon(t *testing.T) {
 		on    bool
 	}{
 		{"on", sandbox.Addon{Enabled: true}, true},
-		{"on-with-stale-provider", sandbox.Addon{Enabled: true, Provider: "legacy-row"}, true},
 		{"missing", sandbox.Addon{}, false},
-		{"disabled-with-stale-provider", sandbox.Addon{Enabled: false, Provider: "legacy-row"}, false},
+		{"disabled", sandbox.Addon{Enabled: false}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
