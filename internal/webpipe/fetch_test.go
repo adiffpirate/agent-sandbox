@@ -244,11 +244,26 @@ func TestWaybackFallback(t *testing.T) {
 	}
 }
 
+// TestWaybackBaseIsHTTPS pins the production waybackBase default's full
+// value, scheme included. Every wayback test overwrites p.waybackBase with
+// an httptest URL, so nothing else on the suite guards what New() installs:
+// an http:// default would send the cdx and snapshot legs of the guarded
+// direct client over the clear text. Pinned exactly, scheme first.
+func TestWaybackBaseIsHTTPS(t *testing.T) {
+	if got := New(Config{}).waybackBase; got != "https://web.archive.org" {
+		t.Fatalf("New().waybackBase = %q, want the pinned production default https://web.archive.org", got)
+	}
+}
+
 // TestGuardMatrix mirrors internal/net's TestAddrAllowedMatrix for the pipe's
 // own Go mirror of addr_allowed: every private/loopback/link-local/
-// multicast/reserved/unspecified address plus CGNAT 100.64.0.0/10 is
-// refused, public stays allowed; and guardDialContext refuses with the host
-// message, dials ONLY the verified public IP (no rebinding window).
+// multicast/unspecified address Go's helpers cover, plus CGNAT
+// 100.64.0.0/10 and the explicit refusedPrefixes — the v4 ranges python's
+// is_reserved refuses but Go's IsPrivate does not (TEST-NETs, benchmarking
+// 198.18.0.0/15) and the IPv6 documentation block 2001:db8::/32 and 6to4
+// 2002::/16 — are refused; ordinary public v4/v6 stays allowed; and
+// guardDialContext refuses with the host message, dials ONLY the verified
+// public IP (no rebinding window).
 func TestGuardMatrix(t *testing.T) {
 	ips := []struct {
 		ip   string
@@ -266,12 +281,19 @@ func TestGuardMatrix(t *testing.T) {
 		{"0.0.0.0", false},
 		{"255.255.255.255", false},
 		{"240.0.0.1", false}, // python is_reserved class
+		{"192.0.2.1", false}, // TEST-NET-1 (python is_reserved; Go IsPrivate misses it)
+		{"198.51.100.1", false},
+		{"203.0.113.5", false},
+		{"198.18.0.1", false},        // benchmarking 198.18.0.0/15
+		{"2001:db8::1", false},       // IPv6 documentation block
+		{"2002:c0a8:0101::1", false}, // 6to4: embeds 192.168.1.1 — LAN pivot on 6to4-enabled hosts
 		{"fc00::1", false},
 		{"::1", false},
 		{"fe80::1", false},
 		{"8.8.8.8", true},
 		{"93.184.216.34", true},
 		{"2606:2800:220:1::", true},
+		{"2001:4860:4860::8888", true}, // benign global v6 (Google DNS): the refusal list must not overshoot
 	}
 	for _, tc := range ips {
 		t.Run(tc.ip, func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -234,12 +235,33 @@ func (p *Pipe) checkRedirect(req *http.Request, via []*http.Request) error {
 // 100.128.0.0 outside).
 var cgnatNet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
-// addrAllowedIP is the Go mirror of hostproxy.py's addr_allowed
-// (internal/net/hostproxy.go L66-80, pinned by internal/net's
-// TestAddrAllowedMatrix): every private, loopback, link-local, multicast,
-// reserved or unspecified address is refused, plus CGNAT 100.64.0.0/10 and
-// the v4 ranges python's is_private covers but Go's does not (0.0.0.0/8,
-// 240.0.0.0/4 incl. the 255.255.255.255 broadcast).
+// refusedPrefixes are the extra blocks addrAllowedIP never dials, listed
+// explicitly because Go's IsPrivate/IsLoopback/... helpers miss them: the
+// TEST-NETs 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24 and the
+// benchmarking range 198.18.0.0/15 (all refused by python's is_reserved),
+// the IPv6 documentation block 2001:db8::/32, and 6to4 2002::/16 — a
+// 2002: address embeds its IPv4 in its low 32 bits (2002:c0a8:0101:: is
+// 192.168.1.1), so on a 6to4-enabled host it is a LAN pivot. A bad CIDR
+// below is a programming error: the whole list is truth-tabled by
+// TestGuardMatrix.
+var refusedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
+// addrAllowedIP is the pipe's Go guard for the direct leg (its python twin,
+// hostproxy.py's addr_allowed in internal/net, is pinned separately by
+// internal/net's TestAddrAllowedMatrix). It refuses: every private,
+// loopback, link-local, multicast or unspecified address Go's helpers cover;
+// CGNAT 100.64.0.0/10; the v4 classes python's is_reserved covers but Go's
+// helpers do not (0.0.0.0/8 "this network", 240.0.0.0/4 incl. the
+// 255.255.255.255 broadcast); and the explicit refusedPrefixes (TEST-NETs,
+// benchmarking 198.18.0.0/15, 2001:db8::/32, 6to4 2002::/16). The truth
+// table is TestGuardMatrix.
 func addrAllowedIP(ip net.IP) bool {
 	if ip == nil {
 		return false
@@ -253,6 +275,16 @@ func addrAllowedIP(ip net.IP) bool {
 			return false
 		}
 		if v4[0] == 0 || v4[0] >= 240 { // "this network" + python's is_reserved class
+			return false
+		}
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap() // v4-in-v6 answers must hit the v4 prefixes too
+	for _, p := range refusedPrefixes {
+		if p.Contains(addr) {
 			return false
 		}
 	}

@@ -49,6 +49,20 @@ func fixtureAsset(t *testing.T, name string) []byte {
 	return data
 }
 
+// TestPinnedTorrcMatchesFixture makes the torrc fixture a live pin: the
+// shipped pinnedTorrc constant must stay byte-equal to the S0-proven asset
+// at tests/fixtures/web-service-assets/torrc (the wantTorrc comment above
+// always claimed that provenance; before this test nothing read the file,
+// so the asset was dead weight and the claim unverified). Drift in either
+// half fails HERE, not only as a written-file surprise inside
+// TestEnsureCreatesMissingContainers.
+func TestPinnedTorrcMatchesFixture(t *testing.T) {
+	fixture := fixtureAsset(t, "torrc")
+	if got := []byte(pinnedTorrc); !bytes.Equal(got, fixture) {
+		t.Errorf("pinnedTorrc =\n%q\nfixture web-service-assets/torrc =\n%q", string(got), string(fixture))
+	}
+}
+
 // fakeContainer is one container the fake docker believes in: its status and
 // the -p publish it was created with.
 type fakeContainer struct {

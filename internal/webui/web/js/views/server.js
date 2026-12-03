@@ -1,15 +1,17 @@
-/* server.js — the #/server This-server page (Plan C Tasks 7+8): the six cards,
-   the Rebuild dialog, the Docker image manager, the model change dialog, the
-   passphrase change dialog, the About & updates flow, and the inline
-   long-action block.
+/* server.js — the #/server This-server page (Plan C Tasks 7+8): the seven
+   cards, the Rebuild dialog, the Docker image manager, the model change
+   dialog, the passphrase change dialog, the About & updates flow, and the
+   inline long-action block.
 
    Card inventory, order and one-liners are BINDING copy from the mockup
    digest §This server (ground truth: this-server.html): System image · The
    model · Docker images · Household passphrase · Health & diagnostics ·
    About & updates — each the same icon-card anatomy as the sandbox page
-   (36px tile + title/desc + outline actions), never orange (this page has no
-   primary filled action; the digest's "orange once per screen" means the
-   dashboard's Open).
+   (36px tile + title/desc + outline actions), never orange (this page has
+   no primary filled action; the digest's "orange once per screen" means the
+   dashboard's Open). Plan E adds one card to that inventory, Web browse,
+   right after Docker images: read-only, no verbs (the pipe boots and stops
+   with the sandbox add-on toggles, never from this page).
 
    First-run checklist (spec Goals: "the 'This server' page doubles as the
    setup checklist"): cards never disappear. A card whose fact is not set yet
@@ -32,7 +34,9 @@
    - GET /api/server/diagnostics (prereqs, golden stamp, disk, RAM, version),
      GET /api/server/model (host, port, keySet — never the key), GET
      /api/server/docker/images ({"available":…, "images":[…]}), GET
-     /api/server/model/list (the endpoint probe) feed the cards.
+     /api/server/web-service ({"available":…, "services":[{name,state,
+     image}…] | "error":sentence}, always a 200), GET /api/server/model/list
+     (the endpoint probe) feed the cards.
    - POST /api/server/update {"action":"check"|"install"} (Plan C Task 8)
      queues a global-barrier job (kind update-check/update-install, empty
      sandboxId) with the standard {"job":…} envelope, so the inline block
@@ -109,6 +113,11 @@ const SANDBOX_WORDS = {
 // The API's availability sentence for a server with no Docker daemon, kept in
 // sync with internal/api dockerAbsentSentence (its contract wording).
 const DOCKER_ABSENT = "this server has no Docker daemon running \u2014 the Docker add-on needs it.";
+
+// The web-service route's one gate sentence, kept in sync with internal/api
+// webServiceAbsentSentence (same contract pattern; the body usually carries
+// the server's own copy — this is the fallback it falls back to).
+const WEB_SERVICE_ABSENT = "this server has no Docker daemon running \u2014 web browse needs it.";
 
 function errorLine() {
   const line = el("p", "error-line");
@@ -190,11 +199,13 @@ export function renderServer(ctx) {
   let diag = null; // GET /api/server/diagnostics DTO
   let endpoint = null; // GET /api/server/model DTO {modelHost, modelPort, keySet}
   let catalog = null; // GET /api/server/docker/images DTO
+  let webState = null; // GET /api/server/web-service DTO {available, services[], error}
   let probe = null; // {answered, text}: the model/list verdict
   let probing = false;
   let modelLine = null; // {kind, text}: the last Test result
   let passLine = null; // {kind, text}: the last passphrase-change result
   let catalogLoading = false;
+  let webLoading = false;
 
   function cleanup() {
     alive = false;
@@ -250,6 +261,22 @@ export function renderServer(ctx) {
       if (alive) catalog = { available: false, error: message(err) };
     }
     catalogLoading = false;
+    if (alive) render();
+  }
+
+  // The route is honest 200 in both branches (internal/api webService):
+  // services when the host can run the pipe, one error sentence when it
+  // cannot. A failed FETCH is our error, never the contract sentence.
+  async function loadWebService() {
+    if (webLoading) return;
+    webLoading = true;
+    try {
+      const data = await apiFetch("/api/server/web-service");
+      if (alive) webState = data || { available: false, error: WEB_SERVICE_ABSENT };
+    } catch (err) {
+      if (alive) webState = { available: false, error: message(err) };
+    }
+    webLoading = false;
     if (alive) render();
   }
 
@@ -506,6 +533,38 @@ export function renderServer(ctx) {
       desc,
       dot: catalog ? doneDot(ok) : null,
       actions: [actionButton("Manage", () => dockerDialog(), false)],
+    }).card;
+  }
+
+  // The Plan E web-service state card: read-only facts about the three host
+  // containers the web browse add-on boots (names and docker states come
+  // from the route, never hardcoded here). No verbs and no dialog: booting
+  // and stopping belong to the sandbox's Add-ons toggles. A hollow dot
+  // simply states the plain fact that no part of the pipe runs right now.
+  function webServiceCard() {
+    let desc = "Reading the server\u2019s web services\u2026";
+    let running = false;
+    const extra = el("div");
+    if (webState) {
+      if (webState.available) {
+        desc = "Host containers the web browse add-on runs.";
+        for (const svc of webState.services || []) {
+          const row = el("div", "detail-row");
+          row.appendChild(el("span", "detail-name", svc.name || "?"));
+          row.appendChild(el("span", "detail-state" + (svc.state === "running" ? " is-ok" : ""), svc.state || "?"));
+          extra.appendChild(row);
+        }
+        running = (webState.services || []).some((svc) => svc.state === "running");
+      } else {
+        desc = webState.error || WEB_SERVICE_ABSENT; // the route's sentence, verbatim
+      }
+    }
+    return mgmtCard({
+      icon: "globe",
+      title: "Web browse",
+      desc,
+      dot: webState ? doneDot(running) : null,
+      extra,
     }).card;
   }
 
@@ -1020,6 +1079,7 @@ export function renderServer(ctx) {
     cards.appendChild(systemImageCard());
     cards.appendChild(modelCard());
     cards.appendChild(dockerCard());
+    cards.appendChild(webServiceCard());
     cards.appendChild(passphraseCard());
     cards.appendChild(healthCard());
     cards.appendChild(aboutCard());
@@ -1033,6 +1093,7 @@ export function renderServer(ctx) {
   loadState();
   loadDetails();
   loadCatalog();
+  loadWebService();
   loadProbe();
   return cleanup;
 }

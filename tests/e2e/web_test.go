@@ -851,6 +851,12 @@ func guestExecResultQuiet(r guest.Runner, user, cmd string) string {
 // under it). Anchoring the row to that block is what keeps a stray "- asb"
 // elsewhere in config.yaml from satisfying the plugins.enabled pin.
 func yamlEnabledRow(cfg, key, row string) bool {
+	// The live transport (SSHRunner.Exec) forces a PTY (-tt), whose line
+	// discipline turns every LF into CRLF — normalize first or the block
+	// header reads as "plugins:\r" and the block is never entered (found
+	// live by webe2e-run4; pinned by TestYamlEnabledRowBlockAnchor). Same
+	// house pattern as guestHTTPStatus and guestFirstLine.
+	cfg = strings.ReplaceAll(cfg, "\r\n", "\n")
 	inBlock, sawEnabled := false, false
 	for _, line := range strings.Split(cfg, "\n") {
 		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
@@ -868,6 +874,40 @@ func yamlEnabledRow(cfg, key, row string) bool {
 		}
 	}
 	return false
+}
+
+// TestYamlEnabledRowBlockAnchor is the pure unit pin for the helper above
+// (parser_test.go precedent: pure-helper tests live in the live-gated
+// package and ride any live invocation). Three shapes matter: the LF dump,
+// the CRLF dump the live transport ACTUALLY feeds (SSHRunner.Exec forces
+// -tt, so the remote PTY's ONLCR turns every LF into CRLF — webe2e-run4
+// showed the first live pass fail on this alone, reading "plugins:\r" as a
+// non-block while its own failure dump carried the asb row), and the stray
+// "- asb" outside the plugins block, which must never satisfy the pin.
+func TestYamlEnabledRowBlockAnchor(t *testing.T) {
+	lf := "Warning: Permanently added ...\n" +
+		"_config_version: 56\n" +
+		"plugins:\n" +
+		"  clone_timeout_seconds: 300\n" +
+		"  enabled:\n" +
+		"  - asb\n" +
+		"model:\n" +
+		"  default: stub-model\n" +
+		"Connection to 127.0.0.1 closed.\n"
+	if !yamlEnabledRow(lf, "plugins", "asb") {
+		t.Error("LF-shaped dump: the plugins.enabled asb row was missed")
+	}
+	if !yamlEnabledRow(strings.ReplaceAll(lf, "\n", "\r\n"), "plugins", "asb") {
+		t.Error("CRLF-shaped dump (the live PTY shape): the plugins.enabled asb row was missed")
+	}
+	stray := "plugins:\n  enabled:\n  - keepme\nplatform_toolsets:\n  cli:\n  - asb\n"
+	if yamlEnabledRow(stray, "plugins", "asb") ||
+		yamlEnabledRow(strings.ReplaceAll(stray, "\n", "\r\n"), "plugins", "asb") {
+		t.Error(`a stray "- asb" OUTSIDE the plugins block satisfied the pin`)
+	}
+	if yamlEnabledRow(lf, "web", "asb") {
+		t.Error(`the pin must key on the named block, not any block's list ("web" block has no asb row)`)
+	}
 }
 
 // guestFirstLine mirrors internal/guest.parsedValue: OpenSSH's banner and

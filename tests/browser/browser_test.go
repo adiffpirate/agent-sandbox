@@ -863,10 +863,12 @@ func TestSandboxPageFlows(t *testing.T) {
 
 // ------------------------ (d) server page flows --------------------------
 
-// TestServerPageFlows pins the This-server page without any VM: the model
-// card's Test answer, the Change modal's prefill (host/port echoed, key
-// NEVER shipped back) and its two-step arm, the passphrase change round trip
-// with its empirical copy ("this page stays signed in"), the in-page session
+// TestServerPageFlows pins the This-server page without any VM: the web
+// browse state card's honest branch (service rows when the host's docker
+// answers, the absence sentence when it does not), the model card's Test
+// answer, the Change modal's prefill (host/port echoed, key NEVER shipped
+// back) and its two-step arm, the passphrase change round trip with its
+// empirical copy ("this page stays signed in"), the in-page session
 // surviving that rotation, the persisted theme toggle, and the dev-build
 // honesty on the About card (no update check, no Install).
 func TestServerPageFlows(t *testing.T) {
@@ -890,6 +892,28 @@ func TestServerPageFlows(t *testing.T) {
 	tab.clickText("a", "This server", "d-nav-server")
 	tab.wantTextTimeout("System image", "d-server-page", 30*time.Second)
 	tab.shot("d02-server-page")
+
+	// Web browse card (Plan E, read-only): which branch the page must show
+	// IS the running host's docker state at test time — the route's Status
+	// call doubles as the availability probe — so the Go side reads the
+	// route through the page's own fetch first and pins the card to the
+	// branch that answer says honest (the same two-branch contract
+	// internal/api's TestServerWebServiceRoute pins server-side).
+	webRaw := fmt.Sprint(tab.jsAsync(`fetch('/api/server/web-service',{credentials:'same-origin'}).then(function(r){return r.text();})`))
+	switch {
+	case strings.Contains(webRaw, `"available":true`):
+		for _, name := range []string{"asb-searxng", "asb-tor", "asb-reader"} {
+			tab.wantTextTimeout(name, "d-web-service-"+name, 30*time.Second)
+		}
+		if txt := tab.jsStr(`cardText('Web browse')`); txt == "" {
+			t.Fatalf("Web browse card text = %q, want the three service rows", txt)
+		}
+	case strings.Contains(webRaw, `"available":false`):
+		tab.wantTextTimeout("this server has no Docker daemon running — web browse needs it.", "d-web-service-absent", 30*time.Second)
+	default:
+		t.Fatalf("web-service envelope carries no available flag: %q", webRaw)
+	}
+	tab.shot("d02b-web-services")
 
 	// Model card: Test answers honestly against the stub; the card's probe
 	// line shows the live model count.

@@ -67,7 +67,7 @@ type Pipe struct {
 	dialDirect  func(ctx context.Context, network, addr string) (net.Conn, error)
 	dialIP      func(ctx context.Context, network, addr string) (net.Conn, error)
 	lookupIP    func(ctx context.Context, host string) ([]net.IPAddr, error)
-	waybackBase string // overridable for tests; http://web.archive.org in production
+	waybackBase string // overridable for tests; https://web.archive.org in production (scheme pinned by TestWaybackBaseIsHTTPS)
 
 	srv *http.Server
 	ln  net.Listener
@@ -83,7 +83,7 @@ func New(cfg Config) *Pipe {
 		ledger:      newLedger(time.Hour, 512, time.Now),
 		dialIP:      (&net.Dialer{Timeout: legTimeout}).DialContext,
 		lookupIP:    net.DefaultResolver.LookupIPAddr,
-		waybackBase: "http://web.archive.org",
+		waybackBase: "https://web.archive.org",
 	}
 	// Tolerate trailing slashes in the caller-derived upstream URLs.
 	p.cfg.SearxngURL = strings.TrimSuffix(p.cfg.SearxngURL, "/")
