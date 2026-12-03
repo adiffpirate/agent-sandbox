@@ -7,3 +7,6 @@ memory:
   user_profile_enabled: true
 persona:
   style: concise
+plugins:
+  enabled:
+  - keepme

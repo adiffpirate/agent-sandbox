@@ -52,22 +52,29 @@ func ReadHermesBuildInfo(r Runner) (agentPython, agentDir string, err error) {
 // hermes_config_patch_text plus this daemon's web browse block. It updates
 // the baked config.yaml in place: model routing points at the in-VM LLM
 // proxy and the built-in memory stores are switched on. The web block is
-// owned by the daemon: a non-empty webProvider sets web.backend,
-// web.search_backend and web.extract_backend to the provider id (per-
-// capability keys plus the shared one, so any hermes read path sees it); an
-// empty one pops exactly those three keys, and the web block itself once it
-// has gone empty (including a dangling empty or null block). Every other
-// setting stays untouched.
-func HermesConfigPatchPy(model, webProvider string) string {
-	// The provider id lands in the python source as a JSON string literal:
-	// json.Marshal supplies the quotes and every escape, and JSON's quoted
-	// string syntax is a valid Python string literal, so the render is
-	// unconditionally quote-safe instead of raw-interpolated. Belt — the
-	// API already pins a stored provider to a catalog id (validateAddons);
-	// this keeps any other caller from breaking the script (and the output
-	// for the real ids, "" and the catalog rows, is byte-identical to the
-	// old "%s" form). json.Marshal cannot fail for a plain string.
-	provider, _ := json.Marshal(webProvider)
+// owned by the daemon: webOn sets web.backend, web.search_backend and
+// web.extract_backend to this appliance's own plugin id (per-capability keys
+// plus the shared one, so any hermes read path sees it) and adds that id to
+// the plugins.enabled allow-list hermes requires to load a user plugin at
+// all; webOff pops exactly those three web keys, the web block itself once it
+// has gone empty (including a dangling empty or null block), and the id from
+// plugins.enabled — every other key, and every other enabled plugin, stays
+// exactly where the user put it.
+func HermesConfigPatchPy(model string, webOn bool) string {
+	// Both the plugin id and the off sentinel land in the python source as
+	// JSON string literals: json.Marshal supplies the quotes and every
+	// escape, and JSON's quoted string syntax is a valid Python string
+	// literal, so the render is unconditionally quote-safe instead of
+	// raw-interpolated (the belt the provider era needed — an id from
+	// settings could carry a quote and a backslash; the raw-interpolation
+	// cut would end the literal early and die on a python SyntaxError).
+	// json.Marshal cannot fail for a plain string.
+	webID := ""
+	if webOn {
+		webID = hermesPluginName
+	}
+	web, _ := json.Marshal(webID)
+	plugin, _ := json.Marshal(hermesPluginName)
 	return fmt.Sprintf(`import sys, yaml
 path = sys.argv[1]
 try:
@@ -87,12 +94,21 @@ if not isinstance(mem, dict):
 mem.setdefault("memory_enabled", True)
 mem.setdefault("user_profile_enabled", True)
 web = %s
+plugin = %s
 if web:
     web_cfg = cfg.get("web")
     if not isinstance(web_cfg, dict):
         web_cfg = cfg["web"] = {}
     web_cfg.update({"backend": web, "search_backend": web,
                     "extract_backend": web})
+    plugins = cfg.get("plugins")
+    if not isinstance(plugins, dict):
+        plugins = cfg["plugins"] = {}
+    enabled = plugins.get("enabled")
+    if not isinstance(enabled, list):
+        enabled = plugins["enabled"] = []
+    if web not in enabled:
+        enabled.append(web)
 else:
     web_cfg = cfg.get("web")
     if isinstance(web_cfg, dict):
@@ -100,8 +116,13 @@ else:
             web_cfg.pop(owned, None)
     if web_cfg is None or web_cfg == {}:
         cfg.pop("web", None)
+    plugins = cfg.get("plugins")
+    if isinstance(plugins, dict):
+        enabled = plugins.get("enabled")
+        if isinstance(enabled, list):
+            plugins["enabled"] = [one for one in enabled if one != plugin]
 yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
-`, model, string(provider))
+`, model, string(web), string(plugin))
 }
 
 // HermesWebuiEnvText renders the root-owned env file of bash's
@@ -162,9 +183,272 @@ WantedBy=multi-user.target
 `, agentPython)
 }
 
+// The asb web backend, as the boot installs it. Hermes discovers a user
+// plugin as a flat directory holding plugin.yaml plus __init__.py
+// (hermes_cli/plugins_loader.py loads that ONE file as hermes_plugins.<dir>),
+// opts it in through the plugins.enabled allow-list, and routes to it by
+// web.search_backend / web.extract_backend / web.backend — so the daemon
+// writes the two files, patches those keys, and removes the whole directory
+// when the add-on is off.
+const (
+	hermesPluginName   = "asb"
+	hermesPluginDir    = "/home/agent/.hermes/plugins/asb"
+	hermesAgentEnvPath = "/home/agent/.hermes/.env"
+	// webPipeURLEnvName is the endpoint the plugin reads through hermes' own
+	// get_provider_env (os.environ, then this agent-owned .env). It never
+	// lands in /etc/hermes/webui.env: that file is the web UI's, and the web
+	// half of the boot stays in the plugin dir, config.yaml and this .env.
+	webPipeURLEnvName = "ASB_WEB_URL"
+)
+
+// webPipeURLEnvText is the .env line naming the pinned in-guest pipe
+// endpoint, spelled for printf (the trailing backslash-n is its own).
+const webPipeURLEnvText = webPipeURLEnvName + "=" + webPipeGuestURL + `\n`
+
+// HermesAsbPluginYAML is the plugin.yaml of the flat user plugin: kind
+// backend plus the web-provider declaration, no dependencies to install (the
+// plugin below is stdlib-only).
+const HermesAsbPluginYAML = `name: asb
+version: 1.0.0
+description: "AgentSandbox web pipe — search + page read via the appliance's SearXNG/reader services."
+author: agent-sandbox
+kind: backend
+provides_web_providers:
+  - asb
+`
+
+// HermesAsbPluginPy is the plugin's __init__.py: the provider class lives in
+// THIS file, because the loader imports one file per plugin directory
+// (hermes_plugins.<dir> from __init__.py) and a second module would be an
+// import that has to resolve across the loader's namespace — the single-file
+// shape removes that gamble.
+//
+// The class implements the pinned v0.23.5 WebSearchProvider ABC (abstract
+// name/is_available, supports_extract must be overridden to True, search
+// answers {"success","data":{"web":[titled rows]}}, extract answers one row
+// per URL with an "error" key on failure). The wire shapes are copied here on
+// purpose: importing plugins.web._common would tie an appliance-owned file to
+// hermes' bundle internals.
+const HermesAsbPluginPy = `"""asb: the agent-sandbox web pipe as this Hermes' web backend.
+
+One backend, both capabilities. web_search goes to the appliance's own pipe
+(GET /search, answered by this sandbox's SearXNG); a page read goes to the
+same pipe (POST /fetch), which admits the URL first — the guest holds no URL
+guard of its own. Stdlib only: the pipe, not this plugin, decides what may be
+fetched.
+
+Env: ASB_WEB_URL, the pinned in-guest endpoint of this sandbox's pipe. The
+boot writes it into ~/.hermes/.env; with no such line (a web-off boot) the
+backend reports itself unavailable and hermes never routes to it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional
+
+from agent.web_search_provider import WebSearchProvider, get_provider_env
+
+logger = logging.getLogger(__name__)
+
+ENV_VAR = "ASB_WEB_URL"
+SEARCH_PATH = "/search"
+FETCH_PATH = "/fetch"
+
+# The pipe caps one request (its tor->direct->wayback ladder) at 60 s; this
+# client gives up a little earlier so a stuck pipe lands as an honest error
+# row instead of a hung tool call.
+PIPE_TIMEOUT = 55
+
+
+def pipe_base() -> str:
+    """The pipe endpoint, or "" when this Hermes was never booted with web.
+
+    It never raises: hermes calls is_available on every tools view, and the
+    config layer's secret-scope errors must read as "no endpoint configured"
+    (the same outcome as any provider whose key is missing), not as a crash in
+    a paint path.
+    """
+    try:
+        return get_provider_env(ENV_VAR).rstrip("/")
+    except Exception:
+        return ""
+
+
+# --- Wire shapes: self-contained copies of the bundle's _common helpers.
+# The pinned contract is the dict, not the import.
+def search_ok(web_results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {"success": True, "data": {"web": web_results}}
+
+
+def search_fail(error: str) -> Dict[str, Any]:
+    return {"success": False, "error": error}
+
+
+def title_hit(title: str, url: str, description: str, position: int) -> Dict[str, Any]:
+    """Title-first row: the historical wire shape of the bundle's
+    metasearch providers, key order included."""
+    return {"title": title, "url": url, "description": description, "position": position}
+
+
+def document(url: str, title: str, content: str) -> Dict[str, Any]:
+    """Successful extract entry; raw_content mirrors content."""
+    return {
+        "url": url, "title": title, "content": content, "raw_content": content,
+        "metadata": {"sourceURL": url, "title": title},
+    }
+
+
+def page_error(url: str, error: str) -> Dict[str, Any]:
+    return {"url": url, "title": "", "content": "", "error": error}
+
+
+def pipe_reply(url: str, payload: Optional[Dict[str, Any]], label: str):
+    """One pipe call: (reply, None) on success, (None, message) on failure.
+
+    The pipe answers HTTP 200 with either its payload or {"error": ...}, so an
+    admission refusal's own sentence is what reaches the model — the verdict is
+    the pipe's, and this plugin must not reword or second-guess it. A
+    transport fault is worded here too: per the ABC, extract never raises.
+    """
+    body = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=PIPE_TIMEOUT) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        logger.warning("asb %s: HTTP %s", label, exc.code)
+        return None, "the web pipe answered HTTP %s" % (exc.code,)
+    except Exception as exc:
+        logger.warning("asb %s: %s", label, exc)
+        return None, "the web pipe is unreachable: %s" % (exc,)
+    try:
+        reply = json.loads(raw)
+    except ValueError:
+        return None, "the web pipe answered unparseable JSON"
+    if not isinstance(reply, dict):
+        return None, "the web pipe answered a reply that is not an object"
+    if reply.get("error"):
+        return None, str(reply.get("error"))
+    return reply, None
+
+
+class AsbPipeProvider(WebSearchProvider):
+    """Search + page read through the appliance's self-hosted web pipe."""
+
+    NAME = "asb"
+    DISPLAY_NAME = "Web pipe (self-hosted)"
+    KEY_ENV = ENV_VAR
+
+    name = property(lambda self: self.NAME)
+    display_name = property(lambda self: self.DISPLAY_NAME)
+
+    def is_available(self) -> bool:
+        """Cheap check, no network: hermes paints it on every tools view."""
+        return bool(pipe_base())
+
+    def supports_search(self) -> bool:
+        return True
+
+    def supports_extract(self) -> bool:
+        return True
+
+    def search(self, query: str, limit: int = 5) -> Dict[str, Any]:
+        base = pipe_base()
+        if not base:
+            return search_fail("%s is not set" % ENV_VAR)
+        url = base + SEARCH_PATH + "?" + urllib.parse.urlencode({"q": query})
+        reply, failure = pipe_reply(url, None, "search")
+        if failure is not None:
+            return search_fail(failure)
+        rows = reply.get("results")
+        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        try:
+            cap = max(1, int(limit))
+        except (TypeError, ValueError):
+            cap = 5
+        # The pipe's own order is kept: it is the order the fetch ledger was
+        # recorded in, and the pipe already caps what the guest may see.
+        web_results = [
+            title_hit(str(row.get("title", "")), str(row.get("url", "")),
+                      str(row.get("content", "")), i + 1)
+            for i, row in enumerate(rows[:cap])
+        ]
+        logger.info("asb search '%s': %d results", query, len(web_results))
+        return search_ok(web_results)
+
+    def extract(self, urls: List[str], **kwargs: Any) -> List[Dict[str, Any]]:
+        """One POST /fetch per URL, the pipe's admission verdict riding in the
+        same body-driven contract. Unknown kwargs (format, include_raw,
+        max_chars) are ignored on purpose: the pipe does its own extraction."""
+        base = pipe_base()
+        out: List[Dict[str, Any]] = []
+        for url in urls or []:
+            if not base:
+                out.append(page_error(url, "%s is not set" % ENV_VAR))
+                continue
+            reply, failure = pipe_reply(base + FETCH_PATH, {"url": url}, "fetch")
+            if failure is not None:
+                out.append(page_error(url, failure))
+                continue
+            title = str(reply.get("title") or "") or url
+            text = str(reply.get("text") or "")
+            if reply.get("stale"):
+                text = "[archive snapshot: the live page was not reachable]\n" + text
+            out.append(document(url, title, text))
+        return out
+
+
+def register(ctx) -> None:
+    ctx.register_web_search_provider(AsbPipeProvider())
+`
+
+// b64Write is the house idiom for putting a generated guest file on disk from
+// an Exec chain: the payload rides base64-encoded (never echoed, never
+// shell-escaped) under a 077 umask, and the mode/owner are set after.
+func b64Write(marker, path string) string {
+	return fmt.Sprintf(" && ( umask 077; printf '%%s' '%s' | base64 -d > %s )", marker, path)
+}
+
+// hermesWebOnStep writes the two plugin files (before the service restart
+// below, so the first boot of the unit already sees the backend), and upserts
+// the pipe endpoint into the agent's own .env: touch-tolerant, grep-guarded
+// so a re-boot never grows the file, and chowned to the agent afterwards
+// because the write above runs as root.
+var hermesWebOnStep = " && mkdir -p " + hermesPluginDir +
+	b64Write("__PLUGIN_YAML_B64__", hermesPluginDir+"/plugin.yaml") +
+	b64Write("__PLUGIN_PY_B64__", hermesPluginDir+"/__init__.py") +
+	" && chmod 0644 " + hermesPluginDir + "/plugin.yaml " + hermesPluginDir + "/__init__.py" +
+	" && chown -R agent:agent " + hermesPluginDir +
+	" && ( touch " + hermesAgentEnvPath +
+	" && grep -q '^" + webPipeURLEnvName + "=' " + hermesAgentEnvPath +
+	" || printf '" + webPipeURLEnvText + "' >> " + hermesAgentEnvPath +
+	" ) && chown agent:agent " + hermesAgentEnvPath
+
+// hermesWebOffStep is off-means-off for the plugin half of the boot: the
+// plugin directory is gone (so hermes cannot route to a dead endpoint) and
+// the endpoint line is out of the agent's .env. The delete is failure-
+// tolerant on purpose — a guest that never had web on has no .env line to
+// delete, and rm -rf before it has already removed everything this daemon
+// owns there — and the test -f guard keeps that case quiet.
+var hermesWebOffStep = " && rm -rf " + hermesPluginDir +
+	" && test -f " + hermesAgentEnvPath +
+	" && sed -i '/^" + webPipeURLEnvName + "=/d' " + hermesAgentEnvPath + " || true"
+
 // hermesInstallChain mirrors the single non-echoed root Exec in bash's
 // start_hermes. Newlines are removed by Runner.Exec just as bash's _ssh does;
-// the placeholders keep the three base64 blobs and the interpreter distinct.
+// the placeholders keep the base64 blobs and the interpreter distinct.
+// __WEB_STEP__ carries the web browse half: with the add-on on it writes the
+// asb plugin and the .env endpoint, with it off it removes both, so an off
+// boot never leaves a working web tool behind.
 const hermesInstallChain = `install -d -m 0755 /etc/hermes
 && ( umask 077; printf '%s' '__ENV_B64__' | base64 -d > /etc/hermes/webui.env )
 && chmod 0600 /etc/hermes/webui.env
@@ -172,6 +456,7 @@ const hermesInstallChain = `install -d -m 0755 /etc/hermes
 && chown -R agent:agent /home/agent/.local /home/agent/.local/state /home/agent/.local/state/hermes-webui
 && printf '%s' '__CONFIG_B64__' | base64 -d | '__AGENT_PYTHON__' - '/home/agent/.hermes/config.yaml'
 && chown agent:agent /home/agent/.hermes/config.yaml
+__WEB_STEP__
 && printf '%s' '__UNIT_B64__' | base64 -d > /etc/systemd/system/hermes-webui.service
 && chmod 0644 /etc/systemd/system/hermes-webui.service
 && systemctl daemon-reload
@@ -185,10 +470,11 @@ const hermesInstallChain = `install -d -m 0755 /etc/hermes
 // passed to an echoed command), then waits for the service to answer. The
 // config patch is piped to the agent's own Python (as root, no script left on
 // disk) with the baked config.yaml as argv[1], exactly as in bash. The web
-// add-on drives the config.yaml web block: enabled embeds the provider id,
-// anything else (missing, disabled, or an enabled add-on without a provider)
-// renders the off script that pops the keys — a disabled add-on never leaves
-// a working web tool behind.
+// add-on drives the config.yaml web block plus the asb plugin dir and its
+// endpoint line: an enabled row installs them, anything else (missing or
+// disabled) renders the popping script and removes them — a disabled add-on
+// never leaves a working web tool behind. No provider id enters this path:
+// the plugin is the appliance's own, and admission lives in the pipe.
 func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, web sandbox.Addon) error {
 	agentPython, _, err := ReadHermesBuildInfo(r)
 	if err != nil {
@@ -198,18 +484,22 @@ func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, we
 	if err := EnsureAgentDown(r, "opencode"); err != nil {
 		return err
 	}
-	webProvider := ""
-	if web.Enabled {
-		webProvider = web.Provider
-	}
 	encode := func(s string) string {
 		return base64.StdEncoding.EncodeToString([]byte(s))
 	}
+	webStep := hermesWebOffStep
+	if web.Enabled {
+		webStep = strings.NewReplacer(
+			"__PLUGIN_YAML_B64__", encode(HermesAsbPluginYAML),
+			"__PLUGIN_PY_B64__", encode(HermesAsbPluginPy),
+		).Replace(hermesWebOnStep)
+	}
 	cmd := strings.NewReplacer(
 		"__ENV_B64__", encode(HermesWebuiEnvText(model, agentPython, ports, e)),
-		"__CONFIG_B64__", encode(HermesConfigPatchPy(model, webProvider)),
+		"__CONFIG_B64__", encode(HermesConfigPatchPy(model, web.Enabled)),
 		"__AGENT_PYTHON__", agentPython,
 		"__UNIT_B64__", encode(HermesUnit(agentPython)),
+		"__WEB_STEP__", webStep,
 	).Replace(hermesInstallChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {
 		return fmt.Errorf("ERROR: could not install the Hermes web UI service in the VM: %w", err)

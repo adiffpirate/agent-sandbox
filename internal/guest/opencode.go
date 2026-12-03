@@ -22,31 +22,42 @@ var (
 	opencodeURLs    = regexp.MustCompile(`"urls"\s*:\s*\[([^\]]*)\]`)
 )
 
+// webMCPTimeoutMS is the asb-web MCP timeout written into opencode.json (R2):
+// 60000 ms, the webpipe's own request cap, so the MCP layer never kills a
+// call that the pipe is still working on. The helper's upstream timeout is
+// 55 s (webfetchmcp.go).
+const webMCPTimeoutMS = 60000
+
 // OpenCodeConfigJSON renders the byte-exact V2 config of bash's
 // opencode_config_json. An empty apiKey becomes "local" (bash's ${3:-local}),
 // and the output limit is half the context size (bash's $((context / 2))).
-// A non-empty webProvider additionally turns on the native websearch tool for
-// that provider and registers the asb-web MCP server (the page-read leg);
-// the name "webfetch" stays unused because it is OpenCode's built-in tool.
-// An empty webProvider renders neither key, byte-identical to before.
-func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webProvider string) string {
+// webOn turns OpenCode's own cloud-provider search OFF with the literal
+// `"websearch": false` (S0-proven accepted by the pinned 2.2.7 — the appliance
+// has no cloud search key to hand the guest any more) and registers the
+// asb-web local MCP server, whose command is the two-tool pipe helper. webOff
+// renders neither key, byte-identical to the pre-web config.
+//
+// webMCPTimeoutMS is an INTEGER on purpose: the pinned binary normalizes it to
+// the server's startup, catalog and execution budgets (S0 probe), and 60000 ms
+// matches the webpipe's own whole-request cap so a full tor->direct->wayback
+// ladder is never cut off mid-flight (the helper gives the pipe 55 s).
+func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webOn bool) string {
 	if apiKey == "" {
 		apiKey = "local"
 	}
 	web := ""
-	if webProvider != "" {
-		web = fmt.Sprintf(`  "websearch": {
-    "provider": %q
-  },
+	if webOn {
+		web = fmt.Sprintf(`  "websearch": false,
   "mcp": {
     "servers": {
       "asb-web": {
         "type": "local",
-        "command": ["python3", %q]
+        "command": ["python3", %q],
+        "timeout": %d
       }
     }
   },
-`, webProvider, webfetchMCPPath)
+`, webfetchMCPPath, webMCPTimeoutMS)
 	}
 	return fmt.Sprintf(`{
   "$schema": "https://opencode.ai/config.json",
@@ -147,10 +158,11 @@ __WEB_STEP__
 // other agent's unit first, installs OpenCode in one quiet Exec chain (the
 // config and credentials are base64-encoded, never passed to an echoed
 // command), and waits for the service to answer. The web add-on drives the
-// websearch/mcp keys in opencode.json and the asb-webfetch helper on disk:
-// enabled embeds the provider id and writes the helper, anything else
-// (missing, disabled, or an enabled add-on without a provider) renders the
-// clean config and removes the helper — mirroring the hermes side.
+// websearch/mcp keys in opencode.json and the asb-web helper on disk: an
+// enabled row writes the helper and the MCP block, anything else (missing or
+// disabled) renders the clean config and removes the helper — mirroring the
+// hermes side. No provider id enters this path any more: the helper speaks to
+// the appliance's own pipe, and admission is the pipe's decision.
 func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *sandbox.Env, web sandbox.Addon) error {
 	DisableIdle(r, "hermes-webui")
 	if err := EnsureAgentDown(r, "hermes-webui"); err != nil {
@@ -160,20 +172,16 @@ func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *
 	if e != nil {
 		apiKey, pw = e.LLMAPIKey, e.OpenCodePassword
 	}
-	webProvider := ""
-	if web.Enabled {
-		webProvider = web.Provider
-	}
 	encode := func(s string) string {
 		return base64.StdEncoding.EncodeToString([]byte(s))
 	}
 	webStep := "&& rm -f " + webfetchMCPPath
-	if webProvider != "" {
-		helper := encode(WebfetchMCPPy(webProvider))
+	if web.Enabled {
+		helper := encode(WebfetchMCPPy())
 		webStep = fmt.Sprintf("&& printf '%%s' '%s' | base64 -d > %s\n&& chmod 0755 %s", helper, webfetchMCPPath, webfetchMCPPath)
 	}
 	cmd := strings.NewReplacer(
-		"__CONFIG_B64__", encode(OpenCodeConfigJSON(model, ctxSize, apiKey, webProvider)),
+		"__CONFIG_B64__", encode(OpenCodeConfigJSON(model, ctxSize, apiKey, web.Enabled)),
 		"__ENV_B64__", encode(OpenCodeEnvText(pw)),
 		"__UNIT_B64__", encode(OpenCodeUnit(ports.AgentVM)),
 		"__WEB_STEP__", webStep,

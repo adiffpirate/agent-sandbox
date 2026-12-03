@@ -8,6 +8,10 @@ memory:
 persona:
   style: concise
 web:
-  backend: tavily
-  search_backend: tavily
-  extract_backend: tavily
+  backend: asb
+  search_backend: asb
+  extract_backend: asb
+plugins:
+  enabled:
+  - keepme
+  - asb

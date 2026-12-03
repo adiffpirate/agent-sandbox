@@ -1,5 +1,6 @@
 # Pre-seed config.yaml for the web browse patch tests: a guest config as an
-# older on-boot left it (provider exa), plus keys the patch must never touch.
+# older on-boot left it (provider exa), a plugins.enabled row the daemon must
+# leave alone (keepme), plus keys the patch must never touch.
 model:
   default: legacy-model
   provider: openrouter
@@ -12,3 +13,6 @@ web:
   backend: exa
   search_backend: exa
   extract_backend: exa
+plugins:
+  enabled:
+  - keepme

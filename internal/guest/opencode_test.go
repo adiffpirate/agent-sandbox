@@ -98,7 +98,7 @@ func testServer(t *testing.T, handler http.HandlerFunc) sandbox.Ports {
 // TestOpenCodeConfigFixture pins the complete config JSON against the capture
 // of bash's opencode_config_json code 124000 local.
 func TestOpenCodeConfigFixture(t *testing.T) {
-	got := OpenCodeConfigJSON("code", 124000, "local", "")
+	got := OpenCodeConfigJSON("code", 124000, "local", false)
 	if want := task9Fixture(t, "opencode-config.json"); got != want {
 		t.Fatalf("OpenCodeConfigJSON =\n%s\nwant fixture:\n%s", got, want)
 	}
@@ -121,7 +121,7 @@ func TestOpenCodeConfigOutputHalfContext(t *testing.T) {
 			} `json:"models"`
 		} `json:"providers"`
 	}
-	if err := json.Unmarshal([]byte(OpenCodeConfigJSON("code", 124000, "", "")), &doc); err != nil {
+	if err := json.Unmarshal([]byte(OpenCodeConfigJSON("code", 124000, "", false)), &doc); err != nil {
 		t.Fatalf("config is not valid JSON: %v", err)
 	}
 	if doc.Model != "local/code" {
@@ -136,31 +136,36 @@ func TestOpenCodeConfigOutputHalfContext(t *testing.T) {
 	}
 }
 
-// TestOpenCodeConfigWebKeys covers the web browse keys: a non-empty provider
-// adds "websearch" plus the "mcp" block with the asb-web local server, an
-// empty provider adds neither. The name "webfetch" is OpenCode's built-in
-// tool and must never be used as the MCP server key.
+// TestOpenCodeConfigWebKeys covers the two web keys of the pipe era. Web-ON
+// turns OpenCode's own cloud-provider search OFF with the S0-proven literal
+// `"websearch": false` and registers the asb-web local MCP server: the helper
+// as its command, and `"timeout": 60000` as an INTEGER (R2 — the pinned 2.2.7
+// normalizes it to startup/catalog/execution 60000, which is the webpipe
+// request cap, while the helper's own upstream timeout stays 55 s). Web-OFF
+// carries neither key, byte-identical to the pre-web fixture. The name
+// "webfetch" is OpenCode's built-in tool and must never be the MCP server key.
 func TestOpenCodeConfigWebKeys(t *testing.T) {
-	got := OpenCodeConfigJSON("code", 124000, "local", "tavily")
+	got := OpenCodeConfigJSON("code", 124000, "local", true)
 	if !json.Valid([]byte(got)) {
 		t.Fatalf("config is not valid JSON:\n%s", got)
 	}
 	var doc struct {
-		Websearch *struct {
-			Provider string `json:"provider"`
-		} `json:"websearch"`
-		MCP struct {
+		Websearch *bool `json:"websearch"`
+		MCP       struct {
 			Servers map[string]struct {
 				Type    string   `json:"type"`
 				Command []string `json:"command"`
+				Timeout *int     `json:"timeout"`
 			} `json:"servers"`
 		} `json:"mcp"`
 	}
 	if err := json.Unmarshal([]byte(got), &doc); err != nil {
 		t.Fatalf("config is not valid JSON: %v", err)
 	}
-	if doc.Websearch == nil || doc.Websearch.Provider != "tavily" {
-		t.Errorf("websearch = %+v, want provider tavily", doc.Websearch)
+	if doc.Websearch == nil {
+		t.Errorf(`config has no "websearch" key, want the literal false (the built-in cloud search must be off)`)
+	} else if *doc.Websearch {
+		t.Errorf(`"websearch" = true, want false`)
 	}
 	server, ok := doc.MCP.Servers["asb-web"]
 	if !ok {
@@ -173,10 +178,19 @@ func TestOpenCodeConfigWebKeys(t *testing.T) {
 	if strings.Join(server.Command, " ") != strings.Join(wantCmd, " ") {
 		t.Errorf("asb-web command = %q, want %q", server.Command, wantCmd)
 	}
+	if server.Timeout == nil {
+		t.Fatalf("asb-web has no timeout key: %s", got)
+	}
+	if *server.Timeout != webMCPTimeoutMS {
+		t.Errorf("asb-web timeout = %d, want %d", *server.Timeout, webMCPTimeoutMS)
+	}
+	if !strings.Contains(got, `"timeout": 60000`) {
+		t.Errorf(`asb-web timeout must be the bare integer 60000 in the config text:\n%s`, got)
+	}
 	if strings.Contains(got, `"webfetch"`) {
 		t.Errorf("config must not name an MCP server webfetch (built-in tool name):\n%s", got)
 	}
-	off := OpenCodeConfigJSON("code", 124000, "local", "")
+	off := OpenCodeConfigJSON("code", 124000, "local", false)
 	if strings.Contains(off, "websearch") || strings.Contains(off, `"mcp"`) {
 		t.Errorf("off config must carry neither websearch nor mcp keys:\n%s", off)
 	}
@@ -346,10 +360,13 @@ func TestStartOpenCodeQuietInstall(t *testing.T) {
 	}
 }
 
-// TestStartOpenCodeWebAddonChain pins the install chain per add-on state:
-// enabled+provider writes the helper (0755, base64 like the other payloads)
-// and embeds the websearch config; every off state removes the helper with
-// rm -f and carries no helper payload.
+// TestStartOpenCodeWebAddonChain pins the install chain per add-on state, and
+// pins that the provider concept is GONE from this layer (R4): both rows that
+// still carry a stale Provider value must render exactly like their
+// provider-free siblings, because nothing reads the field any more (Task 5
+// deletes it). "enabled" writes the two-tool helper as a base64 payload and
+// chmods it 0755, next to the web-on config; "missing" and "disabled" remove
+// the helper with rm -f and render the plain config.
 func TestStartOpenCodeWebAddonChain(t *testing.T) {
 	stubSleep(t)
 	ports := testServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -360,11 +377,9 @@ func TestStartOpenCodeWebAddonChain(t *testing.T) {
 		addon  sandbox.Addon
 		helper string
 	}{
-		{"on-tavily", sandbox.Addon{Enabled: true, Provider: "tavily"}, "write"},
-		{"on-firecrawl", sandbox.Addon{Enabled: true, Provider: "firecrawl"}, "write"},
+		{"enabled", sandbox.Addon{Enabled: true, Provider: "legacy-row"}, "write"},
 		{"missing", sandbox.Addon{}, "rm"},
-		{"disabled-with-stale-provider", sandbox.Addon{Enabled: false, Provider: "tavily"}, "rm"},
-		{"enabled-without-provider", sandbox.Addon{Enabled: true}, "rm"},
+		{"disabled", sandbox.Addon{Enabled: false, Provider: "legacy-row"}, "rm"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,14 +413,13 @@ func TestStartOpenCodeWebAddonChain(t *testing.T) {
 				if !strings.Contains(chain, "chmod 0755 /usr/local/bin/asb-webfetch-mcp.py") {
 					t.Errorf("helper write must set mode 0755: %s", chain)
 				}
-				provider := tc.addon.Provider
-				wantCfg := base64.StdEncoding.EncodeToString([]byte(OpenCodeConfigJSON("code", 124000, "local", provider)))
+				wantCfg := base64.StdEncoding.EncodeToString([]byte(OpenCodeConfigJSON("code", 124000, "local", true)))
 				if !strings.Contains(chain, wantCfg) {
-					t.Errorf("install chain missing base64 of the web-on opencode.json for %s", provider)
+					t.Errorf("install chain missing base64 of the web-on opencode.json")
 				}
-				wantPy := base64.StdEncoding.EncodeToString([]byte(WebfetchMCPPy(provider)))
+				wantPy := base64.StdEncoding.EncodeToString([]byte(WebfetchMCPPy()))
 				if !strings.Contains(chain, wantPy) {
-					t.Errorf("install chain missing base64 of the %s helper", provider)
+					t.Errorf("install chain missing base64 of the pipe helper")
 				}
 			case "rm":
 				if wroteHelper || !removed {
@@ -414,53 +428,58 @@ func TestStartOpenCodeWebAddonChain(t *testing.T) {
 				if strings.Contains(chain, "asb-webfetch-mcp.py' | base64") {
 					t.Errorf("off chain carries a helper payload: %s", chain)
 				}
+				wantCfg := base64.StdEncoding.EncodeToString([]byte(OpenCodeConfigJSON("code", 124000, "local", false)))
+				if !strings.Contains(chain, wantCfg) {
+					t.Errorf("install chain missing base64 of the web-off opencode.json")
+				}
 			}
 		})
 	}
 }
 
-// TestWebfetchMCPPyTemplate pins the per-provider helper content: the
-// provider id is baked in, the endpoint host and key shape of the provider's
-// page-read leg are present, the tool is web_read, and the SSRF guard matches
-// the whitelist proxy's private/CGNAT refusal set.
+// TestWebfetchMCPPyTemplate pins the pipe-era helper as written: ONE const
+// with ONE marker (the pinned guest endpoint of the web pipe), the pipe's two
+// routes spelled out from it, exactly the two tools, the 55 s upstream
+// timeout that fits the 60000 ms MCP budget (R2), and the client-side
+// MAX_TEXT clamp. Everything the provider era baked in is gone: no upstream
+// leg of its own (the banned list below names the two that used to be there),
+// and no guest-side SSRF twin either — admission is the pipe's
+// job now (defense-in-depth lives host-side), so a stale local guard would
+// only ever refuse a page the pipe already admitted.
 func TestWebfetchMCPPyTemplate(t *testing.T) {
-	tavily := WebfetchMCPPy("tavily")
+	helper := WebfetchMCPPy()
 	for _, frag := range []string{
-		`PROVIDER = "tavily"`,
-		"api.tavily.com/extract",
-		`"X-Tavily-Access-Mode": "keyless"`,
-		"web_read",
-		"initialize",
-		"tools/list",
-		"tools/call",
-		"ipaddress",
-		"100.64.0.0/10",
-		"is_private",
+		"#!/usr/bin/env python3",
+		`http://10.0.2.100:8444/search`,
+		`http://10.0.2.100:8444/fetch`,
+		`"web_search"`, `"web_read"`,
+		"initialize", "tools/list", "tools/call",
+		`"name": "asb-web"`,
+		"MAX_TEXT = 200000",
+		"PIPE_TIMEOUT = 55",
+		"urllib.request",
 	} {
-		if !strings.Contains(tavily, frag) {
-			t.Errorf("tavily helper missing %q", frag)
+		if !strings.Contains(helper, frag) {
+			t.Errorf("helper missing %q:\n%s", frag, helper)
 		}
 	}
-	if strings.Contains(tavily, "api.firecrawl.dev") {
-		t.Errorf("tavily helper references firecrawl")
-	}
-	fire := WebfetchMCPPy("firecrawl")
-	for _, frag := range []string{
-		`PROVIDER = "firecrawl"`,
-		"api.firecrawl.dev", "/scrape",
-		"web_read",
+	for _, banned := range []string{
+		"api.tavily", "firecrawl", "X-Tavily", "PROVIDER", "EXTRACT_URL",
+		"target_refusal", "ipaddress", "100.64.0.0/10",
+		webPipeURLMarker,
 	} {
-		if !strings.Contains(fire, frag) {
-			t.Errorf("firecrawl helper missing %q", frag)
+		if strings.Contains(helper, banned) {
+			t.Errorf("helper still references %q", banned)
 		}
 	}
-	if strings.Contains(fire, "X-Tavily-Access-Mode") || strings.Contains(fire, "api.tavily.com") {
-		t.Errorf("firecrawl helper references tavily")
+	if !strings.HasPrefix(helper, "#!/usr/bin/env python3") {
+		t.Errorf("helper must start with a python3 shebang: %q", helper[:40])
 	}
-	for _, py := range []string{tavily, fire} {
-		if !strings.HasPrefix(py, "#!/usr/bin/env python3") {
-			t.Errorf("helper must start with a python3 shebang: %q", py[:40])
-		}
+	// The two budgets must stay ordered: helper (55 s) < MCP timeout
+	// (webMCPTimeoutMS) is what lets an honest pipe failure reach the model
+	// before OpenCode kills the server.
+	if 55*time.Second >= time.Duration(webMCPTimeoutMS)*time.Millisecond {
+		t.Errorf("helper upstream timeout of 55 s must stay under the %d ms MCP budget", webMCPTimeoutMS)
 	}
 }
 

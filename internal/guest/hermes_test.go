@@ -115,9 +115,9 @@ func TestHermesEnvFixture(t *testing.T) {
 
 // TestHermesConfigPatchFixture pins the agent-side Python patch against the
 // capture of bash's hermes_config_patch_text code plus this daemon's web
-// browse block: the web-off render (empty provider) for model code.
+// browse block: the web-off render for model code.
 func TestHermesConfigPatchFixture(t *testing.T) {
-	got := HermesConfigPatchPy("code", "")
+	got := HermesConfigPatchPy("code", false)
 	if want := hermesFixture(t, "hermes-config-patch.py"); got != want {
 		t.Fatalf("HermesConfigPatchPy =\n%s\nwant fixture:\n%s", got, want)
 	}
@@ -150,36 +150,69 @@ func runConfigPatch(t *testing.T, script, seed string) string {
 	return string(got)
 }
 
-// TestHermesConfigPatchWebBlock runs the patch over a guest config that an
-// older boot left with the exa web block. On: the three daemon-owned keys
-// carry the provider id (per-capability plus shared backend, so every hermes
-// read path sees it) and every other setting survives untouched. Off: all
-// three keys pop, the now-empty web block goes with them, and nothing else
-// moves.
+// TestHermesConfigPatchWebBlock runs the patch over a guest config an older
+// boot left behind: the stale exa web block plus a plugins.enabled row the
+// daemon does NOT own (keepme). On: the three daemon-owned web keys carry the
+// appliance's own plugin id (per-capability plus the shared one, so every
+// hermes read path sees it) and plugins.enabled gains asb — appended, never
+// rewritten. Off: the three web keys pop, the now-empty web block goes with
+// them, and asb alone leaves plugins.enabled while keepme survives. Nothing
+// else moves.
 func TestHermesConfigPatchWebBlock(t *testing.T) {
 	seed := hermesFixture(t, "hermes-config-seed")
 
 	t.Run("on", func(t *testing.T) {
-		got := runConfigPatch(t, HermesConfigPatchPy("code", "tavily"), seed)
+		got := runConfigPatch(t, HermesConfigPatchPy("code", true), seed)
 		if want := hermesFixture(t, "hermes-config-web-on"); got != want {
 			t.Fatalf("web-on config =\n%s\nwant fixture:\n%s", got, want)
+		}
+		for _, frag := range []string{
+			"backend: asb", "search_backend: asb", "extract_backend: asb",
+			"- keepme", "- asb",
+		} {
+			if !strings.Contains(got, frag) {
+				t.Errorf("web-on config missing %q:\n%s", frag, got)
+			}
+		}
+		if strings.Contains(got, "exa") {
+			t.Errorf("web-on config kept the stale provider block:\n%s", got)
 		}
 	})
 
 	t.Run("off", func(t *testing.T) {
-		got := runConfigPatch(t, HermesConfigPatchPy("code", ""), seed)
+		got := runConfigPatch(t, HermesConfigPatchPy("code", false), seed)
 		if want := hermesFixture(t, "hermes-config-web-off"); got != want {
 			t.Fatalf("web-off config =\n%s\nwant fixture:\n%s", got, want)
 		}
-		for _, frag := range []string{"web:", "exa"} {
+		for _, frag := range []string{"web:", "exa", "asb"} {
 			if strings.Contains(got, frag) {
 				t.Errorf("web-off config still carries %q:\n%s", frag, got)
 			}
 		}
+		if !strings.Contains(got, "keepme") {
+			t.Errorf("web-off config lost a plugins.enabled row it does not own:\n%s", got)
+		}
+	})
+
+	t.Run("on-then-off-then-on-is-idempotent", func(t *testing.T) {
+		// Two web-on boots must not grow the allow-list, and the off render of
+		// an on config must land exactly on the off fixture.
+		once := runConfigPatch(t, HermesConfigPatchPy("code", true), seed)
+		twice := runConfigPatch(t, HermesConfigPatchPy("code", true), once)
+		if once != twice {
+			t.Fatalf("web-on patch is not idempotent:\n%s\n---\n%s", once, twice)
+		}
+		off := runConfigPatch(t, HermesConfigPatchPy("code", false), once)
+		if strings.Contains(off, "asb") || !strings.Contains(off, "keepme") {
+			t.Errorf("asb survived an off render of an on config:\n%s", off)
+		}
+		if want := hermesFixture(t, "hermes-config-web-off"); off != want {
+			t.Errorf("off render of an on config differs from the off fixture:\n%s\nwant:\n%s", off, want)
+		}
 	})
 
 	t.Run("off-keeps-unowned-web-keys", func(t *testing.T) {
-		got := runConfigPatch(t, HermesConfigPatchPy("code", ""),
+		got := runConfigPatch(t, HermesConfigPatchPy("code", false),
 			"web:\n  backend: exa\n  extract_char_limit: 20000\n")
 		if !strings.Contains(got, "extract_char_limit: 20000") {
 			t.Errorf("unowned web key dropped:\n%s", got)
@@ -190,35 +223,91 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 	})
 
 	t.Run("off-removes-dangling-empty-web-block", func(t *testing.T) {
-		got := runConfigPatch(t, HermesConfigPatchPy("code", ""), "web:\n")
+		got := runConfigPatch(t, HermesConfigPatchPy("code", false), "web:\n")
 		if strings.Contains(got, "web") {
 			t.Errorf("empty web block survived:\n%s", got)
 		}
 	})
 
 	t.Run("on-replaces-scalar-web", func(t *testing.T) {
-		got := runConfigPatch(t, HermesConfigPatchPy("code", "tavily"), "web: exa\n")
-		if !strings.Contains(got, "backend: tavily") || strings.Contains(got, "exa") {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", true), "web: exa\n")
+		if !strings.Contains(got, "backend: asb") || strings.Contains(got, "exa") {
 			t.Errorf("scalar web block not replaced:\n%s", got)
 		}
 	})
 
-	t.Run("on-provider-quoting-is-safe", func(t *testing.T) {
-		// Final review 2026-12-02 belt: the provider id lands in the
-		// python source as a JSON string literal (json.Marshal), never
-		// raw-interpolated. The API already pins provider to a catalog
-		// id, so this is defense-in-depth: an id carrying a quote and a
-		// backslash must render a VALID script (the raw-interpolation cut
-		// would end the literal early and die on a python SyntaxError)
-		// and land in config.yaml verbatim.
-		weird := `tar"ily\x`
-		script := HermesConfigPatchPy("code", weird)
-		if !strings.Contains(script, `web = "tar\"ily\\x"`) {
-			t.Fatalf("provider not rendered as a JSON string literal:\n%s", script)
+	t.Run("on-creates-plugins-key-when-missing", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", true), "model:\n  default: old\n")
+		if !strings.Contains(got, "plugins:") || !strings.Contains(got, "  enabled:") ||
+			!strings.Contains(got, "  - asb") {
+			t.Errorf("missing plugins key not created:\n%s", got)
+		}
+	})
+
+	t.Run("on-replaces-malformed-plugins-keys", func(t *testing.T) {
+		seeds := map[string]string{
+			"plugins-scalar":   "plugins: asb\n",
+			"enabled-scalar":   "plugins:\n  enabled: asb\n",
+			"plugins-sequence": "plugins:\n  - asb\n",
+		}
+		for name, seed := range seeds {
+			got := runConfigPatch(t, HermesConfigPatchPy("code", true), seed)
+			if !strings.Contains(got, "plugins:") || !strings.Contains(got, "- asb") {
+				t.Errorf("%s: malformed plugins key not replaced:\n%s", name, got)
+			}
+		}
+	})
+
+	t.Run("off-removes-only-asb-from-enabled", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", false),
+			"plugins:\n  enabled:\n  - keepme\n  - asb\n  - other\n")
+		if strings.Contains(got, "asb") {
+			t.Errorf("asb survived the enabled list:\n%s", got)
+		}
+		for _, frag := range []string{"plugins:", "enabled:", "- keepme", "- other"} {
+			if !strings.Contains(got, frag) {
+				t.Errorf("off render lost %q:\n%s", frag, got)
+			}
+		}
+	})
+
+	t.Run("off-keeps-plugins-key-with-empty-enabled", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", false),
+			"plugins:\n  enabled:\n  - asb\n")
+		if strings.Contains(got, "asb") {
+			t.Errorf("asb survived:\n%s", got)
+		}
+		if !strings.Contains(got, "plugins:") || !strings.Contains(got, "enabled:") {
+			t.Errorf("the plugins key was deleted instead of left alone:\n%s", got)
+		}
+	})
+
+	t.Run("off-ignores-malformed-plugins-keys", func(t *testing.T) {
+		got := runConfigPatch(t, HermesConfigPatchPy("code", false), "plugins: asb\n")
+		if !strings.Contains(got, "plugins: asb") {
+			t.Errorf("off render invented structure over a malformed plugins key:\n%s", got)
+		}
+	})
+
+	t.Run("on: plugin name quoting is safe", func(t *testing.T) {
+		// Final review 2026-12-02 belt, kept through the pipe era: the plugin
+		// id lands in the python source as a JSON string literal produced by
+		// json.Marshal, never raw-interpolated. The id is a Go const now, so
+		// the belt pins the FORM — every mention of the name inside the script
+		// sits inside quotes. That form is what kept a hostile id (the stored
+		// provider rows the old add-on carried could hold a quote and a
+		// backslash) from ending the literal early and dying on a python
+		// SyntaxError.
+		script := HermesConfigPatchPy("code", true)
+		if !strings.Contains(script, `web = "asb"`) || !strings.Contains(script, `plugin = "asb"`) {
+			t.Fatalf("plugin id not rendered as a JSON string literal:\n%s", script)
+		}
+		if strings.Count(script, "asb") != strings.Count(script, `"asb"`) {
+			t.Errorf("plugin id appears outside a quoted literal:\n%s", script)
 		}
 		got := runConfigPatch(t, script, "web: exa\n")
-		if !strings.Contains(got, `tar"ily\x`) || strings.Contains(got, "exa") {
-			t.Errorf("quoted provider id not landed verbatim:\n%s", got)
+		if !strings.Contains(got, "backend: asb") || strings.Contains(got, "exa") {
+			t.Errorf("plugin id not landed verbatim:\n%s", got)
 		}
 	})
 
@@ -229,7 +318,7 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 		want := "model:\n  default: code\n  provider: custom\n" +
 			"  base_url: http://10.0.2.100:11434/v1\n" +
 			"memory:\n  memory_enabled: true\n  user_profile_enabled: true\n"
-		if got := runConfigPatch(t, HermesConfigPatchPy("code", ""), seed); got != want {
+		if got := runConfigPatch(t, HermesConfigPatchPy("code", false), seed); got != want {
 			t.Fatalf("web-less render =\n%s\nwant:\n%s", got, want)
 		}
 	})
@@ -240,22 +329,48 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 // "base64 -d |"; the env and unit payloads redirect into files instead.
 var configPatchB64 = regexp.MustCompile(`printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d \| '`)
 
-// TestStartHermesWebAddon passes the add-on state through to the config
-// patch: an enabled add-on embeds the provider id, while a missing or
-// disabled one renders the popping (off) script even if a stale provider id
-// lingers in settings.
+// b64Writes finds every generated-file write in an install chain, keyed by
+// destination path, so a test can compare what the guest receives against the
+// Go const it came from, byte for byte.
+var b64Writes = regexp.MustCompile(`printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d > (\S+)`)
+
+func chainPayloads(t *testing.T, chain string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, m := range b64Writes.FindAllStringSubmatch(chain, -1) {
+		raw, err := base64.StdEncoding.DecodeString(m[1])
+		if err != nil {
+			t.Fatalf("decode payload for %s: %v", m[2], err)
+		}
+		out[m[2]] = string(raw)
+	}
+	return out
+}
+
+// TestStartHermesWebAddon pins the add-on state's two chains, and pins that
+// this layer no longer reads Addon.Provider (R4): the rows that still carry a
+// stale provider id must render exactly like their provider-free siblings,
+// because the plugin is the appliance's own and admission is the pipe's job
+// (Task 5 deletes the field).
+//
+// Web-ON: the config patch carries the asb web keys, the chain writes the two
+// plugin files byte-identical to the consts, mkdirs the plugin dir, upserts
+// the ASB_WEB_URL line into the agent's own .env WITHOUT touching
+// /etc/hermes/webui.env, and never deletes the plugin dir.
+// Web-OFF: the popping patch, rm -rf of the plugin dir, and the .env line
+// deleted by sed — with no plugin payload anywhere in the chain.
 func TestStartHermesWebAddon(t *testing.T) {
 	stubHermesSleep(t)
 	ports := healthServer(t, nil)
 	cases := []struct {
 		name  string
 		addon sandbox.Addon
-		want  string
+		on    bool
 	}{
-		{"on", sandbox.Addon{Enabled: true, Provider: "tavily"}, HermesConfigPatchPy("code", "tavily")},
-		{"missing", sandbox.Addon{}, HermesConfigPatchPy("code", "")},
-		{"disabled-with-stale-provider", sandbox.Addon{Enabled: false, Provider: "firecrawl"}, HermesConfigPatchPy("code", "")},
-		{"enabled-without-provider", sandbox.Addon{Enabled: true}, HermesConfigPatchPy("code", "")},
+		{"on", sandbox.Addon{Enabled: true}, true},
+		{"on-with-stale-provider", sandbox.Addon{Enabled: true, Provider: "legacy-row"}, true},
+		{"missing", sandbox.Addon{}, false},
+		{"disabled-with-stale-provider", sandbox.Addon{Enabled: false, Provider: "legacy-row"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -268,16 +383,74 @@ func TestStartHermesWebAddon(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("no config-patch Exec: %+v", r.calls)
 			}
-			m := configPatchB64.FindStringSubmatch(r.calls[i].cmd)
+			chain := r.calls[i].cmd
+			m := configPatchB64.FindStringSubmatch(chain)
 			if m == nil {
-				t.Fatalf("no config payload in: %s", r.calls[i].cmd)
+				t.Fatalf("no config payload in: %s", chain)
 			}
 			raw, err := base64.StdEncoding.DecodeString(m[1])
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(raw) != tc.want {
-				t.Errorf("config payload =\n%s\nwant:\n%s", raw, tc.want)
+			wantPatch := HermesConfigPatchPy("code", tc.on)
+			if string(raw) != wantPatch {
+				t.Errorf("config payload =\n%s\nwant:\n%s", raw, wantPatch)
+			}
+			payloads := chainPayloads(t, chain)
+			pluginYAML := payloads[hermesPluginDir+"/plugin.yaml"]
+			pluginPy := payloads[hermesPluginDir+"/__init__.py"]
+			envPayload := payloads["/etc/hermes/webui.env"]
+			if envPayload == "" {
+				t.Fatalf("chain never wrote /etc/hermes/webui.env: %s", chain)
+			}
+			// The web half never moves into the unit's env file: hermes reads
+			// the endpoint through its own get_provider_env.
+			if strings.Contains(envPayload, webPipeURLEnvName) {
+				t.Errorf("webui.env carries a web key %s:\n%s", webPipeURLEnvName, envPayload)
+			}
+			removed := strings.Contains(chain, "rm -rf "+hermesPluginDir)
+			envLine := "printf '" + webPipeURLEnvName + "=" + webPipeGuestURL + `\n'`
+			switch tc.on {
+			case true:
+				if pluginYAML != HermesAsbPluginYAML {
+					t.Errorf("plugin.yaml payload =\n%s\nwant:\n%s", pluginYAML, HermesAsbPluginYAML)
+				}
+				if pluginPy != HermesAsbPluginPy {
+					t.Errorf("plugin __init__.py payload =\n%s\nwant:\n%s", pluginPy, HermesAsbPluginPy)
+				}
+				if !strings.Contains(chain, "mkdir -p "+hermesPluginDir) {
+					t.Errorf("chain missing the plugin dir mkdir: %s", chain)
+				}
+				if removed {
+					t.Errorf("web-on chain removes the plugin dir: %s", chain)
+				}
+				if !strings.Contains(chain, envLine+" >> "+hermesAgentEnvPath) {
+					t.Errorf("chain does not upsert %s into %s: %s", webPipeURLEnvName, hermesAgentEnvPath, chain)
+				}
+				if !strings.Contains(chain, "grep -q '^"+webPipeURLEnvName+"=' "+hermesAgentEnvPath) {
+					t.Errorf("the .env upsert is not grep-guarded (it must stay idempotent): %s", chain)
+				}
+				if strings.Contains(chain, "sed -i") {
+					t.Errorf("web-on chain deletes the .env line: %s", chain)
+				}
+			case false:
+				if pluginYAML != "" || pluginPy != "" {
+					t.Errorf("web-off chain carries a plugin payload: %v", payloads)
+				}
+				if !removed {
+					t.Errorf("web-off chain does not remove the plugin dir: %s", chain)
+				}
+				if !strings.Contains(chain, "sed -i '/^"+webPipeURLEnvName+"=/d' "+hermesAgentEnvPath) {
+					t.Errorf("web-off chain does not delete the .env line: %s", chain)
+				}
+				if strings.Contains(chain, envLine) {
+					t.Errorf("web-off chain re-adds the .env line: %s", chain)
+				}
+				for _, path := range []string{hermesPluginDir + "/plugin.yaml", hermesPluginDir + "/__init__.py"} {
+					if _, ok := payloads[path]; ok {
+						t.Errorf("web-off chain still writes %s", path)
+					}
+				}
 			}
 		})
 	}
