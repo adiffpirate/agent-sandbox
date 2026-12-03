@@ -21,12 +21,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -502,8 +505,13 @@ func plantUserKeys(t *testing.T, r guest.Runner) {
 		"if 'keepme' not in en: en.append('keepme')\n" +
 		"yaml.safe_dump(c,open(p,'w'),sort_keys=False)\n" +
 		"print('planted')"
+	// The script rides base64-encoded, exactly like the boot's own config
+	// patch chain (internal/guest/hermes.go): SSHRunner.Exec flattens
+	// newlines out of every command, and printf %s never expands \n
+	// escapes, so a literal multi-line source cannot survive one Exec.
 	out := guestExec(t, r, "agent",
-		fmt.Sprintf("printf %%s %s | '%s' -", shellQuote(py), agentPython))
+		fmt.Sprintf("printf '%%s' '%s' | base64 -d | '%s' -",
+			base64.StdEncoding.EncodeToString([]byte(py)), agentPython))
 	if !strings.Contains(out, "planted") {
 		t.Fatalf("planting stale config keys failed: %s (PYTHONPATH=%s)", out, agentDir)
 	}
@@ -605,11 +613,20 @@ func TestWebOffMeansOff(t *testing.T) {
 	}
 
 	// Hardware-level off: with no 8444 guestfwd segment the in-guest curl
-	// is refused by slirp itself (curl exits 7 "Connection refused").
+	// is refused by slirp itself. curl signals that as exit 7, and its
+	// wording varies by version ("Connection refused", "Couldn't connect
+	// to server", "Failed to connect ..."), so the pin is the exit status
+	// plus any of the known refusal phrasings — the exec error is the
+	// expected outcome here, not an unexpected failure.
 	cURL, cErr := guestExecResultTimeout(r, "agent",
 		"curl -sS -m 15 "+webPipeGuestURL+"/search?q=off-means-off+probe", 30*time.Second)
-	if cErr == nil || !strings.Contains(cURL, "Connection refused") {
-		t.Fatalf("in-guest curl to %s after the web-off bounce must be refused: out=%q err=%v",
+	var exitErr *exec.ExitError
+	refused := errors.As(cErr, &exitErr) && exitErr.ExitCode() == 7
+	if !refused ||
+		!(strings.Contains(cURL, "Connection refused") ||
+			strings.Contains(cURL, "Couldn't connect to server") ||
+			strings.Contains(cURL, "Failed to connect")) {
+		t.Fatalf("in-guest curl to %s after the web-off bounce must be refused (curl exit 7 + refusal wording): out=%q err=%v",
 			webPipeGuestURL, truncate(cURL, 500), cErr)
 	}
 	t.Logf("guest curl to the pinned endpoint refused at the guestfwd layer: %q", strings.TrimSpace(cURL))
