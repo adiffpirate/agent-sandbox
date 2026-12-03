@@ -13,7 +13,8 @@
 #      and — with --with-docker — installs Docker and says out loud what
 #      the docker group means.
 #   2. Service-user-owned section: the daemon binary (fetched from GitHub
-#      Releases, sha256-verified against SHA256SUMS.txt) and the
+#      Releases, sha256-verified against SHA256SUMS.txt — or, with --dev,
+#      built from the repo checkout that hosts this script) and the
 #      distribution OCI registry land in ~/.local/bin of the SERVICE USER;
 #      the systemd USER unit goes to ~/.config/systemd/user/; the unit is
 #      enabled and started in the user's own systemd instance (runuser),
@@ -80,6 +81,20 @@ options:
   --with-docker   also apt-install Docker and add the service user to the
                   docker group (this group is root-equivalent — see the
                   note the script prints)
+  --dev           install the daemon from source instead of from GitHub
+                  Releases: build the daemon binary from the checkout
+                  hosting THIS script (git clone the branch first; the
+                  curl one-liner has no checkout to build from). The
+                  binary is stamped version "dev", which deliberately
+                  disables the panel's self-update ("Development build —
+                  update unavailable") so a dev box is never overwritten
+                  by a release; update it by re-running this command after
+                  a git pull. Needs a Go >= 1.21 toolchain (older Go fetch
+                  the pinned 1.23 toolchain automatically) — sudo may
+                  hide yours, so use --go.
+  --go PATH       the Go binary for --dev (default: first go found in
+                  PATH, then /usr/local/go/bin/go, /usr/lib/go-*/bin/go,
+                  /snap/bin/go, and the service user's ~/go/bin/go)
   --dry-run       print every step it would run; installs nothing, uses no
                   network
   --help, -h      this text
@@ -173,8 +188,34 @@ verify_sha256() { # verify_sha256 FILE SUMS_FILE — digests like update.shaForA
 	fi
 }
 
+# find_go locates a Go toolchain for --dev. sudo's env_reset usually hides
+# the service user's PATH additions (and -E is unsupported on newer sudo),
+# so PATH alone is not enough: fall back to the usual install locations,
+# including a ~/go/bin/go from a tarball install in the service user's home.
+# An explicit --go PATH always wins.
+find_go() {
+	if [ -n "$GO_BIN" ]; then
+		printf '%s' "$GO_BIN"
+		return 0
+	fi
+	local c cand
+	if c=$(command -v go 2>/dev/null) && [ -x "$c" ]; then
+		printf '%s' "$c"
+		return 0
+	fi
+	for cand in /usr/local/go/bin/go /usr/lib/go-*/bin/go /snap/bin/go "$SERVICE_HOME/go/bin/go"; do
+		if [ -x "$cand" ]; then
+			printf '%s' "$cand"
+			return 0
+		fi
+	done
+	return 1
+}
+
 SERVICE_USER=""
 WITH_DOCKER=0
+DEV_BUILD=0
+GO_BIN=""
 DRY_RUN=0
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -184,6 +225,14 @@ while [ $# -gt 0 ]; do
 		;;
 	--dry-run) DRY_RUN=1 ;;
 	--with-docker) WITH_DOCKER=1 ;;
+	--dev) DEV_BUILD=1 ;;
+	--go)
+		if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+			die "--go needs a path to the Go binary"
+		fi
+		GO_BIN="$2"
+		shift
+		;;
 	-*)
 		printf 'install.sh: unknown option: %s\n' "$1" >&2
 		usage >&2
@@ -238,6 +287,16 @@ tmp_bin=""
 # after the successful mv, and unset before the binary section starts).
 trap 'rm -rf "$tmp" ${tmp_bin:+"$tmp_bin"}' EXIT
 
+# Where this script itself lives. Only a script run from a real file has a
+# repo checkout next to it (the --dev build and the deploy/ unit source
+# both key off this; a curl-piped script has none, and must not trust any
+# checkout sitting in the current directory).
+script_dir=""
+main_src="${BASH_SOURCE[0]:-$0}"
+if [ -n "$main_src" ] && [ -f "$main_src" ]; then
+	script_dir=$(cd -- "$(dirname -- "$main_src")" 2>/dev/null && pwd) || script_dir=""
+fi
+
 # ---- root section: host prereqs (the only part that needs root) ----------
 say "==> Host prereqs (apt)"
 packages=("${APT_PACKAGES[@]}")
@@ -260,7 +319,14 @@ else
 fi
 
 # ---- service-user section: daemon binary ----------------------------------
-say "==> Daemon binary ($ASSET_NAME + $SUMS_NAME from $RELEASE_BASE)"
+if [ "$DEV_BUILD" -eq 1 ]; then
+	say "==> Daemon binary (dev: built from the checkout hosting this script)"
+	if [ -z "$script_dir" ] || [ ! -f "$script_dir/cmd/agentsandboxd/main.go" ]; then
+		die "--dev builds the daemon from the checkout that hosts this script — git clone the branch and run ./install.sh --dev from inside it (the curl one-liner has no checkout to build from)"
+	fi
+else
+	say "==> Daemon binary ($ASSET_NAME + $SUMS_NAME from $RELEASE_BASE)"
+fi
 ensure_user_dir "$USER_BIN"
 old_version="(not installed)"
 if [ "$DRY_RUN" -eq 0 ] && [ -x "$USER_BIN/$BINARY_NAME" ]; then
@@ -274,13 +340,42 @@ else
 	tmp_bin=$(mktemp -p "$USER_BIN" ".${BINARY_NAME}.install.XXXXXX") ||
 		die "create a staging file in $USER_BIN"
 fi
-fetch "$RELEASE_BASE/$ASSET_NAME" "$tmp_bin"
-fetch "$RELEASE_BASE/$SUMS_NAME" "$tmp/$SUMS_NAME"
+if [ "$DEV_BUILD" -eq 1 ]; then
+	# Deliberately unstamped: main.version stays "dev", so the panel's own
+	# update check answers "Development build — update unavailable"
+	# (internal/api/update.go refuses "dev"). A dev install is never
+	# silently replaced by a GitHub Release; the update path is re-running
+	# this command after a git pull.
+	if [ "$DRY_RUN" -eq 1 ]; then
+		printf 'dry-run: go build -C %s -o %s ./cmd/agentsandboxd (no version stamp: "dev")\n' "$script_dir" "$tmp_bin"
+	else
+		go_bin=$(find_go) ||
+			die "--dev needs a Go toolchain (>= 1.21; an older Go fetches the pinned 1.23 toolchain automatically). Install one (https://go.dev/dl unpacked to /usr/local/go works) or pass its path with --go PATH"
+		if [ ! -x "$go_bin" ]; then
+			die "--go: $go_bin is not an executable Go binary"
+		fi
+		say "building with $("$go_bin" version 2>/dev/null || echo "$go_bin")"
+		if ! "$go_bin" build -C "$script_dir" -o "$tmp_bin" ./cmd/agentsandboxd; then
+			die "the dev build failed — nothing was installed"
+		fi
+	fi
+else
+	fetch "$RELEASE_BASE/$ASSET_NAME" "$tmp_bin"
+	fetch "$RELEASE_BASE/$SUMS_NAME" "$tmp/$SUMS_NAME"
+fi
 if [ "$DRY_RUN" -eq 1 ]; then
-	printf 'dry-run: verify sha256 of %s against %s (basename-exact line, refuse on mismatch)\n' "$ASSET_NAME" "$SUMS_NAME"
+	if [ "$DEV_BUILD" -eq 0 ]; then
+		printf 'dry-run: verify sha256 of %s against %s (basename-exact line, refuse on mismatch)\n' "$ASSET_NAME" "$SUMS_NAME"
+	fi
 	printf 'dry-run: chmod 0755 + chown %s %s, then mv -f -> %s/%s (same-filesystem atomic swap)\n' "$SERVICE_USER" "$tmp_bin" "$USER_BIN" "$BINARY_NAME"
 else
-	verify_sha256 "$tmp_bin" "$tmp/$SUMS_NAME"
+	if [ "$DEV_BUILD" -eq 1 ]; then
+		git_ref=$(git -C "$script_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "checkout")
+		git_sha=$(git -C "$script_dir" rev-parse --short HEAD 2>/dev/null || echo "?")
+		say "built from $git_ref@$git_sha: sha256 $(sha256sum "$tmp_bin" | cut -d' ' -f1)"
+	else
+		verify_sha256 "$tmp_bin" "$tmp/$SUMS_NAME"
+	fi
 	chmod 0755 "$tmp_bin"
 	if [ "$EUID" -eq 0 ]; then
 		chown "${SERVICE_UID}:${SERVICE_UID}" "$tmp_bin"
@@ -290,6 +385,9 @@ else
 	# swap — a crash leaves either the old binary or the new one.
 	mv -f "$tmp_bin" "$USER_BIN/$BINARY_NAME"
 	say "Daemon binary: $old_version -> $new_version (installed as $USER_BIN/$BINARY_NAME)"
+	if [ "$DEV_BUILD" -eq 1 ]; then
+		say "Dev build: the panel's update card says \"Development build — update unavailable\" on purpose. Update with: git pull && sudo -E ./install.sh --dev $SERVICE_USER"
+	fi
 fi
 
 # ---- service-user section: OCI registry binary ----------------------------
@@ -319,15 +417,10 @@ fi
 
 # ---- service-user section: systemd user unit ------------------------------
 say "==> systemd user unit ($UNIT_NAME)"
-# Only trust a sibling deploy/ copy when the script itself was run from a
-# real file. If it arrived via stdin (the curl one-liner), do NOT trust any
-# repo checkout sitting in the current directory — fetch the unit from the
-# same raw URL the one-liner served this script.
-script_dir=""
-main_src="${BASH_SOURCE[0]:-$0}"
-if [ -n "$main_src" ] && [ -f "$main_src" ]; then
-	script_dir=$(cd -- "$(dirname -- "$main_src")" 2>/dev/null && pwd) || script_dir=""
-fi
+# Trust the sibling deploy/ copy only when script_dir (computed once, early)
+# is set — i.e. this script ran from a real file next to its repo. A script
+# piped in by curl has no script_dir and must NOT trust any checkout in the
+# current directory: it fetches the unit from the raw URL instead.
 unit_src=""
 if [ -n "$script_dir" ] && [ -f "$script_dir/deploy/$UNIT_NAME" ]; then
 	unit_src="$script_dir/deploy/$UNIT_NAME"

@@ -85,6 +85,36 @@ sandboxes needs it; nothing else does. If you run rootless Docker, set
 After this, nothing else ever needs root: the daemon runs as your user
 service, and it self-updates from the panel without sudo.
 
+### Install from a checkout (dev mode — any branch)
+
+GitHub Release assets exist only once a release is tagged. To run a
+branch — or to install before the first release exists — build from
+source instead: clone it and let the installer build the daemon from the
+checkout it lives in, using `--dev`:
+
+```bash
+git clone --branch <branch> https://github.com/adiffpirate/agent-sandbox.git
+cd agent-sandbox
+sudo -E ./install.sh --dev $(whoami)
+```
+
+Everything else — apt prereqs, the registry binary, the systemd user
+unit, lingering, the panel URL — is exactly the one-liner's job. The
+dev build needs a Go toolchain (>= 1.21; an older Go auto-fetches the
+repo's pinned 1.23 line). sudo hides your own PATH, so install Go where
+the script's fallbacks look — `/usr/local/go/bin/go` (the official
+tarball from <https://go.dev/dl>), apt's `golang-go`, snap, or
+`~/go/bin/go` — or pass its path explicitly with `--go /path/to/go`.
+
+The dev binary is deliberately stamped version **`dev`**: the panel's
+update card answers **"Development build — update unavailable"**, so a
+dev box is never silently replaced by a release. Update it yourself:
+
+```bash
+git pull
+sudo -E ./install.sh --dev $(whoami)   # rebuilds and restarts the service
+```
+
 ## First run — all in the browser
 
 Open the URL the installer printed: `http://<this-server>:7678/`.
@@ -144,10 +174,13 @@ prereq changes: re-run the install one-liner.
 
 ## Building from source
 
-Go 1.23, stdlib only. Release build (the version stamp is a single seam —
-stamp `main.version` and nothing else; `internal/api/version.go` explains
-why stamping any other place silently breaks `--version`, the About card,
-and self-update):
+To run a build on a machine, use the dev install (previous section):
+`./install.sh --dev` builds from the checkout and wires the service. The
+raw build below is what you'd script for a **release** asset — stamp
+`main.version` and nothing else; `internal/api/version.go` explains why
+stamping any other place silently breaks `--version`, the About card,
+and self-update (an unstamped build is a dev build, and refusing
+self-update is the correct behaviour for it):
 
 ```bash
 go build -ldflags "-X main.version=vX.Y.Z" -o agentsandboxd ./cmd/agentsandboxd
