@@ -590,12 +590,12 @@ func TestWebOffMeansOff(t *testing.T) {
 	// ON first, so the bounce proves a change instead of an absent feature:
 	// the guest reaches the pipe through guestfwd...
 	out := guestExecTimeout(t, r, "agent",
-		"curl -sS -m 45 "+webPipeGuestURL+"/search?q=off-means-off+probe", 90*time.Second)
+		"curl -sS -m 45 "+webPipeGuestURL+"/search?q=open+home+server", 90*time.Second)
 	if !strings.Contains(out, "results") {
 		t.Fatalf("pre-bounce in-guest curl %s/search lacks a results array:\n%s", webPipeGuestURL, truncate(out, 2000))
 	}
 	// ...and the host listener answers on the slot port.
-	if probe, err := pipeGetSearch(sb, "off-means-off probe"); err != nil || len(probe.Results) == 0 {
+	if probe, err := pipeGetSearch(sb, "open home server"); err != nil || len(probe.Results) == 0 {
 		t.Fatalf("pre-bounce host-side webpipe probe = %+v (err %v), want results", probe, err)
 	}
 
