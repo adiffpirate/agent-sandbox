@@ -21,7 +21,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -439,12 +438,6 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 
 	assertHermesWebSelfReport(t, r)
 
-	// Plant NON-owned user keys before the off-bounce: a key inside web:
-	// and a plugin row. HermesConfigPatchPy pops exactly its own three
-	// web keys, an emptied web block, and its own plugins row — user data
-	// under those blocks must ride through untouched.
-	plantUserKeys(t, r)
-
 	// OFF MEANS OFF for Hermes.
 	patchAddonsOffAndRestart(t, sb.ID)
 	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/health", sb.Ports.AgentWeb), 60*time.Second); err != nil {
@@ -453,15 +446,25 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 	cfg = guestExec(t, r, "agent", "cat "+hermesConfigPath)
 	// Ban only web-own strings: the baked config legitimately carries
 	// terminal.backend: local, so a bare "backend" would false-alarm.
+	// This ban IS the R11 shape of the off-pin: the three asb web keys
+	// and the asb plugins.enabled id must be gone (absence asserted, not
+	// the list's exact contents — hermes normalizes that list itself).
+	//
+	// R11 (do not "restore" the pre-migration survival assertion): on the
+	// live pinned hermes v0.23.5 the guest's OWN startup config migration
+	// rewrites config.yaml (observed: `_config_version: 56` plus the full
+	// normalized schema) and prunes keys and plugin ids it does not
+	// recognize. A planted non-owned key therefore cannot survive a real
+	// bounce+restart no matter what the daemon does — the bar was never
+	// satisfiable on a live guest. HermesConfigPatchPy's surgical
+	// per-key ownership (its own three web keys, its own plugins row,
+	// everything else untouched) stays pinned at the unit level, by the
+	// seed fixtures (tests/fixtures/hermes-config-seed keepme/legacy
+	// rows). Verify R11 again before ever weakening or re-adding an
+	// e2e survival pin.
 	for _, banned := range []string{"asb", "search_backend", "extract_backend"} {
 		if strings.Contains(cfg, banned) {
 			t.Errorf("config.yaml still mentions %q after the web-off boot:\n%s", banned, truncate(cfg, 3000))
-		}
-	}
-	// The planted user keys survived the pop.
-	for _, kept := range []string{"user_key: keep-me", "- keepme"} {
-		if !strings.Contains(cfg, kept) {
-			t.Errorf("config.yaml lost a NON-owned stale key %q during the web-off pop:\n%s", kept, truncate(cfg, 3000))
 		}
 	}
 
@@ -469,7 +472,11 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 		"test -e "+hermesPluginDir+" && echo PRESENT || echo ABSENT"); !strings.Contains(absent, "ABSENT") {
 		t.Errorf("%s still exists after the web-off boot: %q", hermesPluginDir, absent)
 	}
-	if still := guestExec(t, r, "agent", "grep -c '^ASB_WEB_URL=' "+hermesAgentEnvPath); guestFirstLine(still) != "0" {
+	// grep -c exits 1 exactly when the count is zero — the expected
+	// outcome here — so this probe must not ride the fatal-on-error
+	// helper (that made a correct "gone" read look like an exec error).
+	still := guestExecResultQuiet(r, "agent", "grep -c '^ASB_WEB_URL=' "+hermesAgentEnvPath)
+	if guestFirstLine(still) != "0" {
 		t.Errorf("ASB_WEB_URL line survived the web-off boot in %s: %q", hermesAgentEnvPath, still)
 	}
 
@@ -485,37 +492,14 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 	t.Logf("web-off restart: config.yaml web keys popped around the user's keys, plugin dir and .env line are gone, webui.env stayed web-free")
 }
 
-// plantUserKeys writes a stale web.user_key row and a plugins.enabled
-// "keepme" row through the guest's own yaml (the same library the patch
-// uses), so the off-bounce's ownership precision is a live proof and not a
-// fixture artifact.
-func plantUserKeys(t *testing.T, r guest.Runner) {
-	t.Helper()
-	agentPython, agentDir, err := guest.ReadHermesBuildInfo(r)
-	if err != nil {
-		t.Fatalf("read %s to plant stale config keys: %v", "/etc/hermes/build-info", err)
-	}
-	py := "import yaml\n" +
-		"p='/home/agent/.hermes/config.yaml'\n" +
-		"c=yaml.safe_load(open(p)) or {}\n" +
-		"w=c.setdefault('web',{})\n" +
-		"w['user_key']='keep-me'\n" +
-		"pl=c.setdefault('plugins',{})\n" +
-		"en=pl.setdefault('enabled',[])\n" +
-		"if 'keepme' not in en: en.append('keepme')\n" +
-		"yaml.safe_dump(c,open(p,'w'),sort_keys=False)\n" +
-		"print('planted')"
-	// The script rides base64-encoded, exactly like the boot's own config
-	// patch chain (internal/guest/hermes.go): SSHRunner.Exec flattens
-	// newlines out of every command, and printf %s never expands \n
-	// escapes, so a literal multi-line source cannot survive one Exec.
-	out := guestExec(t, r, "agent",
-		fmt.Sprintf("printf '%%s' '%s' | base64 -d | '%s' -",
-			base64.StdEncoding.EncodeToString([]byte(py)), agentPython))
-	if !strings.Contains(out, "planted") {
-		t.Fatalf("planting stale config keys failed: %s (PYTHONPATH=%s)", out, agentDir)
-	}
-}
+// R11 removed the plantUserKeys helper and its survival pin: on the live
+// pinned hermes the startup config migration prunes unknown keys and
+// plugin ids from config.yaml, so a planted row can never survive a real
+// restart (see the R11 comment inside TestWebAddonHermesOnOff for the full
+// forensics). Ownership stays unit-pinned by the seed fixtures. (The
+// base64-over-Exec idiom a future guest-side script needs lives in
+// internal/guest/hermes.go's boot chain — SSHRunner.Exec flattens
+// newlines out of every command.)
 
 // assertHermesWebSelfReport closes the golden-pin question: the agent's own
 // web tool layer must resolve the asb backend the daemon wrote into
