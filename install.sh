@@ -446,8 +446,64 @@ fi
 # ---- service-user section: enable + linger + start ------------------------
 say "==> Enable and start the user service"
 # Linger first: it creates the user's runtime dir and starts their systemd
-# user manager, so the systemctl --user calls below have a bus to talk to.
+# user manager, so the systemctl --user calls below have a bus to talk to —
+# and it also starts whatever the user's instance has enabled, which is how
+# a rootless Docker's socket comes to exist for the probe below.
 run loginctl enable-linger "$SERVICE_USER"
+
+# ---- rootless Docker auto-detection + wiring -------------------------------
+# Detect it, don't delegate it: if the service user runs rootless Docker,
+# write a drop-in that sets DOCKER_HOST so the daemon starts pointed at the
+# right socket — no manual unit editing. Precedence: the user's own rootful
+# sockets (XDG runtime, then the install-plan's ~/.docker/run path) beat a
+# system-wide /var/run/docker.sock, because they are what this user set up
+# on purpose. A rootful socket alone needs no wiring (the default). With no
+# Docker at all, a drop-in left by an earlier run is removed, so this
+# section converges like the rest of the installer. The unit file's two
+# commented placeholder lines stay untouched: the update contract pins them
+# verbatim, and a drop-in survives unit reinstallation, beats hand-edits,
+# and lets systemd expand %t/%h itself.
+CONF_DIR="$UNIT_DIR/${UNIT_NAME}.d"
+CONF_FILE="$CONF_DIR/10-docker-host.conf"
+DOCKER_WIRE="" # "" | rootless | rootful | none
+WIRE_SPEC=""
+rootless_sock="/run/user/${SERVICE_UID}/docker.sock"
+home_sock="$SERVICE_HOME/.docker/run/docker.sock"
+if [ "$DRY_RUN" -eq 1 ]; then
+	printf 'dry-run: probe rootless Docker (%s, %s, then the user instance'"'"'s docker.socket unit)\n' "$rootless_sock" "$home_sock"
+	printf 'dry-run: if rootless -> write %s ([Service] Environment=DOCKER_HOST=%%t/docker.sock); rootful-only -> no wiring (default socket); neither -> drop any stale %s and print the manual note\n' "$CONF_FILE" "$CONF_FILE"
+else
+	if [ -S "$rootless_sock" ]; then
+		DOCKER_WIRE=rootless
+		WIRE_SPEC='%t/docker.sock'
+	elif [ -S "$home_sock" ]; then
+		DOCKER_WIRE=rootless
+		WIRE_SPEC='%h/.docker/run/docker.sock'
+	elif as_service "systemctl --user is-enabled docker.socket 2>/dev/null" | grep -qx enabled; then
+		# Enabled but not up yet (the user instance may still be booting it):
+		# an enabled docker.socket is exactly rootless Docker's signature,
+		# and %t/docker.sock is where it lands when it starts.
+		DOCKER_WIRE=rootless
+		WIRE_SPEC='%t/docker.sock'
+	elif [ -S /var/run/docker.sock ]; then
+		DOCKER_WIRE=rootful
+	else
+		DOCKER_WIRE=none
+	fi
+	if [ "$DOCKER_WIRE" = "rootless" ]; then
+		ensure_user_dir "$CONF_DIR"
+		printf '[Service]\n# wired by install.sh: rootless Docker detected for this service user\nEnvironment=DOCKER_HOST=%s\n' "$WIRE_SPEC" >"$CONF_FILE"
+		if [ "$EUID" -eq 0 ]; then
+			chown "${SERVICE_UID}:${SERVICE_UID}" "$CONF_FILE"
+		fi
+		say "Rootless Docker detected for $SERVICE_USER: DOCKER_HOST=unix://$WIRE_SPEC wired into $CONF_FILE (systemd expands it; no manual edit needed)"
+	elif [ -f "$CONF_FILE" ]; then
+		rm -f "$CONF_FILE"
+		rmdir "$CONF_DIR" 2>/dev/null
+		say "Removed a stale DOCKER_HOST drop-in ($CONF_FILE): this run detected no rootless Docker."
+	fi
+fi
+
 as_service "systemctl --user daemon-reload"
 as_service "systemctl --user enable $UNIT_NAME"
 as_service "systemctl --user restart $UNIT_NAME"
@@ -463,9 +519,26 @@ say "The daemon is a systemd USER service ($UNIT_NAME, lingering on): it starts"
 say "at boot without a login and self-updates later without root from the panel."
 say "Check it with: systemctl --user status $UNIT_NAME (as $SERVICE_USER)"
 say ""
-say "Docker note: the daemon reaches Docker through DOCKER_HOST when it is set."
-say "If you use rootless Docker, uncomment the commented Environment=DOCKER_HOST="
-say "line in $UNIT_DIR/$UNIT_NAME and set it to your rootless socket — commonly"
-say "/run/user/${SERVICE_UID}/docker.sock — then run (as $SERVICE_USER):"
-say "  systemctl --user daemon-reload && systemctl --user restart $UNIT_NAME"
+case "$DOCKER_WIRE" in
+rootless)
+	say "Docker: rootless Docker detected for $SERVICE_USER — DOCKER_HOST=unix://$WIRE_SPEC is wired"
+	say "into the service via $CONF_FILE; nothing to do by hand. If the daemon ever"
+	say "reports it cannot reach Docker, check that the rootless daemon is running."
+	;;
+rootful)
+	say "Docker: using the system socket /var/run/docker.sock (no DOCKER_HOST needed;"
+	say "--with-docker adds $SERVICE_USER to the docker group to access it)."
+	;;
+none)
+	say "Docker note: NO Docker socket was found for $SERVICE_USER on this host. The"
+	say "Docker add-on needs it. Rootful: re-run with --with-docker. Rootless: install"
+	say "it (https://docs.docker.com/engine/install/rootless/) and re-run this installer"
+	say "— it detects the rootless socket and wires DOCKER_HOST into the unit itself."
+	;;
+*)
+	say "Docker note: dry-run does not probe sockets. A real run detects rootless"
+	say "Docker (or the system socket) and wires DOCKER_HOST automatically — the note"
+	say "above is only printed when this host has no Docker at all."
+	;;
+esac
 say "Prereq changes later: re-run the same one-liner."

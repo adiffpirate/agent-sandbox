@@ -80,7 +80,10 @@ Add `--with-docker` to also install Docker and add the service user to the
 host**; anything the agent user's processes can reach through Docker can act
 as root on this machine. Decide on purpose. (The Docker *add-on* for
 sandboxes needs it; nothing else does. If you run rootless Docker, set
-`DOCKER_HOST` in the user unit — `install.sh` names the line.)
+`DOCKER_HOST` in the user unit — `install.sh` detects a rootless Docker
+for the service user and wires `DOCKER_HOST` into the unit's drop-in by
+itself; if Docker is missing entirely, re-run once it is installed and the
+detection converges.)
 
 After this, nothing else ever needs root: the daemon runs as your user
 service, and it self-updates from the panel without sudo.

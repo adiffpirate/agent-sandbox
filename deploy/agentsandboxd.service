@@ -20,11 +20,14 @@ ExecStart=%h/.local/bin/agentsandboxd serve
 KillMode=process
 Restart=on-failure
 RestartSec=2
-# The daemon talks to Docker through DOCKER_HOST only when it is set. If you
-# run rootless Docker, uncomment ONE of the two lines below: %t expands to
-# this user's systemd runtime directory (/run/user/<uid>), which is where
-# rootless Docker normally puts its socket; the %h line is the home-relative
-# alternative named by the install plan.
+# The daemon talks to Docker through DOCKER_HOST only when it is set.
+# install.sh DETECTS a rootless Docker for the service user and wires the
+# matching drop-in ($UnitName.d/10-docker-host.conf) automatically — do not
+# edit this file for that. The two commented lines below are the fallback
+# for hand-installed units: uncomment ONE — %t expands to this user's
+# systemd runtime directory (/run/user/<uid>), where rootless Docker
+# normally puts its socket; the %h line is the home-relative alternative
+# named by the install plan.
 # Environment=DOCKER_HOST=%t/docker.sock
 # Environment=DOCKER_HOST=%h/.docker/run/docker.sock
 
