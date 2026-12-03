@@ -6,10 +6,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -96,6 +98,9 @@ func run(args []string) error {
 	if cfg.PanelPort < 1 || cfg.PanelPort > 65535 {
 		return fmt.Errorf("invalid panel port %d", cfg.PanelPort)
 	}
+	if err := checkWebPipePorts(cfg); err != nil {
+		return err
+	}
 
 	reg, err := sandbox.Open(*stateDir)
 	if err != nil {
@@ -137,6 +142,31 @@ func run(args []string) error {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
+	}
+	return nil
+}
+
+// portInUse mirrors internal/net's probe (it is package-private there): a
+// successful TCP connect to loopback means somebody already owns the port.
+func portInUse(port int) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// checkWebPipePorts refuses boot when a web pipe port is already owned,
+// before the panel (and later the containers) start: the pipe publishes
+// SearXNG, the Tor SOCKS proxy, and the reader on these host-global
+// 127.0.0.1 ports, and a clash surfaces as the same "Port %d already in
+// use" family internal/net reports for haproxy and the registry.
+func checkWebPipePorts(cfg *config.ServerConfig) error {
+	for _, port := range []int{cfg.SearxngPort, cfg.TorSocksPort, cfg.ReaderPort} {
+		if portInUse(port) {
+			return fmt.Errorf("ERROR: Port %d already in use (the web pipe publishes it)", port)
+		}
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package hostdocker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,5 +231,39 @@ func TestValidImageName(t *testing.T) {
 		if err := ValidImageName(s); err == nil {
 			t.Errorf("ValidImageName(%q) = nil, want an error", s)
 		}
+	}
+}
+
+// TestHostdockerRunWrapsCLIFailure pins Run's contract for webservices:
+// it execs docker with the given argv, hands back the combined output even
+// when the call failed, and the error carries the cliError shape
+// "run: docker <args>: <cli message> (<err>)" with the original failure —
+// docker-absent included — still visible to errors.Is underneath.
+func TestHostdockerRunWrapsCLIFailure(t *testing.T) {
+	old := cliRun
+	t.Cleanup(func() { cliRun = old })
+	daemonGone := errors.New("Cannot connect to the Docker daemon at unix:///run/user/1000/docker.sock. Is the docker daemon running?: exit status 1")
+	cliRun = func(_ context.Context, name string, args ...string) (string, error) {
+		if name != "docker" || len(args) != 2 || args[0] != "ps" || args[1] != "-q" {
+			t.Errorf("Run execed %s %v, want docker ps -q", name, args)
+		}
+		return "Usage: docker ps [OPTIONS]\n" + daemonGone.Error() + "\n", daemonGone
+	}
+
+	out, err := Run(context.Background(), "ps", "-q")
+	if !strings.Contains(out, "Usage: docker ps") {
+		t.Errorf("Run returned output %q, want the CLI's combined output even on failure", out)
+	}
+	if err == nil {
+		t.Fatal("Run with a failing docker call = nil error, want a cliError wrap")
+	}
+	if !strings.HasPrefix(err.Error(), "run: docker ps -q: ") {
+		t.Errorf("error %q lacks the run: docker <args> prefix", err.Error())
+	}
+	if !strings.HasSuffix(err.Error(), "("+daemonGone.Error()+")") {
+		t.Errorf("error %q must end with the wrapped CLI failure in parentheses", err.Error())
+	}
+	if !errors.Is(err, daemonGone) {
+		t.Errorf("error %q does not wrap the docker-absent failure for errors.Is", err)
 	}
 }

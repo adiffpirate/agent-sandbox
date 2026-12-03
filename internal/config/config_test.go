@@ -33,6 +33,15 @@ func TestConfigDefaultsOnMissingFile(t *testing.T) {
 	if cfg.OpenCodeTarget != "cli-linux-x64" {
 		t.Errorf("OpenCodeTarget = %q, want %q", cfg.OpenCodeTarget, "cli-linux-x64")
 	}
+	if cfg.SearxngPort != 8888 {
+		t.Errorf("SearxngPort = %d, want 8888", cfg.SearxngPort)
+	}
+	if cfg.TorSocksPort != 9050 {
+		t.Errorf("TorSocksPort = %d, want 9050", cfg.TorSocksPort)
+	}
+	if cfg.ReaderPort != 8081 {
+		t.Errorf("ReaderPort = %d, want 8081", cfg.ReaderPort)
+	}
 }
 
 func TestConfigSaveLoadRoundTrip(t *testing.T) {

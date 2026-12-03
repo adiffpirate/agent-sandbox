@@ -38,6 +38,19 @@ func Available() error {
 	return nil
 }
 
+// Run performs one arbitrary docker CLI call and returns the process's
+// combined stdout/stderr. It is the exported seam internal/webservices drives
+// (inspect/run/start/build); failures are wrapped cliError-style as
+// "run: docker <args>: <cli message> (<err>)" so the daemon's own complaint
+// survives and the exec error stays visible to errors.Is.
+func Run(ctx context.Context, args ...string) (string, error) {
+	out, err := cliRun(ctx, "docker", args...)
+	if err != nil {
+		return out, cliError("run: docker "+strings.Join(args, " "), out, err)
+	}
+	return out, nil
+}
+
 // The docker CLI expands \t inside a --format template, so the argument
 // carries a literal backslash-t.
 const imagesFormat = "{{.Repository}}:{{.Tag}}\\t{{.Size}}"

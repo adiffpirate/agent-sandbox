@@ -23,6 +23,11 @@ type ServerConfig struct {
 	HermesWebuiPin string   `json:"hermes_webui_pin"`
 	ExtraPackages  []string `json:"extra_packages"`
 	BuildTimeout   int      `json:"build_timeout"`
+	// The web pipe (internal/webservices) publishes these host-global ports
+	// on 127.0.0.1 only; serve collision-checks them at boot.
+	SearxngPort  int `json:"searxng_port"`
+	TorSocksPort int `json:"tor_socks_port"`
+	ReaderPort   int `json:"reader_port"`
 	// UpdateChannelURL overrides the self-update release channel
 	// (internal/update.DefaultChannelURL when empty). Tests and live
 	// rehearsals point it at a local static server; the panel never edits it.
@@ -36,6 +41,9 @@ func defaults() *ServerConfig {
 		ModelPort:      8080,
 		OpenCodeTarget: "cli-linux-x64",
 		BuildTimeout:   2400,
+		SearxngPort:    8888,
+		TorSocksPort:   9050,
+		ReaderPort:     8081,
 	}
 }
 
