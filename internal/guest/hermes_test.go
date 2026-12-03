@@ -151,13 +151,18 @@ func runConfigPatch(t *testing.T, script, seed string) string {
 }
 
 // TestHermesConfigPatchWebBlock runs the patch over a guest config an older
-// boot left behind: the stale exa web block plus a plugins.enabled row the
+// boot left behind: the stale legacy-row backend web block plus a
+// plugins.enabled row the
 // daemon does NOT own (keepme). On: the three daemon-owned web keys carry the
 // appliance's own plugin id (per-capability plus the shared one, so every
-// hermes read path sees it) and plugins.enabled gains asb — appended, never
-// rewritten. Off: the three web keys pop, the now-empty web block goes with
+// hermes read path sees it), the stale legacy-row values are replaced, and
+// plugins.enabled gains asb — appended, never rewritten. Off: the three web
+// keys pop, the now-empty web block goes with
 // them, and asb alone leaves plugins.enabled while keepme survives. Nothing
-// else moves.
+// else moves. The legacy-row bans are the sharp R11 backing: the seed
+// genuinely carries that stale value, so the ban only passes when the patch
+// actually removed (on) or dropped (off) it — this unit ownership pin is
+// what the e2e gave up to hermes' own config migration.
 func TestHermesConfigPatchWebBlock(t *testing.T) {
 	seed := hermesFixture(t, "hermes-config-seed")
 
@@ -174,8 +179,8 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 				t.Errorf("web-on config missing %q:\n%s", frag, got)
 			}
 		}
-		if strings.Contains(got, "exa") {
-			t.Errorf("web-on config kept the stale provider block:\n%s", got)
+		if strings.Contains(got, "legacy-row") {
+			t.Errorf("web-on config kept the stale web value from the old boot:\n%s", got)
 		}
 	})
 
@@ -184,7 +189,7 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 		if want := hermesFixture(t, "hermes-config-web-off"); got != want {
 			t.Fatalf("web-off config =\n%s\nwant fixture:\n%s", got, want)
 		}
-		for _, frag := range []string{"web:", "exa", "asb"} {
+		for _, frag := range []string{"web:", "legacy-row", "asb"} {
 			if strings.Contains(got, frag) {
 				t.Errorf("web-off config still carries %q:\n%s", frag, got)
 			}

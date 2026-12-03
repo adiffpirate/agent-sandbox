@@ -195,8 +195,15 @@ func TestWebModelOnlyPipe(t *testing.T) {
 	if status := guestHTTPStatus(cURL); status != "" && status != "000" {
 		t.Fatalf("model-only guest reached the public web through curl (HTTP %s): %q", status, cURL)
 	}
-	if cErr == nil && !strings.Contains(cURL, "000") {
-		t.Errorf("model-only guest curl https://example.com unexpectedly succeeded: %q", cURL)
+	// The refusal is curl's OWN exit 6 (could not resolve host): slirp's
+	// restrict=on drops public DNS, so the process must die with exactly
+	// that code — the explicit-exit pin mirrors the exit-7 hardening in
+	// TestWebOffMeansOff. The exec error is the expected outcome here,
+	// never a harness surprise.
+	var airGapErr *exec.ExitError
+	if !errors.As(cErr, &airGapErr) || airGapErr.ExitCode() != 6 || !strings.Contains(cURL, "000") {
+		t.Fatalf("model-only guest curl https://example.com must fail with curl exit 6 (public DNS refused): out=%q err=%v",
+			truncate(cURL, 500), cErr)
 	}
 	t.Logf("model-only guest curl refused as expected: %q (err=%v)", strings.TrimSpace(cURL), cErr)
 
@@ -416,7 +423,11 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 			t.Fatalf("config.yaml lacks %q after a web-on boot:\n%s", want, truncate(cfg, 3000))
 		}
 	}
-	if !regexp.MustCompile(`(?m)^\s*-\s*asb\s*$`).MatchString(cfg) {
+	// plugins.enabled must list asb — pinned to the block, not a bare line
+	// match: the row only counts inside plugins: → enabled: → "- asb"
+	// (safe_dump's block shape), so a stray "- asb" anywhere else in the
+	// file cannot satisfy the pin.
+	if !yamlEnabledRow(cfg, "plugins", "asb") {
 		t.Fatalf("config.yaml plugins.enabled does not list asb:\n%s", truncate(cfg, 3000))
 	}
 
@@ -832,6 +843,31 @@ func pokeOpenCodeSession(t *testing.T, sb liveSandbox) {
 func guestExecResultQuiet(r guest.Runner, user, cmd string) string {
 	out, _ := guestExecResult(r, user, cmd)
 	return out
+}
+
+// yamlEnabledRow reports whether the top-level YAML block named key carries
+// an enabled list containing exactly row, in safe_dump's block shape
+// (top-level key at column 0, "enabled:" indented, list rows "- <value>"
+// under it). Anchoring the row to that block is what keeps a stray "- asb"
+// elsewhere in config.yaml from satisfying the plugins.enabled pin.
+func yamlEnabledRow(cfg, key, row string) bool {
+	inBlock, sawEnabled := false, false
+	for _, line := range strings.Split(cfg, "\n") {
+		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			inBlock, sawEnabled = line == key+":", false
+			continue
+		}
+		if !inBlock {
+			continue
+		}
+		switch trimmed := strings.TrimSpace(line); {
+		case trimmed == "enabled:":
+			sawEnabled = true
+		case sawEnabled && trimmed == "- "+row:
+			return true
+		}
+	}
+	return false
 }
 
 // guestFirstLine mirrors internal/guest.parsedValue: OpenSSH's banner and
