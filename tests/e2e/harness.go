@@ -197,6 +197,20 @@ func liveSetup() error {
 	cfg.Accel = "kvm"
 	cfg.ModelHost = "127.0.0.1"
 	cfg.ModelPort = modelPort
+	// Optional live-upstream override for the real-model smoke (realmodel_test.go):
+	// point the appliance's haproxy LLM bridge at a real OpenAI-compatible
+	// endpoint instead of the stub. Host/port/key come from the environment at
+	// run time and land in the throwaway state dir's config.json (0600) — they
+	// never enter the repo. The production bridge path is unchanged.
+	liveUpstream := false
+	if uHost, uPort := os.Getenv("E2E_LLM_HOST"), os.Getenv("E2E_LLM_PORT"); uHost != "" && uPort != "" {
+		n, perr := strconv.Atoi(uPort)
+		if perr != nil || n <= 0 || n > 65535 {
+			return fmt.Errorf("E2E_LLM_PORT %q is not a usable port", uPort)
+		}
+		cfg.ModelHost, cfg.ModelPort, cfg.ModelKey = uHost, n, os.Getenv("E2E_LLM_KEY")
+		liveUpstream = true
+	}
 	if cfg.OpenCodeTarget == "" {
 		cfg.OpenCodeTarget = "cli-linux-x64"
 	}
@@ -223,12 +237,14 @@ func liveSetup() error {
 		}
 	}
 
-	if err := startProcess(&stubCmd, filepath.Join(logDir, "stub-llm.log"),
-		"python3", filepath.Join(rootDir, "tests", "dev", "stub-llm.py"), strconv.Itoa(modelPort)); err != nil {
-		return fmt.Errorf("start stub LLM: %w", err)
-	}
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/v1/models", modelPort), 30*time.Second); err != nil {
-		return fmt.Errorf("stub LLM did not become ready: %w", err)
+	if !liveUpstream {
+		if err := startProcess(&stubCmd, filepath.Join(logDir, "stub-llm.log"),
+			"python3", filepath.Join(rootDir, "tests", "dev", "stub-llm.py"), strconv.Itoa(modelPort)); err != nil {
+			return fmt.Errorf("start stub LLM: %w", err)
+		}
+		if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/v1/models", modelPort), 30*time.Second); err != nil {
+			return fmt.Errorf("stub LLM did not become ready: %w", err)
+		}
 	}
 
 	if err := startProcess(&daemonCmd, filepath.Join(logDir, "agentsandboxd.log"),
@@ -262,7 +278,11 @@ func liveSetup() error {
 	if err := purgeStaleSandboxes(); err != nil {
 		return fmt.Errorf("purge stale sandboxes: %w", err)
 	}
-	fmt.Printf("e2e panel: %s (stub LLM on %d)\n", baseURL, modelPort)
+	if liveUpstream {
+		fmt.Printf("e2e panel: %s (live LLM upstream %s:%d)\n", baseURL, cfg.ModelHost, cfg.ModelPort)
+	} else {
+		fmt.Printf("e2e panel: %s (stub LLM on %d)\n", baseURL, modelPort)
+	}
 	return nil
 }
 
