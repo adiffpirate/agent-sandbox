@@ -624,8 +624,30 @@ func TestSandboxPageFlows(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// Re-arm the LIVE premise for the Add-ons pins below. The walk stopped
+	// this box for the restore-armed gate (that final stop doubles as that
+	// gate's setup), and the shipped Add-ons modal shows its conditional
+	// restart note only while the page is RUNNING (sandboxmodals.js gates
+	// restartNote on page.isRunning() && the web draft differs) — an
+	// off-bounce for a stopped box would also be a next-start save, not
+	// the restart job this pin is about. So start the box again through
+	// the proven dashboard Start step (same flow (c) pinned above), with
+	// the Go status poll and the dashboard RUNNING chip as the wait — no
+	// blind sleeps. Re-entering the sandbox page follows; the card line
+	// doubles as the render wait and re-pins the web-on desc form on a
+	// running box.
+	tab.navigate(fix.baseURL + "#/")
+	tab.wantTextTimeout("STOPPED · opencode", "c-dash-stopped-for-addons", 30*time.Second)
+	tab.clickText("button", "Start", "c-dash-start-for-addons")
+	tab.wantTextTimeout("Starting", "c-start-chip-for-addons", 30*time.Second)
+	fix.waitSandboxStatus(t, wizardSandbox, "on", 5*time.Minute)
+	tab.wantTextTimeout("RUNNING · opencode", "c-running-for-addons", 2*time.Minute)
+	tab.shot("c12b-started-for-addons")
+	tab.navigate(fix.baseURL + "#/s/" + url.PathEscape(vmSandboxID))
+	tab.wantTextTimeout("Docker: off · Web browse: on", "c-addons-card-on-live", 30*time.Second)
+
 	// Add-ons modal, web-ON state — the carry-over from (b)'s wizard (the
-	// box was CREATED web-on; nothing here toggled it yet). The web row's
+	// box was CREATED web-on; nothing here has toggled it yet). The web row's
 	// pill reads "On ▾" (aria-expanded true), the docker row keeps its own
 	// "Off ▾", and NO provider tiles exist anywhere in the modal — the
 	// pipe era's web row is a plain {enabled} toggle with no catalog. The
@@ -767,8 +789,9 @@ func TestSandboxPageFlows(t *testing.T) {
 	// at all) and the save verb stays plain "Save" — no gate verbs exist
 	// any more. With the 2026-12-02 amended rule the add-ons PATCH
 	// changing the WEB row DOES bounce a live box (sandbox_routes.go
-	// webRowChanged — a per-sandbox safety kill-switch), and this box is
-	// LIVE (the one (b) left running), so the Save rides the same
+	// webRowChanged — a per-sandbox safety kill-switch), and the box is
+	// LIVE here — the walk stopped it for the restore-armed gate and the
+	// c12b dashboard Start step brought it back — so the Save rides the same
 	// Stop+Run restart job the header Restart verb was pinned on above —
 	// the job strip narrates the bounce; the savedForNextStart toast
 	// belongs to STOPPED boxes only now. The card line flips to
