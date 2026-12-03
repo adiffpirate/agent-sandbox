@@ -101,6 +101,54 @@ func testState(t *testing.T, golden bool) (sandbox.Paths, RunState) {
 	return p, st
 }
 
+// TestRunInstallsServerModelKey: the panel's model-key arm
+// (POST /api/server/model -> cfg.ModelKey) is the canonical credential.
+// The per-sandbox env file is written before any key exists, and no route
+// copies the server key into it, so a boot under an authenticated upstream
+// must install the live key into Env before guest configs are written.
+// The live real-model smoke found the gap this pins: every agent boot got
+// provider.auth 401 ("missing or wrong API key") because the guest config
+// carried an empty key. A blank server key keeps whatever the env file
+// holds (bash-era files predate the route and carry their own value).
+func TestRunInstallsServerModelKey(t *testing.T) {
+	_, st := testState(t, true)
+	var s seamState
+	stubRunSeams(t, &s)
+	st.Cfg.ModelKey = "armed-server-key"
+	var got string
+	st.StartAgent = func(_ guest.Runner, _ sandbox.Ports, e *sandbox.Env) error {
+		s.agent++
+		got = e.LLMAPIKey
+		return nil
+	}
+	sb := &sandbox.Sandbox{ID: "inst-1", Ports: st.Ports, Settings: sandbox.Settings{Memory: "4G", NetworkMode: "model-only"}}
+	if err := Run(sb, st); err != nil {
+		t.Fatal(err)
+	}
+	if got != "armed-server-key" {
+		t.Fatalf("StartAgent saw LLMAPIKey %q, want the armed server key", got)
+	}
+
+	// Blank arm must not erase a key the env file already carries.
+	_, st2 := testState(t, true)
+	var s2 seamState
+	stubRunSeams(t, &s2)
+	st2.Env = &sandbox.Env{OpenCodePassword: "pw", HermesPassword: "pw", LLMAPIKey: "file-era-key"}
+	st2.Cfg.ModelKey = ""
+	got = ""
+	st2.StartAgent = func(_ guest.Runner, _ sandbox.Ports, e *sandbox.Env) error {
+		s2.agent++
+		got = e.LLMAPIKey
+		return nil
+	}
+	if err := Run(sb, st2); err != nil {
+		t.Fatal(err)
+	}
+	if got != "file-era-key" {
+		t.Fatalf("StartAgent saw LLMAPIKey %q, want the env-file key preserved", got)
+	}
+}
+
 // TestRunUnwindsOnFailure: any error after the first daemon spawn must stop
 // every daemon and return the original error.
 func TestRunUnwindsOnFailure(t *testing.T) {

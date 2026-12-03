@@ -113,6 +113,17 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 			return err
 		}
 	}
+	// The server page's key arm (POST /api/server/model) is the canonical
+	// home of the model credential: haproxy fronts cfg.ModelHost:ModelPort,
+	// so the agent config must speak with the same key the endpoint expects.
+	// The per-sandbox env file is created before any key exists and no route
+	// copies the armed key into it, so the boot installs it here (in memory
+	// only — a server-side key rotation then reaches every next boot with no
+	// per-sandbox rewrite). A blank arm leaves an env-file key alone
+	// (bash-era files carry their own).
+	if st.Cfg != nil && st.Cfg.ModelKey != "" {
+		env.LLMAPIKey = st.Cfg.ModelKey
+	}
 	if vm.Running("qemu", st.Paths.QEMUPID) {
 		return ErrAlreadyRunning
 	}
