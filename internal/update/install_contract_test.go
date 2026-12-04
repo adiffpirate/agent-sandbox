@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -152,5 +153,35 @@ func TestInstallScriptHelpAndDryRunAreHermetic(t *testing.T) {
 	}
 	if aptLine != wantApt {
 		t.Errorf("dry-run apt line = %q, want exactly %q", aptLine, wantApt)
+	}
+}
+
+// TestInstallScriptNeverExecutesSudo is the static half of the user-mode
+// guarantee (AGENTS.md principle 1): install.sh may PRINT sudo guidance
+// for the human to run and decide on, but never executes a privileged
+// command itself. Every line mentioning sudo/pkexec must be a comment, a
+// guidance print (say/printf/die), the canonical APT_LINE assignment, or
+// prose about the rule — any live privileged line fails with its number.
+func TestInstallScriptNeverExecutesSudo(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatalf("read the committed install.sh: %v", err)
+	}
+	priv := regexp.MustCompile(`\b(sudo|pkexec)\b`)
+	for i, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !priv.MatchString(trimmed) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(trimmed, "#"): // comment
+		case strings.HasPrefix(trimmed, "say "), strings.Contains(trimmed, ` say "`),
+			strings.HasPrefix(trimmed, "printf "), strings.HasPrefix(trimmed, "die "): // printed guidance
+		case strings.HasPrefix(trimmed, `APT_LINE="`): // the canonical printed line
+		case strings.Contains(trimmed, "sudo command"), strings.Contains(trimmed, "no sudo"),
+			strings.Contains(trimmed, "sudo fallback"): // prose about the rule itself
+		default:
+			t.Errorf("install.sh:%d carries a live privileged command: %s — guidance must be printed, never executed (AGENTS.md principle 1)", i+1, trimmed)
+		}
 	}
 }

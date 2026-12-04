@@ -18,6 +18,32 @@ in-process stub OpenAI endpoint (`/v1/models` with two canned model names:
 | `TestCreateWizardLive` (b) | **one 4 GB VM** | 5-step wizard incl. the XSS name refusal, live model select, web browse ON at step 5 as a plain pill on a **model-only** draft (row desc pinned verbatim; the interlock era is deleted — model-only + web creates), create progress, mid-job RELOAD → dashboard chip, RUNNING card |
 | `TestSandboxPageFlows` (c) | reuses (b)'s | header Restart verb (running-only, strip narration + RUNNING again through state), Reveal/Hide, file named `<img src=x onerror=alert(1)>.png` end-to-end (text-render + dialog trap + encoded download href), delete confirm, logs, amber Stop, dashboard Start, final stop (doubles as the restore-armed gate's setup), restore gate armed side, a second dashboard Start (the Add-ons bounce pins need the live premise — the shipped modal's restart note is gated on the page running), Add-ons card line `Docker: off · Web browse: on`, Add-ons modal web-on pin (pill "On ▾", NO provider tiles, plain "Save"), Internet modal: selected tile still "Nothing but the model (default)" (web never moves the mode), then the site-chip draft walk with plain user chips only (every chip carries ×; pasted web addresses saved as suffix-host chips, dedup + refusal lines; modal CANCELLED, never Saved), web-off toggle → live-box restart-job bounce (conditional restart note, "Restarting…" strip, RUNNING again through state, card flip; the next-start toast is stopped-box-only now) |
 | `TestServerPageFlows` (d) | no | web browse card honest branch (three service rows when the host's docker answers, the absence sentence when it does not), model Test + Change modal prefill + two-step key arm, passphrase round trip (orig → temp → orig) with the session surviving, theme persistence, dev-build About honesty |
+| `TestServerChromeAndDialogs` (e) | no | shell digest chip ("ready — 0 sandboxes") + header nav (wordmark / This server / + New sandbox), the server page's SEVEN-card roster in render order, seeded-golden Built line + Rebuild affordance (presence only, never clicked), Docker card branch honesty + Manage dialog (empty-name Pull refusal, its verbatim sentence, and NO job queued) + Close verified, Health card honest line + Details dialog report rows ("/dev/kvm", disk/RAM/app lines, advisory note) + Close verified |
+
+## Coverage map (AGENTS.md principle 3 — binding)
+
+A green suite must mean **100% of the application works as the operator
+experiences it**: every card, button, modal, field, empty state, honest
+sentence. The map below is the honest current state. If a surface is not
+listed with a pin, treat that feature as NOT finished; every new feature,
+rewrite, or fix lands with its browser pin AND its map line.
+
+Pinned by scenario:
+- (a) cold daemon → sign-in form → first-run setup → model endpoint vs stub → passphrase → checklist honesty
+- (b) 5-step wizard (XSS name refusal, live model select, web-browse pill), create job, mid-job RELOAD, RUNNING card
+- (c) sandbox page: Restart/Stop/Start verbs + state strips, password Reveal/Hide, file upload/list/download/delete incl. the XSS-named file, logs panel visible + Refresh request proof, Add-ons card line + modal, Internet modal tile default + site-chip walk, web-off toggle bounce
+- (d) web browse card branches, model Test/Change modal (prefill, never-read-back key, two-step arm), passphrase round trip + session survival, theme auto→light→dark persistence, About dev honesty
+- (e) shell chrome (digest chip, nav), server card census in order, golden Built/Rebuild affordances, Docker card branches + Manage dialog refusal pin, Health line + Details dialog + Closes verified
+
+Known gaps — open work, each needs a scenario pin before its surface is
+"done": wizard option-copy per field (assistant tile descriptions,
+internet-mode radio copy, sizing copy); the sandbox-page log tab labels
+(boot console · proxy · registry · network) rendering non-empty; the
+update flow on a NON-dev stamped build (Check → latest verdict → install
+confirm) — needs a versioned fixture; wrong-passphrase sign-in refusal
+and expired-session recovery; the "Open assistant" affordance (external
+target — the air-gap rule pins only that its href names the sandbox
+host, never that the link is followed).
 
 Order matters: **(b) and (c) share one fixture in one process** — run the
 whole suite unfiltered (no `-run` that drops (b)). (a) and (d) are VM-free by
@@ -49,7 +75,7 @@ VM-free subset (safe anywhere a browser is allowed, ~250 MB peak):
 ```sh
 cd tests/browser
 ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 10m \
-  -run 'TestFirstRunSetup|TestServerPageFlows'
+  -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs'
 ```
 
 Full suite including the live create (boots ONE 4 GB sandbox VM; needs a

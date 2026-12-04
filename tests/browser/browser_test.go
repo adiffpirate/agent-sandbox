@@ -7,6 +7,7 @@
 //	(b) TestCreateWizardLive   — boots ONE 4 GB sandbox VM (compile-only here)
 //	(c) TestSandboxPageFlows   — drives (b)'s still-running sandbox (same fixture, same process)
 //	(d) TestServerPageFlows    — VM-free  (I run it myself)
+//	(e) TestServerChromeAndDialogs — VM-free (card census + dialogs the (a)/(d) flows never opened)
 //
 // Go runs tests in source order, so (b) seeds the package-level vmFixture +
 // vmSandboxID that (c) requires; (c) fails loudly if it was run without (b).
@@ -1026,7 +1027,123 @@ func TestServerPageFlows(t *testing.T) {
 	tab.checkNoDialogs()
 }
 
-// formEncodeQueryValue reproduces what the panel's URLSearchParams does to
+// TestServerChromeAndDialogs (e) pins the surfaces (a)-(d) never opened:
+// the shell's digest chip and header nav, the server page's card census
+// (seven cards in render order), the System image card's built line and
+// Rebuild affordance (NEVER clicked — a rebuild is 15–25 minutes), the
+// Docker card's honest branch plus the Manage dialog (including its
+// empty-name Pull refusal, which must not queue a job), and the Health
+// card's honest line with the Details dialog's full report and Close.
+// VM-free by construction: no VM verbs; seedGolden (file copies only)
+// when ASB_GOLDEN_FROM is set.
+func TestServerChromeAndDialogs(t *testing.T) {
+	gate(t)
+	const pass = "household-e2e-chrome-pass"
+	fix := startFixture(t, "chrome", &modelCfg{})
+	defer fix.teardown()
+	if os.Getenv("ASB_GOLDEN_FROM") != "" {
+		seedGolden(t, fix.stateDir)
+	}
+	fix.bootstrapPassphrase(t, pass)
+
+	alloc, cancelAlloc := chromeAllocator(t)
+	defer cancelAlloc()
+	tab := openTab(t, alloc, fix.panelHost())
+	defer tab.cancelTab()
+
+	// Dashboard chrome: the "● ready — 0 sandboxes" digest chip and the
+	// three header nav affordances (index.html).
+	tab.navigate(fix.baseURL + "/")
+	tab.signInUI(pass)
+	tab.wantText("No sandboxes yet.", "e-empty-dashboard")
+	if txt := tab.jsStr(`norm(document.body.innerText)`); !strings.Contains(txt, "ready \u2014 0 sandboxes") {
+		t.Fatalf("digest chip missing; page text: %s", snippet(txt, 200))
+	}
+	for _, sel := range []string{"a.wordmark", `a.nav-link[href="#/server"]`, `a.chip[href="#/new"]`} {
+		if got := fmt.Sprint(tab.js(fmt.Sprintf("all(%s).length", q(sel)))); got == "0" {
+			t.Fatalf("header nav %s missing from the shell", sel)
+		}
+	}
+	tab.shot("e01-dashboard-chrome")
+
+	tab.clickText("a", "This server", "e-nav-server")
+	tab.wantTextTimeout("System image", "e-server-page", 30*time.Second)
+
+	// Card census: exactly the seven management cards, in server.js
+	// render order. A renamed, dropped, or reordered card is a visible
+	// layout regression.
+	wantCards := []string{"System image", "The model", "Docker images", "Web browse", "Household passphrase", "Health & diagnostics", "About & updates"}
+	got := fmt.Sprint(tab.js(`all('.mgmt .card-title').map(function(t){return norm(t.textContent);}).join('|')`))
+	if got != strings.Join(wantCards, "|") {
+		t.Fatalf("server card census = %q, want %q", got, strings.Join(wantCards, "|"))
+	}
+	tab.shot("e02-card-census")
+
+	// System image built state (only when a real golden was seeded): the
+	// stamp line and the Rebuild affordance, presence-checked, never
+	// clicked. The never-built branch is (a)'s territory.
+	if os.Getenv("ASB_GOLDEN_FROM") != "" {
+		txt := tab.jsStr(`cardText('System image')`)
+		if !strings.Contains(txt, "Built ") {
+			t.Fatalf("seeded golden did not render a Built line: %q", txt)
+		}
+		if rb := fmt.Sprint(tab.js(`(function(){var c=cardByTitle('System image');return matchEl(Array.from(c.querySelectorAll('button')),'Rebuild',false)?'YES':'NO';})()`)); rb != "YES" {
+			t.Fatalf("System image card has no Rebuild button (got %s)", rb)
+		}
+	}
+
+	// Docker images card: the same two-branch honesty contract as (d)'s
+	// web browse pin — route answer first, then the card matches it.
+	dockerRaw := fmt.Sprint(tab.jsAsync(`fetch('/api/server/docker/images',{credentials:'same-origin'}).then(function(r){return r.text();})`))
+	dockerTxt := tab.jsStr(`cardText('Docker images')`)
+	switch {
+	case strings.Contains(dockerRaw, `"available":true`):
+		if !strings.Contains(dockerTxt, "images available for sandboxes") && !strings.Contains(dockerTxt, "No images on this server yet.") {
+			t.Fatalf("docker card disagrees with an available route answer: %q", dockerTxt)
+		}
+	case strings.Contains(dockerRaw, `"available":false`):
+		if !strings.Contains(dockerTxt, "this server has no Docker daemon running — the Docker add-on needs it.") {
+			t.Fatalf("docker card lost the absence sentence: %q", dockerTxt)
+		}
+	default:
+		t.Fatalf("docker-images envelope carries no available flag: %q", dockerRaw)
+	}
+
+	// Manage dialog opens, refuses an empty image name with its honest
+	// sentence, and queues NO job for the refusal. Then Close, verified
+	// gone.
+	tab.cardAction("Docker images", "Manage", "e-manage-open")
+	tab.wantTextTimeout("Pull", "e-manage-modal", 10*time.Second)
+	tab.shot("e03-docker-manage")
+	tab.modalClick("Pull", "e-manage-pull-empty")
+	tab.wantTextTimeout("Type an image name first, for example python:3.12.", "e-manage-pull-guard", 10*time.Second)
+	if njobs := fmt.Sprint(tab.jsAsync(`fetch('/api/state',{credentials:'same-origin'}).then(function(r){return r.json();}).then(function(j){return String((j.jobs||[]).length);})`)); njobs != "0" {
+		t.Fatalf("the empty-name Pull refusal queued %s jobs, want none", njobs)
+	}
+	tab.modalClick("Close", "e-manage-close")
+	tab.wantAbsent("Type an image name first", "e-manage-closed", 10*time.Second)
+
+	// Health & diagnostics: the card's honest line (either branch is a
+	// legitimate verdict for THIS host) and the Details dialog's full
+	// report rows, then Close verified gone.
+	htxt := tab.jsStr(`cardText('Health & diagnostics')`)
+	if !strings.Contains(htxt, "All good \u2014") && !strings.Contains(htxt, "not ready") {
+		t.Fatalf("health card line is neither verdict: %q", htxt)
+	}
+	tab.cardAction("Health & diagnostics", "Details", "e-health-open")
+	mtxt := tab.jsStr(`modalText()`)
+	for _, want := range []string{"free", "app dev", "/dev/kvm", "Optional rows are advice"} {
+		if !strings.Contains(mtxt, want) {
+			t.Fatalf("diagnostics Details dialog missing %q: %s", want, snippet(mtxt, 400))
+		}
+	}
+	tab.shot("e04-health-details")
+	tab.modalClick("Close", "e-health-close")
+	tab.wantAbsent("Optional rows are advice", "e-health-closed", 10*time.Second)
+
+	tab.checkAirGap()
+	tab.checkNoDialogs()
+}
 // the WHOLE rel path on the wire (the files.js encoding decision): spaces
 // become +, everything outside the form-urlsafe set is percent-encoded.
 func formEncodeQueryValue(s string) string {
