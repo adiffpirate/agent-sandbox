@@ -465,21 +465,25 @@ CONF_FILE="$CONF_DIR/10-docker-host.conf"
 WIRE_SPEC=""
 case "$DOCKER_STATE" in
 rootless)
+	# DOCKER_HOST must carry the unix:// scheme: a bare path is parsed by
+	# the docker CLI as a PATH ON tcp://localhost:2375 (proved live on
+	# 29.x), so the scheme-less form — the same shape the bash-era unit
+	# comment carried — silently points at a nonexistent TCP endpoint.
 	# %t expands to $XDG_RUNTIME_DIR (/run/user/<uid>) — where the runtime
 	# socket lives; the ~/.docker/run variant gets the %h form.
 	if [ "$DOCKER_SOCK" = "$USER_HOME/.docker/run/docker.sock" ]; then
-		WIRE_SPEC='%h/.docker/run/docker.sock'
+		WIRE_SPEC='unix://%h/.docker/run/docker.sock'
 	else
-		WIRE_SPEC='%t/docker.sock'
+		WIRE_SPEC='unix://%t/docker.sock'
 	fi
 	;;
 esac
 if [ "$DRY_RUN" -eq 1 ]; then
-	printf 'dry-run: if rootless Docker (detected above): write %s ([Service] Environment=DOCKER_HOST=%%t/docker.sock); rootful/none: no wiring, and drop any stale %s\n' "$CONF_FILE" "$CONF_FILE"
+	printf 'dry-run: if rootless Docker (detected above): write %s ([Service] Environment=DOCKER_HOST=unix://%%t/docker.sock — scheme included: bare paths parse as TCP); rootful/none: no wiring, and drop any stale %s\n' "$CONF_FILE" "$CONF_FILE"
 elif [ -n "$WIRE_SPEC" ]; then
 	ensure_user_dir "$CONF_DIR"
 	printf '[Service]\n# wired by install.sh: rootless Docker detected for this user\nEnvironment=DOCKER_HOST=%s\n' "$WIRE_SPEC" >"$CONF_FILE"
-	say "Rootless Docker wired: DOCKER_HOST=unix://$WIRE_SPEC via $CONF_FILE (no manual edit needed)"
+	say "Rootless Docker wired: DOCKER_HOST=$WIRE_SPEC via $CONF_FILE (no manual edit needed)"
 elif [ -f "$CONF_FILE" ]; then
 	rm -f "$CONF_FILE"
 	rmdir "$CONF_DIR" 2>/dev/null

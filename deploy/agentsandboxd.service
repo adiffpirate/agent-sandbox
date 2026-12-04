@@ -24,12 +24,14 @@ RestartSec=2
 # install.sh DETECTS a rootless Docker for the service user and wires the
 # matching drop-in ($UnitName.d/10-docker-host.conf) automatically — do not
 # edit this file for that. The two commented lines below are the fallback
-# for hand-installed units: uncomment ONE — %t expands to this user's
-# systemd runtime directory (/run/user/<uid>), where rootless Docker
-# normally puts its socket; the %h line is the home-relative alternative
-# named by the install plan.
-# Environment=DOCKER_HOST=%t/docker.sock
-# Environment=DOCKER_HOST=%h/.docker/run/docker.sock
+# for hand-installed units: uncomment ONE. The unix:// scheme is NOT
+# decoration: a bare path is parsed by the docker CLI as a path on
+# tcp://localhost:2375, silently pointing at a nonexistent endpoint.
+# %t expands to this user's systemd runtime directory (/run/user/<uid>),
+# where rootless Docker normally puts its socket; the %h line is the
+# home-relative alternative named by the install plan.
+# Environment=DOCKER_HOST=unix://%t/docker.sock
+# Environment=DOCKER_HOST=unix://%h/.docker/run/docker.sock
 
 [Install]
 WantedBy=default.target

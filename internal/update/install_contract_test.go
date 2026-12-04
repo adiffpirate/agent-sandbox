@@ -51,11 +51,12 @@ func TestUnitFileNameMatchesContract(t *testing.T) {
 	if wantedBy != "WantedBy=default.target" {
 		t.Errorf("WantedBy = %q, want WantedBy=default.target (user unit)", wantedBy)
 	}
-	// Both commented DOCKER_HOST lines are pinned: the plan-literal %h form
-	// and the rootless-socket %t form (install.sh narrates around them).
+	// Both commented DOCKER_HOST lines are pinned verbatim — unix://
+	// scheme included: a bare path is parsed by the docker CLI as a path
+	// on tcp://localhost:2375, so the unit must not ship the trap.
 	for _, want := range []string{
-		"# Environment=DOCKER_HOST=%t/docker.sock",
-		"# Environment=DOCKER_HOST=%h/.docker/run/docker.sock",
+		"# Environment=DOCKER_HOST=unix://%t/docker.sock",
+		"# Environment=DOCKER_HOST=unix://%h/.docker/run/docker.sock",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("unit file must carry the commented line %q verbatim", want)
@@ -86,6 +87,14 @@ func TestInstallScriptMirrorsNamingConstants(t *testing.T) {
 	// behaviorally re-checks the refusal when the test itself runs as root.
 	if !strings.Contains(text, `"$EUID" -eq 0`) || !strings.Contains(text, "must NOT run as root") {
 		t.Errorf(`install.sh must keep the root-refusal guard ([ "$EUID" -eq 0 ] + a "must NOT run as root" message) — it is the guarantee that nothing system-wide is ever installed`)
+	}
+	// The rootless wiring must write DOCKER_HOST with the unix:// scheme
+	// (and systemd's %t specifier): a scheme-less socket path is parsed by
+	// the docker CLI as a path on tcp://localhost:2375 — a silent wrong
+	// endpoint (bug caught live when a wired rootless service still
+	// reported no daemon).
+	if !strings.Contains(text, `WIRE_SPEC='unix://%t/docker.sock'`) {
+		t.Errorf("install.sh must wire DOCKER_HOST=unix://%%t/docker.sock — the scheme is load-bearing, not decoration")
 	}
 }
 
