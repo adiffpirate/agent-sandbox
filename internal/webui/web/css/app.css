@@ -46,7 +46,12 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* ------------------------------ light tokens (default) ------------------ */
+/* ------------------------------ light tokens (default) ------------------
+   SEMANTIC COLOR RULE (AGENTS.md): green / amber / red carry meaning and
+   must keep their HUE across themes — a theme may change lightness, never
+   the color family. Green=healthy/live, amber=recoverable caution,
+   red=destructive/broken. Pinned statically (webui_test) and at runtime
+   (browser scenario d). */
 :root {
   color-scheme: light;
   --paper: #EDEFF1;
@@ -56,9 +61,9 @@
   --line: #D7DBDF;
   --accent: #C4501E;      /* utility orange: the one next right action */
   --accent-ink: #FFFFFF;
-  --status-live: #2A7D2A;
+  --status-live: #2A7D2A; /* green = healthy/live in BOTH themes */
   --status-stopped: #5A6672;
-  --danger: #A33333;
+  --danger: #A33333;      /* red = broken/destructive in BOTH themes */
 
   /* card variants (digest values; same hues light and dark — they read as
      paper notes in either theme) */
@@ -76,6 +81,7 @@
   --chip-bg: #17252B; --chip-ink: #FFFFFF; --chip-border: transparent;
 
   --outline-border: #17252B; --outline-width: 1.5px;
+  --outline-ink: #17252B;   /* outline buttons/labels: text is always readable ink */
 
   --card-radius: 12px;
   --btn-radius: 8px;
@@ -96,9 +102,9 @@
     --line: #313B46;
     --accent: #D2611F;
     --accent-ink: #FFFFFF;
-    --status-live: #F5A524;   /* amber = live status in dark (digest B) */
+    --status-live: #58B368;   /* SAME green family, lightness-tuned for dark */
     --status-stopped: #8A96A3;
-    --danger: #CC6666;
+    --danger: #DB7575;        /* SAME red family, lightness-tuned for dark */
 
     --progress-track: #313B46;
 
@@ -107,7 +113,10 @@
 
     --chip-bg: transparent; --chip-ink: #E8EDF2; --chip-border: #313B46;
 
-    --outline-border: #313B46; --outline-width: 1px;
+    /* Outline buttons sit ON the surface: their border/text must NOT be
+       the hairline color, or they render like dead, disabled controls. */
+    --outline-border: #6E7A86; --outline-width: 1px;
+    --outline-ink: #E4EAF0;
 
     --card-radius: 8px;
     --btn-radius: 5px;
@@ -125,9 +134,9 @@
   --line: #313B46;
   --accent: #D2611F;
   --accent-ink: #FFFFFF;
-  --status-live: #F5A524;
+  --status-live: #58B368;
   --status-stopped: #8A96A3;
-  --danger: #CC6666;
+  --danger: #DB7575;
 
   --progress-track: #313B46;
 
@@ -136,7 +145,8 @@
 
   --chip-bg: transparent; --chip-ink: #E8EDF2; --chip-border: #313B46;
 
-  --outline-border: #313B46; --outline-width: 1px;
+  --outline-border: #6E7A86; --outline-width: 1px;
+  --outline-ink: #E4EAF0; /* readable ink for outline buttons, not the hairline gray */
 
   --card-radius: 8px;
   --btn-radius: 5px;
@@ -247,7 +257,7 @@ main { padding: 16px; max-width: 1000px; margin: 0 auto; }
 .btn:disabled { opacity: 0.55; cursor: default; }
 /* Views place at most one filled accent button per screen (view rule). */
 .btn-primary { background: var(--accent); color: var(--accent-ink); }
-.btn-outline { border: var(--outline-width) solid var(--outline-border); color: var(--outline-border); background: transparent; }
+.btn-outline { border: var(--outline-width) solid var(--outline-border); color: var(--outline-ink); background: transparent; }
 .btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
 
 /* Dark chip header action ("+ New sandbox"); outline chip in dark theme. */
@@ -525,7 +535,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 .log-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0 4px; }
 .log-tab {
   border: var(--outline-width) solid var(--outline-border); background: transparent;
-  color: var(--outline-border); border-radius: var(--btn-radius);
+  color: var(--outline-ink); border-radius: var(--btn-radius);
   padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
 .log-tab.is-active { background: var(--ink); border-color: var(--ink); color: var(--paper); }

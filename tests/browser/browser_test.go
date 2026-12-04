@@ -1010,6 +1010,29 @@ func TestServerPageFlows(t *testing.T) {
 	}
 	tab.shot("d10-theme-dark")
 
+	// Semantic color contract at runtime (AGENTS.md): the header live dot
+	// renders GREEN in dark — a theme may change lightness, never the hue
+	// family (a past dark palette made it amber and silently re-signaled
+	// every healthy line yellow). And outline buttons must carry readable
+	// ink, not the hairline gray that reads as disabled.
+	if col := tab.jsStr(`getComputedStyle(document.querySelector('.status-dot.is-live')).backgroundColor`); !greenishCSS(col) {
+		t.Fatalf("header live dot is not green-dominant in dark: %s", col)
+	}
+	btnInk := tab.jsStr(`getComputedStyle(document.querySelector('.btn-outline')).color`)
+	if col := tab.jsStr(`getComputedStyle(document.documentElement).getPropertyValue('--line')`); cssRGB(btnInk) == cssRGB(strings.TrimSpace(col)) {
+		t.Fatalf("dark outline-button ink equals the hairline color (%s over %s) — controls read as disabled", btnInk, col)
+	}
+	// Back toward light (dark -> auto, which headless renders light): the
+	// dot stays green — same hue family both ways.
+	tab.call(`jsClick('#theme-toggle')`, "d-theme-back-auto")
+	if got := tab.jsStr(`document.documentElement.getAttribute('data-theme') || 'auto'`); got != "auto" {
+		t.Fatalf(`data-theme after third toggle = %q, want auto`, got)
+	}
+	if col := tab.jsStr(`getComputedStyle(document.querySelector('.status-dot.is-live')).backgroundColor`); !greenishCSS(col) {
+		t.Fatalf("header live dot is not green-dominant in auto/light: %s", col)
+	}
+	tab.shot("d10b-semantic-green-both")
+
 	// About & updates on a dev build: honest refusal, no Install offered.
 	tab.wantTextTimeout("Development build — no update check.", "d-about-dev", 30*time.Second)
 	if txt := tab.jsStr(`cardText('About & updates')`); !strings.Contains(txt, "app dev") {
@@ -1144,6 +1167,49 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.checkAirGap()
 	tab.checkNoDialogs()
 }
+
+// cssRGB parses an "rgb(r, g, b)" computed style or a "#RRGGBB" token into
+// channels; anything else yields {-1,-1,-1} so comparisons fail loudly
+// rather than silently matching.
+func cssRGB(s string) [3]int {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "rgb(") {
+		parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(s, "rgb("), ")"), ",")
+		if len(parts) != 3 {
+			return [3]int{-1, -1, -1}
+		}
+		var out [3]int
+		for i, p := range parts {
+			n, err := strconv.Atoi(strings.TrimSpace(p))
+			if err != nil {
+				return [3]int{-1, -1, -1}
+			}
+			out[i] = n
+		}
+		return out
+	}
+	if len(s) == 7 && s[0] == '#' {
+		var out [3]int
+		for i := 0; i < 3; i++ {
+			n, err := strconv.ParseInt(s[1+2*i:3+2*i], 16, 32)
+			if err != nil {
+				return [3]int{-1, -1, -1}
+			}
+			out[i] = int(n)
+		}
+		return out
+	}
+	return [3]int{-1, -1, -1}
+}
+
+// greenishCSS is the hue question: is green the dominant channel? (The
+// AGENTS.md semantic-color rule: green means healthy in EVERY theme.)
+func greenishCSS(s string) bool {
+	c := cssRGB(s)
+	return c[1] > c[0] && c[1] > c[2]
+}
+
+// formEncodeQueryValue reproduces what the panel's URLSearchParams does to
 // the WHOLE rel path on the wire (the files.js encoding decision): spaces
 // become +, everything outside the form-urlsafe set is percent-encoded.
 func formEncodeQueryValue(s string) string {
