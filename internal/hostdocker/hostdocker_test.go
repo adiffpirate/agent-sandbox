@@ -92,13 +92,29 @@ func TestAvailable(t *testing.T) {
 	if err := Available(); err != nil {
 		t.Errorf("Available with a reachable daemon = %v, want nil", err)
 	}
-	if got, want := readArgv(t, argv), "images --format x\n"; got != want {
+	// The liveness probe is `docker info -f json` — a daemon question, never
+	// an image-store question: a running daemon with zero images pulled is
+	// AVAILABLE. The argv pin also proves Available never calls `images`.
+	if got, want := readArgv(t, argv), "info -f json\n"; got != want {
 		t.Errorf("Available ran docker %q, want %q", got, want)
 	}
 
 	t.Setenv("FAKE_RC", "1")
 	if err := Available(); err == nil {
 		t.Error("Available with a failing daemon = nil, want an error")
+	}
+}
+
+func TestCatalogEmptyStoreIsNotAnOutage(t *testing.T) {
+	// The mirror of TestAvailable's ruling: Catalog on a live daemon with
+	// an empty image store is a healthy empty answer, not an error.
+	fakeDocker(t, "exit 0")
+	imgs, err := Catalog()
+	if err != nil {
+		t.Fatalf("Catalog on an empty image store = %v, want nil", err)
+	}
+	if len(imgs) != 0 {
+		t.Errorf("Catalog on an empty store returned %v, want no rows", imgs)
 	}
 }
 

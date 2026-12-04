@@ -25,15 +25,21 @@ type dockerImageDTO struct {
 // dockerImages handles GET /api/server/docker/images. Availability travels
 // inside the body: {"available":true,"images":[...]} or
 // {"available":false,"error":dockerAbsentSentence}, always with status 200.
-// Catalog's own failure — no CLI, no daemon, or one that went away under us
-// — is the availability verdict: a separate Available() probe would be a
-// second docker call with nothing left to conclude from it.
+// The availability verdict is Available() — `docker info -f json`, a
+// daemon question — never a side effect of listing: an empty image store
+// on a live daemon is available:true with zero rows. Catalog's own
+// failure after that verdict means the daemon went away under us, and
+// gets the same honest gate.
 func (h *handler) dockerImages(w http.ResponseWriter, _ *http.Request) {
 	unavailable := func() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"available": false,
 			"error":     dockerAbsentSentence,
 		})
+	}
+	if err := hostdocker.Available(); err != nil {
+		unavailable()
+		return
 	}
 	imgs, err := hostdocker.Catalog()
 	if err != nil {

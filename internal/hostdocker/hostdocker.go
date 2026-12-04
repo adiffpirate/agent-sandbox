@@ -27,11 +27,12 @@ var cliRun = func(ctx context.Context, name string, args ...string) (string, err
 	return string(out), err
 }
 
-// Available reports whether a docker CLI and a reachable daemon exist, using
-// an exit-code probe equivalent to the one sync_docker makes before syncing
-// (bash line 2712).
+// Available reports whether a docker CLI and a reachable daemon exist. The
+// probe is `docker info -f json`: it asks the daemon whether it answers,
+// independent of what is (or is not) in the image store — the exit code is
+// the verdict, and the JSON reply keeps the error wrap compact.
 func Available() error {
-	out, err := cliRun(context.Background(), "docker", "images", "--format", "x")
+	out, err := cliRun(context.Background(), "docker", "info", "-f", "json")
 	if err != nil {
 		return cliError("the local docker daemon is not reachable", out, err)
 	}

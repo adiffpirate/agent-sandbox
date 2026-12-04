@@ -76,10 +76,14 @@ type dockerImagesResponse struct {
 }
 
 func TestDockerImagesListsHostImages(t *testing.T) {
-	// The fake answers only the Catalog template call and fails loudly on
-	// anything else, so a wrong argv — or a redundant Available probe, which
-	// the handler must not make — can never masquerade as a list.
+	// The fake answers the `docker info -f json` liveness probe and the
+	// Catalog template call, and fails loudly on anything else, so a wrong
+	// argv can never masquerade as a list.
 	fakeDockerCLI(t, `
+if [ "$1" = info ] && [ "$2" = -f ] && [ "$3" = json ]; then
+  printf '{"Name":"fake-daemon"}\n'
+  exit 0
+fi
 if [ "$1" = images ] && [ "$2" = --format ] && [ "$3" = '{{.Repository}}:{{.Tag}}\t{{.Size}}' ]; then
   printf 'ubuntu:22.04\t77.9MB\nalpine:3.20\t7.8MB\n127.0.0.1:5010/alpine:3.20\t7.8MB\n<none>:<none>\t1.21GB\n127.0.0.1/plain\t1MB\nalpine:3.19\t7.7MB\n'
   exit 0
@@ -120,6 +124,31 @@ exit 9
 	}
 	if strings.Contains(body, "<none>") {
 		t.Errorf("<none> rows leaked into the catalog: %s", body)
+	}
+}
+
+func TestDockerImagesEmptyStoreIsAvailable(t *testing.T) {
+	// A live daemon with nothing pulled yet: available:true and zero rows.
+	// Availability is the `docker info` verdict, never a side effect of
+	// the image store being empty.
+	fakeDockerCLI(t, `
+if [ "$1" = info ] && [ "$2" = -f ] && [ "$3" = json ]; then exit 0; fi
+if [ "$1" = images ] && [ "$2" = --format ]; then exit 0; fi
+printf 'unexpected argv: %s\n' "$*" >&2
+exit 9
+`)
+	h, _ := newDockerTestHandler(t)
+	rec := serverRequest(t, h, http.MethodGet, "/api/server/docker/images", nil)
+	responseCode(t, rec, http.StatusOK)
+	var got dockerImagesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Available {
+		t.Fatalf("available = false with a live daemon and an empty store: %s", rec.Body)
+	}
+	if len(got.Images) != 0 {
+		t.Errorf("images = %v, want none", got.Images)
 	}
 }
 
