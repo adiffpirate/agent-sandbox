@@ -81,7 +81,7 @@ func TestDockerImagesListsHostImages(t *testing.T) {
 	// argv can never masquerade as a list.
 	fakeDockerCLI(t, `
 if [ "$1" = info ] && [ "$2" = -f ] && [ "$3" = json ]; then
-  printf '{"Name":"fake-daemon"}\n'
+  printf '{"ID":"fakedaemon","ServerVersion":"29.9.3"}\n'
   exit 0
 fi
 if [ "$1" = images ] && [ "$2" = --format ] && [ "$3" = '{{.Repository}}:{{.Tag}}\t{{.Size}}' ]; then
@@ -132,7 +132,7 @@ func TestDockerImagesEmptyStoreIsAvailable(t *testing.T) {
 	// Availability is the `docker info` verdict, never a side effect of
 	// the image store being empty.
 	fakeDockerCLI(t, `
-if [ "$1" = info ] && [ "$2" = -f ] && [ "$3" = json ]; then exit 0; fi
+if [ "$1" = info ] && [ "$2" = -f ] && [ "$3" = json ]; then printf '{"ID":"fakedaemon","ServerVersion":"29.9.3"}\n'; exit 0; fi
 if [ "$1" = images ] && [ "$2" = --format ]; then exit 0; fi
 printf 'unexpected argv: %s\n' "$*" >&2
 exit 9

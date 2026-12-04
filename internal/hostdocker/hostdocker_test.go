@@ -87,7 +87,7 @@ func TestCatalogFailsWhenDockerFails(t *testing.T) {
 
 func TestAvailable(t *testing.T) {
 	argv := fakeArgv(t)
-	fakeDocker(t, `printf '%s\n' "$*" >> "$ARGV_FILE"; exit ${FAKE_RC:-0}`)
+	fakeDocker(t, `printf '%s\n' "$*" >> "$ARGV_FILE"; printf '{"ID":"deadbeef","ServerVersion":"29.9.3"}\n'; exit ${FAKE_RC:-0}`)
 
 	if err := Available(); err != nil {
 		t.Errorf("Available with a reachable daemon = %v, want nil", err)
@@ -102,6 +102,27 @@ func TestAvailable(t *testing.T) {
 	t.Setenv("FAKE_RC", "1")
 	if err := Available(); err == nil {
 		t.Error("Available with a failing daemon = nil, want an error")
+	}
+}
+
+func TestAvailableParsesTheInfoAnswer(t *testing.T) {
+	// The quirk, proved live on CLI 29.x: `docker info -f json` prints a
+	// full JSON document even when the daemon is DOWN — a skeleton with
+	// empty ID/ServerVersion goes to stdout. An exit-code-only check on a
+	// CLI (or --format mode) that exits 0 would call that available.
+	// Parsing must never.
+	for _, tc := range []struct{ name, body string }{
+		{"empty skeleton on stdout", `printf '{"ID":"","ServerVersion":"","Containers":0}\n'`},
+		{"missing server fields", `printf '{"Containers":3}\n'`},
+		{"errors inside the document", `printf '{"ID":"x","ServerVersion":"29.9.3","Errors":["failed to connect to the docker API"]}\n'`},
+		{"not json at all", `printf 'Cannot connect to the Docker daemon\n'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeDocker(t, tc.body+"; exit 0")
+			if err := Available(); err == nil {
+				t.Error("Available = nil on an info answer without a daemon, want an error")
+			}
+		})
 	}
 }
 

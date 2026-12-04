@@ -6,6 +6,7 @@ package hostdocker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -28,13 +29,28 @@ var cliRun = func(ctx context.Context, name string, args ...string) (string, err
 }
 
 // Available reports whether a docker CLI and a reachable daemon exist. The
-// probe is `docker info -f json`: it asks the daemon whether it answers,
-// independent of what is (or is not) in the image store — the exit code is
-// the verdict, and the JSON reply keeps the error wrap compact.
+// probe is `docker info -f json`, and the ANSWER is the verdict, not just
+// the exit code: the CLI prints a full JSON skeleton even with the daemon
+// down (proved live on 29.x — empty ID/ServerVersion on stdout). A run
+// only counts as available when the document carries the engine's own
+// stamp (ServerVersion/ID) and no embedded Errors; ClientInfo.Version is
+// the CLI's stamp and is never trusted here.
 func Available() error {
 	out, err := cliRun(context.Background(), "docker", "info", "-f", "json")
 	if err != nil {
 		return cliError("the local docker daemon is not reachable", out, err)
+	}
+	var answer struct {
+		ID            string   `json:"ID"`
+		ServerVersion string   `json:"ServerVersion"`
+		Errors        []string `json:"Errors"`
+	}
+	if uerr := json.Unmarshal([]byte(strings.TrimSpace(out)), &answer); uerr != nil {
+		return cliError("the local docker daemon did not answer the info probe", out, uerr)
+	}
+	if answer.ServerVersion == "" || answer.ID == "" || len(answer.Errors) > 0 {
+		return cliError("the local docker daemon is not reachable", out,
+			fmt.Errorf("docker info answered without a server: %s", strings.Join(answer.Errors, "; ")))
 	}
 	return nil
 }
