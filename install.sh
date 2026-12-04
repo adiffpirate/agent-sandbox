@@ -507,7 +507,14 @@ as_user() { # as_user COMMAND_STRING (we already run as the service user)
 	fi
 }
 as_user "systemctl --user daemon-reload"
-as_user "systemctl --user enable $UNIT_NAME"
+if ! as_user "systemctl --user enable $UNIT_NAME"; then
+	# The usual cause: a transient unit (systemd-run, common on dev boxes)
+	# of the same name shadows the installed unit file, and systemd refuses
+	# to enable it. Name the fix instead of dying on systemd's raw message.
+	say "Could not enable $UNIT_NAME. If the error above says it is transient or generated, a dev-mode (systemd-run) unit of the same name is shadowing the installed one. Remove it and re-run the installer:"
+	say "  systemctl --user stop $UNIT_NAME   # then re-run this installer"
+	exit 1
+fi
 as_user "systemctl --user restart $UNIT_NAME"
 
 # ---- honest closing notes -----------------------------------------------------
