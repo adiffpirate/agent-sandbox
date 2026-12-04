@@ -57,33 +57,39 @@ Reference hardware: ≥ 8 cores and ≥ 10 GB RAM to run the Standard (4 GB)
 sandboxes comfortably — the daemon refuses to start a VM the host cannot
 afford and says so in a human sentence.
 
-## Install (once, as root)
+## Install (once, as your own user — never root)
 
 ```bash
-curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | sudo -E bash -s - $(whoami)
+curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | bash
 ```
 
-The one-liner:
+Run it as the account that should own the panel; it must **not** run as
+root and it never installs anything system-wide. (A silent root-mode
+Docker install once broke someone's working rootless Docker — the
+installer has no business making root-equivalent decisions behind your
+back.) Instead it:
 
-1. installs the host prereqs with apt (qemu-system-x86, qemu-utils, ovmf,
-   virtiofsd, haproxy, socat, xorriso, uidmap, rsync, python3,
-   netcat-openbsd, openssh-client, curl) and adds your user to the `kvm`
-   group;
-2. drops the **sha256-verified** daemon binary and the OCI registry binary
-   into `~/.local/bin` — owned by you, never root;
+1. **probes** the host against the daemon's own prereq list (qemu,
+   ovmf, virtiofsd, haproxy, socat, xorriso, uidmap, …) and, when
+   anything is missing, prints the exact command — the whole
+   `sudo apt-get install …` line, ready to copy — then exits. You run
+   it, you re-run the installer. Same for `/dev/kvm` group membership.
+2. drops the **sha256-verified** daemon binary and the OCI registry
+   binary into `~/.local/bin` — owned by you, always;
 3. installs a systemd **user** unit (`agentsandboxd.service`) with
-   `KillMode=process` (VMs outlive daemon restarts), enables it, turns on
-   lingering so it runs at boot without a login, and prints the panel URL.
+   `KillMode=process` (VMs outlive daemon restarts), enables it, turns
+   on lingering (only printing a sudo fallback if system policy refuses
+   self-service), and prints the panel URL.
 
-Add `--with-docker` to also install Docker and add the service user to the
-`docker` group — say it plainly: **that group is root-equivalent on this
-host**; anything the agent user's processes can reach through Docker can act
-as root on this machine. Decide on purpose. (The Docker *add-on* for
-sandboxes needs it; nothing else does. If you run rootless Docker, set
-`DOCKER_HOST` in the user unit — `install.sh` detects a rootless Docker
-for the service user and wires `DOCKER_HOST` into the unit's drop-in by
-itself; if Docker is missing entirely, re-run once it is installed and the
-detection converges.)
+Docker is *detected, never installed*: the installer recommends
+**rootless Docker** for security and prints the pointer (Docker's own
+rootless docs, Ubuntu userns caveats included) —
+<https://docs.docker.com/engine/security/rootless/>; re-run it after
+installing and it wires `DOCKER_HOST` into the service's drop-in by
+itself. A system (rootful) Docker also works, but using its socket
+means joining the `docker` group — say it plainly: **that group is
+root-equivalent on this host**. The Docker *add-on* for sandboxes and
+the web-pipe services need a Docker; nothing else does.
 
 After this, nothing else ever needs root: the daemon runs as your user
 service, and it self-updates from the panel without sudo.
@@ -98,16 +104,16 @@ checkout it lives in, using `--dev`:
 ```bash
 git clone --branch <branch> https://github.com/adiffpirate/agent-sandbox.git
 cd agent-sandbox
-sudo -E ./install.sh --dev $(whoami)
+./install.sh --dev
 ```
 
-Everything else — apt prereqs, the registry binary, the systemd user
-unit, lingering, the panel URL — is exactly the one-liner's job. The
-dev build needs a Go toolchain (>= 1.21; an older Go auto-fetches the
-repo's pinned 1.23 line). sudo hides your own PATH, so install Go where
-the script's fallbacks look — `/usr/local/go/bin/go` (the official
-tarball from <https://go.dev/dl>), apt's `golang-go`, snap, or
-`~/go/bin/go` — or pass its path explicitly with `--go /path/to/go`.
+Everything else — the prereq probe, the registry binary, the systemd
+user unit, lingering, the panel URL — is exactly the one-liner's job.
+The dev build needs a Go toolchain (>= 1.21; an older Go auto-fetches
+the repo's pinned 1.23 line). It looks on your `PATH` first, then in
+the usual places — `/usr/local/go/bin/go` (the official tarball from
+<https://go.dev/dl>), apt's `go-*`, snap, `~/go/bin/go` — or point it
+straight at yours with `--go /path/to/go`.
 
 The dev binary is deliberately stamped version **`dev`**: the panel's
 update card answers **"Development build — update unavailable"**, so a
@@ -115,7 +121,7 @@ dev box is never silently replaced by a release. Update it yourself:
 
 ```bash
 git pull
-sudo -E ./install.sh --dev $(whoami)   # rebuilds and restarts the service
+./install.sh --dev   # rebuilds and restarts the service
 ```
 
 ## First run — all in the browser
@@ -173,7 +179,8 @@ user unit. The panel is down for a few seconds; **running sandboxes keep
 running** — their VMs are separate processes (`KillMode=process`), and the
 panel reconnects them when it is back. Updates only work when the daemon
 runs as the installed user service (plain dev runs say so honestly). Host
-prereq changes: re-run the install one-liner.
+prereq changes: re-run the install one-liner — it re-probes and prints
+the apt command for you.
 
 ## Building from source
 

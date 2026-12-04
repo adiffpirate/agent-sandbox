@@ -1,33 +1,40 @@
 #!/usr/bin/env bash
-# install.sh — the root install step for the agent-sandbox web appliance.
+# install.sh — the user-mode installer for the agent-sandbox web appliance.
 #
-# Documented one-liner (the $(whoami) is expanded by YOUR shell, before
-# sudo runs, so the service user is the account you are sitting in):
+# Documented one-liner (no sudo anywhere — it must NOT run as root):
 #
-#   curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | sudo -E bash -s - $(whoami)
+#   curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | bash
 #
-# What it does:
-#   1. ROOT section only: apt-get installs the host prereqs the daemon's
-#      own diagnostics check (every non-advisory row of
-#      internal/build/prereqs.go), adds the service user to the kvm group,
-#      and — with --with-docker — installs Docker and says out loud what
-#      the docker group means.
-#   2. Service-user-owned section: the daemon binary (fetched from GitHub
-#      Releases, sha256-verified against SHA256SUMS.txt — or, with --dev,
-#      built from the repo checkout that hosts this script) and the
-#      distribution OCI registry land in ~/.local/bin of the SERVICE USER;
-#      the systemd USER unit goes to ~/.config/systemd/user/; the unit is
-#      enabled and started in the user's own systemd instance (runuser),
-#      and loginctl enable-linger keeps it running without a login.
-#   No root inside the user section, no sudo calls in the script itself.
+# Design rule (partner ruling, December 2026): the installer NEVER runs as
+# root and NEVER installs system packages — installing Docker rootful from
+# under a user who runs rootless breaks their machine. Instead it PROBES
+# the host against the daemon's own prereq list (internal/build/prereqs.go)
+# and prints the exact commands the user runs themselves (sudo apt...,
+# sudo usermod..., links included, rootless Docker recommended for
+# security). Everything it does, it does inside the invoking user's own
+# account:
+#
+#   1. prereq probe (hard gaps => prints the sudo commands and exits; KVM
+#      and Docker are advisory: guidance printed, install proceeds).
+#   2. the daemon binary (fetched from GitHub Releases, sha256-verified
+#      against SHA256SUMS.txt — or, with --dev, built from the repo
+#      checkout that hosts this script) and the distribution OCI registry
+#      land in ~/.local/bin of the INVOKING user.
+#   3. the systemd USER unit goes to ~/.config/systemd/user/; a detected
+#      rootless Docker is auto-wired via a drop-in (DOCKER_HOST); the unit
+#      is enabled and started in the user's own systemd instance.
+#   4. linger is enabled for the user directly (set-self-linger needs no
+#      root on modern polkit); if that is refused, the exact sudo command
+#      is printed instead.
 #
 # The names below mirror internal/update/update.go — BinaryName, UnitName,
 # AssetName, SumsName are the cross-task contract: this installer drops
 # ~/.local/bin/<BinaryName> + <UnitName>, and the daemon's self-update
 # swaps and restarts exactly those. internal/update/install_contract_test.go
-# pins the unit file and these names; never rename on one side only.
+# pins the unit file, these names, and the narrated apt guidance line;
+# never rename on one side only.
 #
-# Assumes an apt-based Ubuntu 22.04/24.04 host (apt-get, runuser, loginctl).
+# Assumes an apt-based Ubuntu host (the guidance lines are apt-shaped).
 set -euo pipefail
 umask 022
 
@@ -48,55 +55,43 @@ REGISTRY_URL="https://github.com/distribution/distribution/releases/download/v${
 
 PANEL_PORT=7678
 
-# One apt package per non-advisory prereq row of internal/build/prereqs.go:
-#   curl→curl  ssh+ssh-keygen→openssh-client  qemu-system-x86_64→qemu-system-x86
-#   qemu-img→qemu-utils  newuidmap→uidmap  nc→netcat-openbsd  haproxy→haproxy
-#   socat→socat  rsync→rsync  python3→python3  ISO tool→xorriso
-#   virtiofsd→virtiofsd  UEFI firmware→ovmf  (registry binary: tarball below;
-#   /dev/kvm: kvm group, added as root below; docker: advisory, --with-docker)
-APT_PACKAGES=(
-	curl openssh-client qemu-system-x86 qemu-utils ovmf virtiofsd
-	haproxy socat xorriso uidmap rsync python3 netcat-openbsd
-)
-# --with-docker. The daemon only needs the docker CLI + daemon (no compose
-# calls in the Go code), so docker.io is the honest minimal set: it exists
-# on Ubuntu 22.04 and 24.04 and pulls in containerd. (`docker compose` as a
-# CLI plugin is a separate apt package, e.g. docker-compose-v2 on 24.04;
-# not installed here because the appliance never invokes it.)
-DOCKER_PACKAGES=(docker.io)
+# Canonical apt line printed when the prereq probe finds gaps: the package
+# behind every non-advisory prereqs.go row (curl→curl, ssh+ssh-keygen→
+# openssh-client, qemu-system-x86_64→qemu-system-x86, qemu-img→qemu-utils,
+# newuidmap→uidmap, nc→netcat-openbsd, haproxy→haproxy, socat→socat,
+# rsync→rsync, python3→python3, ISO tool→xorriso, virtiofsd→virtiofsd,
+# UEFI firmware→ovmf). install_contract_test pins this exact string; keep
+# it in lockstep with prereqs.go on both sides.
+APT_LINE="sudo apt-get update && sudo apt-get install -y curl openssh-client qemu-system-x86 qemu-utils ovmf virtiofsd haproxy socat xorriso uidmap rsync python3 netcat-openbsd"
 
 usage() {
 	cat <<'EOF'
-usage: install.sh [OPTIONS] [SERVICE_USER]
+usage: install.sh [OPTIONS]
 
-Root install step for the agent-sandbox appliance. Intended to run as:
+User-mode installer for the agent-sandbox appliance. Run as the account
+that should own the panel — NEVER as root:
 
-  curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | sudo -E bash -s - $(whoami)
+  curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | bash
 
-SERVICE_USER names the account that will run the daemon (default:
-$SUDO_USER). The apt/prereq part needs root; everything else installs
-into that user's home and runs their systemd USER unit.
+The installer never installs system packages; it probes the host and
+PRINTS the exact sudo commands for the parts only you can run (apt
+prereqs, kvm group, Docker — rootless Docker recommended for security).
+Everything else lands in your own account: ~/.local/bin binaries, the
+systemd user unit, linger.
 
 options:
-  --with-docker   also apt-install Docker and add the service user to the
-                  docker group (this group is root-equivalent — see the
-                  note the script prints)
-  --dev           install the daemon from source instead of from GitHub
-                  Releases: build the daemon binary from the checkout
-                  hosting THIS script (git clone the branch first; the
-                  curl one-liner has no checkout to build from). The
-                  binary is stamped version "dev", which deliberately
-                  disables the panel's self-update ("Development build —
-                  update unavailable") so a dev box is never overwritten
-                  by a release; update it by re-running this command after
-                  a git pull. Needs a Go >= 1.21 toolchain (older Go fetch
-                  the pinned 1.23 toolchain automatically) — sudo may
-                  hide yours, so use --go.
-  --go PATH       the Go binary for --dev (default: first go found in
-                  PATH, then /usr/local/go/bin/go, /usr/lib/go-*/bin/go,
-                  /snap/bin/go, and the service user's ~/go/bin/go)
-  --dry-run       print every step it would run; installs nothing, uses no
-                  network
+  --dev           build the daemon binary from the checkout hosting THIS
+                  script instead of fetching the latest GitHub Release
+                  (git clone the branch first; the curl one-liner has no
+                  checkout to build from). The binary is stamped version
+                  "dev", which deliberately disables the panel's
+                  self-update ("Development build — update unavailable");
+                  update by re-running this command after a git pull.
+                  Needs a Go >= 1.21 toolchain on your PATH, or --go.
+  --go PATH       the Go binary for --dev (default: first go found in PATH,
+                  then /usr/local/go/bin/go, /usr/lib/go-*/bin/go,
+                  /snap/bin/go, and ~/go/bin/go)
+  --dry-run       print every step it would run; installs nothing
   --help, -h      this text
 EOF
 }
@@ -104,11 +99,18 @@ EOF
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
-run() {
+# ensure_user_dir DIR: create (or narrate) a directory this installer
+# writes into. A real run also insists it is writable by the invoking
+# user: an earlier root-mode installer could have left these root-owned,
+# and the fix is a chown the USER runs (printed, never executed).
+ensure_user_dir() {
 	if [ "$DRY_RUN" -eq 1 ]; then
-		printf 'dry-run: %s\n' "$*"
-	else
-		"$@"
+		printf 'dry-run: mkdir -p %s\n' "$1"
+		return 0
+	fi
+	mkdir -p "$1" || die "cannot create $1"
+	if [ ! -w "$1" ]; then
+		die "$1 is not writable by $USER_NAME (an old root-mode install may have left it root-owned). Fix it yourself with: sudo chown -R ${USER_NAME}: ${1} — then re-run the installer"
 	fi
 }
 
@@ -118,35 +120,6 @@ fetch() { # fetch URL DEST
 		return 0
 	fi
 	curl -fsSL --retry 3 -o "$2" "$1"
-}
-
-# as_service runs a shell command string as the service user's systemd
-# instance needs to see it (systemctl --user must talk to the user's own
-# manager, never root's).
-as_service() { # as_service COMMAND_STRING
-	local cmd="$1"
-	if [ "$DRY_RUN" -eq 1 ]; then
-		printf 'dry-run: as %s: %s\n' "$SERVICE_USER" "$cmd"
-		return 0
-	fi
-	if [ "$EUID" -eq 0 ]; then
-		runuser -l "$SERVICE_USER" -c "XDG_RUNTIME_DIR=/run/user/${SERVICE_UID} DBUS_SESSION_BUS_ADDRESS=unix:///run/user/${SERVICE_UID}/bus $cmd"
-	else
-		bash -c "$cmd"
-	fi
-}
-
-# ensure_user_dir creates a directory in the service user's home owned by
-# them (root creates it, the user owns it).
-ensure_user_dir() { # ensure_user_dir PATH
-	if [ "$DRY_RUN" -eq 1 ]; then
-		printf 'dry-run: mkdir -p %s (owner %s)\n' "$1" "$SERVICE_USER"
-		return 0
-	fi
-	mkdir -p "$1"
-	if [ "$EUID" -eq 0 ]; then
-		chown "${SERVICE_UID}:${SERVICE_UID}" "$1"
-	fi
 }
 
 verify_sha256() { # verify_sha256 FILE SUMS_FILE — digests like update.shaForAsset: basename-exact match, one digest only
@@ -188,11 +161,8 @@ verify_sha256() { # verify_sha256 FILE SUMS_FILE — digests like update.shaForA
 	fi
 }
 
-# find_go locates a Go toolchain for --dev. sudo's env_reset usually hides
-# the service user's PATH additions (and -E is unsupported on newer sudo),
-# so PATH alone is not enough: fall back to the usual install locations,
-# including a ~/go/bin/go from a tarball install in the service user's home.
-# An explicit --go PATH always wins.
+# find_go locates a Go toolchain for --dev: PATH first, then the usual
+# install locations (official tarball, apt, snap, tarball-in-home).
 find_go() {
 	if [ -n "$GO_BIN" ]; then
 		printf '%s' "$GO_BIN"
@@ -203,7 +173,7 @@ find_go() {
 		printf '%s' "$c"
 		return 0
 	fi
-	for cand in /usr/local/go/bin/go /usr/lib/go-*/bin/go /snap/bin/go "$SERVICE_HOME/go/bin/go"; do
+	for cand in /usr/local/go/bin/go /usr/lib/go-*/bin/go /snap/bin/go "$USER_HOME/go/bin/go"; do
 		if [ -x "$cand" ]; then
 			printf '%s' "$cand"
 			return 0
@@ -212,11 +182,9 @@ find_go() {
 	return 1
 }
 
-SERVICE_USER=""
-WITH_DOCKER=0
+DRY_RUN=0
 DEV_BUILD=0
 GO_BIN=""
-DRY_RUN=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--help | -h)
@@ -224,7 +192,6 @@ while [ $# -gt 0 ]; do
 		exit 0
 		;;
 	--dry-run) DRY_RUN=1 ;;
-	--with-docker) WITH_DOCKER=1 ;;
 	--dev) DEV_BUILD=1 ;;
 	--go)
 		if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
@@ -233,58 +200,35 @@ while [ $# -gt 0 ]; do
 		GO_BIN="$2"
 		shift
 		;;
-	-*)
+	*)
 		printf 'install.sh: unknown option: %s\n' "$1" >&2
 		usage >&2
 		exit 2
-		;;
-	*)
-		if [ -n "$SERVICE_USER" ]; then
-			die "more than one service user given ('$SERVICE_USER' then '$1')"
-		fi
-		SERVICE_USER="$1"
 		;;
 	esac
 	shift
 done
 
+# ---- identity: the invoking user, never root -------------------------------
 if [ "$EUID" -eq 0 ]; then
-	SERVICE_USER="${SERVICE_USER:-${SUDO_USER:-}}"
-	if [ -z "$SERVICE_USER" ]; then
-		if [ "$DRY_RUN" -eq 1 ]; then
-			SERVICE_USER="$(id -un)"
-			say "dry-run: no service user given; narrating the steps for $(id -un)"
-		else
-			die "running as root with no service user to install for — run the one-liner as: curl -sL ${RAW_BASE}/install.sh | sudo -E bash -s - $(whoami)"
-		fi
-	fi
-else
-	SERVICE_USER="${SERVICE_USER:-$(id -un)}"
-	if [ "$DRY_RUN" -eq 0 ]; then
-		die "the prereq step needs root. Run the documented one-liner with sudo: curl -sL ${RAW_BASE}/install.sh | sudo -E bash -s - $(id -un)"
-	fi
+	die "install.sh must NOT run as root — re-run it as your own user (no sudo). Missing system prereqs are PRINTED as the exact sudo commands for you to run yourself; that is the whole design."
 fi
-# Shape guard before the name reaches id/usermod/runuser (POSIX-ish account
-# names only; the trailing $ covers home-dir service accounts like gitlab-runner$).
-if ! [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*\$?$ ]]; then
-	die "service user '$SERVICE_USER' is not a plausible local account name (want ^[a-z_][a-z0-9_-]*\$?\$)"
-fi
-if ! SERVICE_UID=$(id -u "$SERVICE_USER" 2>/dev/null); then
-	die "user '$SERVICE_USER' does not exist on this host — pass the account that should run the panel"
-fi
-SERVICE_HOME=$(getent passwd "$SERVICE_UID" | cut -d: -f6)
-if [ "${SERVICE_HOME:0:1}" != "/" ]; then
-	die "cannot find a sane home directory for user '$SERVICE_USER' (got '${SERVICE_HOME:-nothing}')"
+USER_NAME=$(id -un)
+USER_UID=$(id -u)
+USER_HOME=$(getent passwd "$USER_UID" | cut -d: -f6)
+USER_HOME=${USER_HOME:-$HOME}
+if [ "${USER_HOME:0:1}" != "/" ]; then
+	die "cannot find a home directory for user '$USER_NAME' (got '${USER_HOME:-nothing}')"
 fi
 
-USER_BIN="$SERVICE_HOME/.local/bin"
-UNIT_DIR="$SERVICE_HOME/.config/systemd/user"
+USER_BIN="$USER_HOME/.local/bin"
+UNIT_DIR="$USER_HOME/.config/systemd/user"
 
 tmp=$(mktemp -d)
 tmp_bin=""
-# Clean the staging binary too: a failed fetch/mv must not leave a
-# root-written file in the user's bin dir (rm tolerates it being absent
-# after the successful mv, and unset before the binary section starts).
+# Clean the staging binary too: a failed fetch/mv must not leave a stray
+# file in the user's bin dir (rm tolerates it being absent after the
+# successful mv, and unset before the binary section starts).
 trap 'rm -rf "$tmp" ${tmp_bin:+"$tmp_bin"}' EXIT
 
 # Where this script itself lives. Only a script run from a real file has a
@@ -297,28 +241,97 @@ if [ -n "$main_src" ] && [ -f "$main_src" ]; then
 	script_dir=$(cd -- "$(dirname -- "$main_src")" 2>/dev/null && pwd) || script_dir=""
 fi
 
-# ---- root section: host prereqs (the only part that needs root) ----------
-say "==> Host prereqs (apt)"
-packages=("${APT_PACKAGES[@]}")
-if [ "$WITH_DOCKER" -eq 1 ]; then
-	packages+=("${DOCKER_PACKAGES[@]}")
+# ---- prereq probe: print what only YOU can install, then act ---------------
+say "==> Host prereqs (probe; nothing is installed for you)"
+missing=()
+for c in curl ssh ssh-keygen qemu-system-x86_64 qemu-img newuidmap nc haproxy socat rsync python3; do
+	command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+done
+{ command -v genisoimage >/dev/null 2>&1 || command -v mkisofs >/dev/null 2>&1 || command -v xorriso >/dev/null 2>&1; } ||
+	missing+=("ISO tool (one of genisoimage / mkisofs / xorriso)")
+# virtiofsd and UEFI firmware mirror the daemon's own lookups exactly
+# (internal/build FindVirtiofsd / UEFICodeCandidates): PATH first, then the
+# distro packaging paths — a PATH-only probe would cry "missing" on every
+# Ubuntu host, because the virtiofsd package installs /usr/lib/qemu/virtiofsd.
+{ command -v virtiofsd >/dev/null 2>&1 || [ -x /usr/libexec/virtiofsd ] || [ -x /usr/lib/qemu/virtiofsd ]; } ||
+	missing+=("virtiofsd")
+firmware_ok=0
+for f in "${OVMF_CODE_SOURCE:-}" /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/qemu/OVMF_CODE_4M.fd /usr/share/edk2/ovmf/OVMF_CODE_4M.fd /usr/share/ovmf/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd; do
+	[ -n "$f" ] && [ -r "$f" ] && firmware_ok=1 && break
+done
+[ "$firmware_ok" -eq 1 ] || missing+=("UEFI firmware (ovmf)")
+if [ "${#missing[@]}" -gt 0 ]; then
+	say "MISSING: ${missing[*]}"
+	say ""
+	say "This installer never runs sudo. Run exactly this, then re-run the installer:"
+	say "  $APT_LINE"
+	if [ "$DRY_RUN" -eq 1 ]; then
+		say "(dry-run: gaps never stop the narration — a real run would end here)"
+	else
+		exit 1
+	fi
 fi
-run env DEBIAN_FRONTEND=noninteractive apt-get update
-run env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
-if getent group kvm >/dev/null 2>&1; then
-	run usermod -aG kvm "$SERVICE_USER"
-	say "(new group memberships like kvm take effect at the next login; the daemon's diagnostics will say if /dev/kvm is still off-limits)"
-else
-	say "no 'kvm' group on this host yet — /dev/kvm access needs it (the qemu packages create it); re-run this one-liner after a boot that loaded kvm."
+if [ "$DRY_RUN" -eq 1 ]; then
+	# Deterministic narration of the guidance a gap produces, so the pinned
+	# contract test always sees the canonical package list.
+	printf 'dry-run: %s\n' "$APT_LINE"
 fi
-if [ "$WITH_DOCKER" -eq 1 ]; then
-	run usermod -aG docker "$SERVICE_USER"
-	say "NOTE: the docker group is root-equivalent on the host — the spec says it plainly: joining it lets the service user's processes act as root on this machine. You asked for --with-docker, so '$SERVICE_USER' was added to it."
-else
-	say "Docker was not installed. The Docker add-on needs it: re-run with --with-docker (joining the docker group is root-equivalent on the host — decide on purpose)."
+if [ "${#missing[@]}" -eq 0 ]; then
+	say "prereqs present."
 fi
 
-# ---- service-user section: daemon binary ----------------------------------
+# /dev/kvm: advisory — the daemon's diagnostics say the same in prose.
+if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+	say "/dev/kvm: usable."
+else
+	say "/dev/kvm: NOT usable for $USER_NAME. If the device exists, join the group (new shell afterwards):"
+	say "  sudo usermod -aG kvm $USER_NAME"
+	say "No KVM at all? The daemon runs emulated with SANDBOX_ACCEL=tcg (slow but honest)."
+fi
+
+# Docker: advisory — and this installer never installs it. Rootless first
+# for security; a system (rootful) Docker is detected and used if present.
+DOCKER_SOCK=""      # the rootless socket when one exists
+DOCKER_STATE=""     # rootless | rootful | none
+if [ -S "/run/user/${USER_UID}/docker.sock" ]; then
+	DOCKER_STATE=rootless
+	DOCKER_SOCK="/run/user/${USER_UID}/docker.sock"
+elif [ -S "$USER_HOME/.docker/run/docker.sock" ]; then
+	DOCKER_STATE=rootless
+	DOCKER_SOCK="$USER_HOME/.docker/run/docker.sock"
+elif systemctl --user is-enabled docker.socket 2>/dev/null | grep -qx enabled; then
+	DOCKER_STATE=rootless # enabled but not up yet; the socket lands at %t/docker.sock
+	DOCKER_SOCK="/run/user/${USER_UID}/docker.sock"
+elif [ -S /var/run/docker.sock ]; then
+	DOCKER_STATE=rootful
+else
+	DOCKER_STATE=none
+fi
+case "$DOCKER_STATE" in
+rootless) say "Docker: rootless detected for $USER_NAME ($DOCKER_SOCK) — DOCKER_HOST will be wired into the service automatically." ;;
+rootful)
+	say "Docker: a system (rootful) daemon is present at /var/run/docker.sock."
+	if [ ! -w /var/run/docker.sock ]; then
+		say "  You cannot access it yet. Either grant group access:"
+		say "    sudo usermod -aG docker $USER_NAME   # new shell needed; NOTE: that group is root-equivalent on this host"
+		say "  or — recommended for this appliance — set up rootless Docker instead (next run detects it and wires it):"
+		say "    https://docs.docker.com/engine/security/rootless/"
+	fi
+	;;
+none)
+	say "Docker: none found. The web-pipe services (SearXNG, Tor, reader) and the Docker add-on need one."
+	say "  RECOMMENDED: rootless Docker — it keeps a root-equivalent daemon off the system and per-user:"
+	say "    1. install Docker Engine (the docker.com packages also ship the AppArmor profile Ubuntu's"
+	say "       userns restriction needs):   curl -fsSL https://get.docker.com | sudo sh"
+	say "    2. enable rootless mode for $USER_NAME:   dockerd-rootless-setuptool.sh install"
+	say "       then: systemctl --user enable docker"
+	say "    docs + Ubuntu userns caveats: https://docs.docker.com/engine/security/rootless/troubleshoot/"
+	say "  (A system-wide docker.io/docker-ce install works too, but adds the root-equivalent 'docker' group;"
+	say "   re-run this installer afterwards and it wires whatever socket it finds.)"
+	;;
+esac
+
+# ---- user section: daemon binary -------------------------------------------
 if [ "$DEV_BUILD" -eq 1 ]; then
 	say "==> Daemon binary (dev: built from the checkout hosting this script)"
 	if [ -z "$script_dir" ] || [ ! -f "$script_dir/cmd/agentsandboxd/main.go" ]; then
@@ -367,7 +380,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 	if [ "$DEV_BUILD" -eq 0 ]; then
 		printf 'dry-run: verify sha256 of %s against %s (basename-exact line, refuse on mismatch)\n' "$ASSET_NAME" "$SUMS_NAME"
 	fi
-	printf 'dry-run: chmod 0755 + chown %s %s, then mv -f -> %s/%s (same-filesystem atomic swap)\n' "$SERVICE_USER" "$tmp_bin" "$USER_BIN" "$BINARY_NAME"
+	printf 'dry-run: chmod 0755, then mv -f -> %s/%s (same-filesystem atomic swap)\n' "$USER_BIN" "$BINARY_NAME"
 else
 	if [ "$DEV_BUILD" -eq 1 ]; then
 		git_ref=$(git -C "$script_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "checkout")
@@ -377,27 +390,25 @@ else
 		verify_sha256 "$tmp_bin" "$tmp/$SUMS_NAME"
 	fi
 	chmod 0755 "$tmp_bin"
-	if [ "$EUID" -eq 0 ]; then
-		chown "${SERVICE_UID}:${SERVICE_UID}" "$tmp_bin"
-	fi
 	new_version=$("$tmp_bin" --version 2>/dev/null || echo "unknown")
 	# same-filesystem rename: an atomic swap, mirroring internal/update's
 	# swap — a crash leaves either the old binary or the new one.
 	mv -f "$tmp_bin" "$USER_BIN/$BINARY_NAME"
+	tmp_bin=""
 	say "Daemon binary: $old_version -> $new_version (installed as $USER_BIN/$BINARY_NAME)"
 	if [ "$DEV_BUILD" -eq 1 ]; then
-		say "Dev build: the panel's update card says \"Development build — update unavailable\" on purpose. Update with: git pull && sudo -E ./install.sh --dev $SERVICE_USER"
+		say "Dev build: the panel's update card says \"Development build — update unavailable\" on purpose. Update with: git pull && ./install.sh --dev"
 	fi
 fi
 
-# ---- service-user section: OCI registry binary ----------------------------
+# ---- user section: OCI registry binary --------------------------------------
 say "==> OCI registry binary (distribution v$REGISTRY_VERSION)"
 if [ "$DRY_RUN" -eq 0 ] && { command -v registry >/dev/null 2>&1 || [ -x "$USER_BIN/registry" ]; }; then
 	say "registry already present: $(command -v registry 2>/dev/null || echo "$USER_BIN/registry") — left alone"
 else
 	if [ "$DRY_RUN" -eq 1 ]; then
 		printf 'dry-run: fetch %s (only if no registry is in PATH or %s)\n' "$REGISTRY_URL" "$USER_BIN"
-		printf 'dry-run: tar --no-same-owner -xzf (tarball) -C (temp) registry; check plain non-symlink file; chmod 0755 + chown %s; mv -f -> %s/registry\n' "$SERVICE_USER" "$USER_BIN"
+		printf 'dry-run: tar --no-same-owner -xzf (tarball) -C (temp) registry; check plain non-symlink file; chmod 0755; mv -f -> %s/registry\n' "$USER_BIN"
 	else
 		fetch "$REGISTRY_URL" "$tmp/registry.tar.gz"
 		if ! tar --no-same-owner -xzf "$tmp/registry.tar.gz" -C "$tmp" registry; then
@@ -407,15 +418,12 @@ else
 			die "the registry tarball did not contain a plain ./registry file — install the registry yourself (see README)"
 		fi
 		chmod 0755 "$tmp/registry"
-		if [ "$EUID" -eq 0 ]; then
-			chown "${SERVICE_UID}:${SERVICE_UID}" "$tmp/registry"
-		fi
 		mv -f "$tmp/registry" "$USER_BIN/registry"
 		say "registry installed as $USER_BIN/registry"
 	fi
 fi
 
-# ---- service-user section: systemd user unit ------------------------------
+# ---- user section: systemd user unit ----------------------------------------
 say "==> systemd user unit ($UNIT_NAME)"
 # Trust the sibling deploy/ copy only when script_dir (computed once, early)
 # is set — i.e. this script ran from a real file next to its repo. A script
@@ -431,114 +439,92 @@ else
 	unit_src="$tmp/$UNIT_NAME"
 	fetch "$RAW_BASE/deploy/$UNIT_NAME" "$unit_src"
 fi
-ensure_user_dir "$SERVICE_HOME/.config"
-ensure_user_dir "$SERVICE_HOME/.config/systemd"
 ensure_user_dir "$UNIT_DIR"
 if [ "$DRY_RUN" -eq 1 ]; then
-	printf 'dry-run: install -m 0644 -T %s %s/%s; chown %s (installed verbatim: %%h expands at systemd runtime)\n' "$unit_src" "$UNIT_DIR" "$UNIT_NAME" "$SERVICE_USER"
+	printf 'dry-run: install -m 0644 -T %s %s/%s (installed verbatim: %%h expands at systemd runtime)\n' "$unit_src" "$UNIT_DIR" "$UNIT_NAME"
 else
-	install -m 0644 -T "$unit_src" "$UNIT_DIR/$UNIT_NAME"
-	if [ "$EUID" -eq 0 ]; then
-		chown "${SERVICE_UID}:${SERVICE_UID}" "$UNIT_DIR/$UNIT_NAME"
+	if [ -e "$UNIT_DIR/$UNIT_NAME" ] && [ ! -w "$UNIT_DIR/$UNIT_NAME" ]; then
+		# Root-owned leftover from the old root-mode installer: removing it
+		# works because the DIRECTORY belongs to the invoking user, and the
+		# fresh install below then lands owned by them.
+		rm -f "$UNIT_DIR/$UNIT_NAME" ||
+			die "cannot replace $UNIT_DIR/$UNIT_NAME (it is root-owned and so is its directory). Remove it yourself: sudo rm $UNIT_DIR/$UNIT_NAME — then re-run the installer"
 	fi
+	install -m 0644 -T "$unit_src" "$UNIT_DIR/$UNIT_NAME"
 fi
 
-# ---- service-user section: enable + linger + start ------------------------
-say "==> Enable and start the user service"
-# Linger first: it creates the user's runtime dir and starts their systemd
-# user manager, so the systemctl --user calls below have a bus to talk to —
-# and it also starts whatever the user's instance has enabled, which is how
-# a rootless Docker's socket comes to exist for the probe below.
-run loginctl enable-linger "$SERVICE_USER"
-
-# ---- rootless Docker auto-detection + wiring -------------------------------
-# Detect it, don't delegate it: if the service user runs rootless Docker,
-# write a drop-in that sets DOCKER_HOST so the daemon starts pointed at the
-# right socket — no manual unit editing. Precedence: the user's own rootful
-# sockets (XDG runtime, then the install-plan's ~/.docker/run path) beat a
-# system-wide /var/run/docker.sock, because they are what this user set up
-# on purpose. A rootful socket alone needs no wiring (the default). With no
-# Docker at all, a drop-in left by an earlier run is removed, so this
-# section converges like the rest of the installer. The unit file's two
-# commented placeholder lines stay untouched: the update contract pins them
-# verbatim, and a drop-in survives unit reinstallation, beats hand-edits,
-# and lets systemd expand %t/%h itself.
+# ---- rootless Docker auto-wiring --------------------------------------------
+# If a rootless Docker was detected for this user, write a drop-in that sets
+# DOCKER_HOST so the daemon starts pointed at the right socket — no manual
+# unit editing. A system /var/run/docker.sock needs no wiring (it is the
+# default). With no Docker at all, a drop-in left by an earlier run is
+# removed, so this section converges. The unit file's commented placeholder
+# lines stay untouched: the update contract pins them verbatim, and a
+# drop-in survives unit reinstallation and lets systemd expand %t/%h itself.
 CONF_DIR="$UNIT_DIR/${UNIT_NAME}.d"
 CONF_FILE="$CONF_DIR/10-docker-host.conf"
-DOCKER_WIRE="" # "" | rootless | rootful | none
 WIRE_SPEC=""
-rootless_sock="/run/user/${SERVICE_UID}/docker.sock"
-home_sock="$SERVICE_HOME/.docker/run/docker.sock"
-if [ "$DRY_RUN" -eq 1 ]; then
-	printf 'dry-run: probe rootless Docker (%s, %s, then the user instance'"'"'s docker.socket unit)\n' "$rootless_sock" "$home_sock"
-	printf 'dry-run: if rootless -> write %s ([Service] Environment=DOCKER_HOST=%%t/docker.sock); rootful-only -> no wiring (default socket); neither -> drop any stale %s and print the manual note\n' "$CONF_FILE" "$CONF_FILE"
-else
-	if [ -S "$rootless_sock" ]; then
-		DOCKER_WIRE=rootless
-		WIRE_SPEC='%t/docker.sock'
-	elif [ -S "$home_sock" ]; then
-		DOCKER_WIRE=rootless
+case "$DOCKER_STATE" in
+rootless)
+	# %t expands to $XDG_RUNTIME_DIR (/run/user/<uid>) — where the runtime
+	# socket lives; the ~/.docker/run variant gets the %h form.
+	if [ "$DOCKER_SOCK" = "$USER_HOME/.docker/run/docker.sock" ]; then
 		WIRE_SPEC='%h/.docker/run/docker.sock'
-	elif as_service "systemctl --user is-enabled docker.socket 2>/dev/null" | grep -qx enabled; then
-		# Enabled but not up yet (the user instance may still be booting it):
-		# an enabled docker.socket is exactly rootless Docker's signature,
-		# and %t/docker.sock is where it lands when it starts.
-		DOCKER_WIRE=rootless
-		WIRE_SPEC='%t/docker.sock'
-	elif [ -S /var/run/docker.sock ]; then
-		DOCKER_WIRE=rootful
 	else
-		DOCKER_WIRE=none
+		WIRE_SPEC='%t/docker.sock'
 	fi
-	if [ "$DOCKER_WIRE" = "rootless" ]; then
-		ensure_user_dir "$CONF_DIR"
-		printf '[Service]\n# wired by install.sh: rootless Docker detected for this service user\nEnvironment=DOCKER_HOST=%s\n' "$WIRE_SPEC" >"$CONF_FILE"
-		if [ "$EUID" -eq 0 ]; then
-			chown "${SERVICE_UID}:${SERVICE_UID}" "$CONF_FILE"
-		fi
-		say "Rootless Docker detected for $SERVICE_USER: DOCKER_HOST=unix://$WIRE_SPEC wired into $CONF_FILE (systemd expands it; no manual edit needed)"
-	elif [ -f "$CONF_FILE" ]; then
-		rm -f "$CONF_FILE"
-		rmdir "$CONF_DIR" 2>/dev/null
-		say "Removed a stale DOCKER_HOST drop-in ($CONF_FILE): this run detected no rootless Docker."
-	fi
+	;;
+esac
+if [ "$DRY_RUN" -eq 1 ]; then
+	printf 'dry-run: if rootless Docker (detected above): write %s ([Service] Environment=DOCKER_HOST=%%t/docker.sock); rootful/none: no wiring, and drop any stale %s\n' "$CONF_FILE" "$CONF_FILE"
+elif [ -n "$WIRE_SPEC" ]; then
+	ensure_user_dir "$CONF_DIR"
+	printf '[Service]\n# wired by install.sh: rootless Docker detected for this user\nEnvironment=DOCKER_HOST=%s\n' "$WIRE_SPEC" >"$CONF_FILE"
+	say "Rootless Docker wired: DOCKER_HOST=unix://$WIRE_SPEC via $CONF_FILE (no manual edit needed)"
+elif [ -f "$CONF_FILE" ]; then
+	rm -f "$CONF_FILE"
+	rmdir "$CONF_DIR" 2>/dev/null
+	say "Removed a stale DOCKER_HOST drop-in ($CONF_FILE): this run detected no rootless Docker."
 fi
 
-as_service "systemctl --user daemon-reload"
-as_service "systemctl --user enable $UNIT_NAME"
-as_service "systemctl --user restart $UNIT_NAME"
+# ---- enable + linger + start -------------------------------------------------
+say "==> Enable and start the user service"
+# Linger keeps the service running without a login. Enabling one's own
+# linger needs no root on modern polkit (set-self-linger); if this refuses,
+# print the sudo command rather than pretending to fix it.
+if [ "$DRY_RUN" -eq 1 ]; then
+	printf 'dry-run: loginctl enable-linger %s (prints the sudo fallback if polkit refuses)\n' "$USER_NAME"
+elif loginctl enable-linger "$USER_NAME" 2>/dev/null; then
+	say "linger: on"
+else
+	say "linger: refused to $USER_NAME — run this yourself, then re-run the installer:"
+	say "  sudo loginctl enable-linger $USER_NAME"
+fi
+as_user() { # as_user COMMAND_STRING (we already run as the service user)
+	if [ "$DRY_RUN" -eq 1 ]; then
+		printf 'dry-run: %s\n' "$*"
+	else
+		bash -c "$*"
+	fi
+}
+as_user "systemctl --user daemon-reload"
+as_user "systemctl --user enable $UNIT_NAME"
+as_user "systemctl --user restart $UNIT_NAME"
 
-# ---- honest closing notes --------------------------------------------------
+# ---- honest closing notes -----------------------------------------------------
 host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
 [ -n "$host_ip" ] || host_ip="localhost"
 say ""
 say "Done. The panel:"
 say "  http://${host_ip}:${PANEL_PORT}/    (http://localhost:${PANEL_PORT}/ on this machine)"
 say "First run: open that URL and set the household passphrase."
-say "The daemon is a systemd USER service ($UNIT_NAME, lingering on): it starts"
-say "at boot without a login and self-updates later without root from the panel."
-say "Check it with: systemctl --user status $UNIT_NAME (as $SERVICE_USER)"
+say "The daemon is a systemd USER service ($UNIT_NAME): it self-updates later"
+say "without root, and VMs outlive daemon restarts (KillMode=process)."
+say "Check it with: systemctl --user status $UNIT_NAME"
 say ""
-case "$DOCKER_WIRE" in
-rootless)
-	say "Docker: rootless Docker detected for $SERVICE_USER — DOCKER_HOST=unix://$WIRE_SPEC is wired"
-	say "into the service via $CONF_FILE; nothing to do by hand. If the daemon ever"
-	say "reports it cannot reach Docker, check that the rootless daemon is running."
-	;;
-rootful)
-	say "Docker: using the system socket /var/run/docker.sock (no DOCKER_HOST needed;"
-	say "--with-docker adds $SERVICE_USER to the docker group to access it)."
-	;;
-none)
-	say "Docker note: NO Docker socket was found for $SERVICE_USER on this host. The"
-	say "Docker add-on needs it. Rootful: re-run with --with-docker. Rootless: install"
-	say "it (https://docs.docker.com/engine/install/rootless/) and re-run this installer"
-	say "— it detects the rootless socket and wires DOCKER_HOST into the unit itself."
-	;;
-*)
-	say "Docker note: dry-run does not probe sockets. A real run detects rootless"
-	say "Docker (or the system socket) and wires DOCKER_HOST automatically — the note"
-	say "above is only printed when this host has no Docker at all."
-	;;
+case "$DOCKER_STATE" in
+rootless) say "Docker: DOCKER_HOST is wired for your rootless daemon — the web services come up on it automatically." ;;
+rootful) say "Docker: the service will use the system socket /var/run/docker.sock (make sure this user can access it; rootless is the safer choice)." ;;
+none) say "Docker note: none detected, so the web-pipe services stay down until you install one — the guidance above names the recommended rootless path; re-run this installer afterwards." ;;
 esac
-say "Prereq changes later: re-run the same one-liner."
+say "Prereq changes later: re-run the same one-liner (it only probes and prints)."

@@ -79,6 +79,15 @@ func TestInstallScriptMirrorsNamingConstants(t *testing.T) {
 			t.Errorf("install.sh must set %s%q\" — it installs/verifies the same names this package swaps (see the constants in update.go)", pair.assign, pair.name)
 		}
 	}
+	// User-mode contract (partner ruling, Dec 2026): the installer never
+	// runs as root and never installs system packages — a root-mode Docker
+	// install once broke a user's working rootless Docker. The refusal
+	// guard must stay, with its "run it as yourself, gaps are PRINTED"
+	// message. TestInstallScriptHelpAndDryRunAreHermetic behaviorally
+	// re-checks the refusal when the test itself runs as root.
+	if !strings.Contains(text, `"$EUID" -eq 0`) || !strings.Contains(text, "must NOT run as root") {
+		t.Errorf(`install.sh must keep the root-refusal guard ([ "$EUID" -eq 0 ] + a "must NOT run as root" message) — it is the guarantee that nothing system-wide is ever installed`)
+	}
 }
 
 func TestInstallScriptHelpAndDryRunAreHermetic(t *testing.T) {
@@ -88,12 +97,27 @@ func TestInstallScriptHelpAndDryRunAreHermetic(t *testing.T) {
 	}
 	script := filepath.Join("..", "..", "install.sh")
 
+	// --help works for everyone.
 	out, err := exec.Command(bash, script, "--help").CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash install.sh --help: %v\n%s", err, out)
 	}
 	if !strings.Contains(strings.ToLower(string(out)), "usage") {
 		t.Errorf("--help must print usage text, got:\n%s", out)
+	}
+
+	// Running the installer as root must be REFUSED out loud (see the
+	// textual guard pin above; this is the behavioral check, only possible
+	// when the test suite itself runs as root).
+	if os.Getuid() == 0 {
+		out, err := exec.Command(bash, script, "--dry-run").CombinedOutput()
+		if err == nil {
+			t.Errorf("install.sh --dry-run as root exited 0; it must refuse root and exit nonzero")
+		}
+		if !strings.Contains(string(out), "must NOT run as root") {
+			t.Errorf("install.sh as root must print the refusal, got:\n%s", out)
+		}
+		return
 	}
 
 	// Non-root --dry-run: exits 0, touches nothing, uses no network, and
@@ -108,9 +132,10 @@ func TestInstallScriptHelpAndDryRunAreHermetic(t *testing.T) {
 			t.Errorf("--dry-run output never mentions %q. Output:\n%s", want, text)
 		}
 	}
-	// Exact apt line: pins the full package mapping off prereqs.go (and the
-	// DEBIAN_FRONTEND env), so a dropped or added package fails the test.
-	const wantApt = "dry-run: env DEBIAN_FRONTEND=noninteractive apt-get install -y curl openssh-client qemu-system-x86 qemu-utils ovmf virtiofsd haproxy socat xorriso uidmap rsync python3 netcat-openbsd"
+	// Exact prereq-guidance line: the sudo command the USER runs (the
+	// installer prints it, never runs it). Pins the full package mapping
+	// off prereqs.go, so a dropped or added package fails the test.
+	const wantApt = "dry-run: sudo apt-get update && sudo apt-get install -y curl openssh-client qemu-system-x86 qemu-utils ovmf virtiofsd haproxy socat xorriso uidmap rsync python3 netcat-openbsd"
 	aptLine := ""
 	for _, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(line, "dry-run: ") && strings.Contains(line, "apt-get install") {
