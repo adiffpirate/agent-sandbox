@@ -63,11 +63,10 @@ afford and says so in a human sentence.
 curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | bash
 ```
 
-Run it as the account that should own the panel; it must **not** run as
-root and it never installs anything system-wide. (A silent root-mode
-Docker install once broke someone's working rootless Docker — the
-installer has no business making root-equivalent decisions behind your
-back.) Instead it:
+Run it as the account that should own the panel — never as root. The
+no-sudo run is a deliberate security choice: the installer never
+installs anything system-wide, and any system package it needs has to
+be installed by you, from a command you chose to run. So the installer:
 
 1. **probes** the host against the daemon's own prereq list (qemu,
    ovmf, virtiofsd, haproxy, socat, xorriso, uidmap, …) and, when
@@ -82,14 +81,14 @@ back.) Instead it:
    self-service), and prints the panel URL.
 
 Docker is *detected, never installed*: the installer recommends
-**rootless Docker** for security and prints the pointer (Docker's own
-rootless docs, Ubuntu userns caveats included) —
-<https://docs.docker.com/engine/security/rootless/>; re-run it after
-installing and it wires `DOCKER_HOST` into the service's drop-in by
-itself. A system (rootful) Docker also works, but using its socket
-means joining the `docker` group — say it plainly: **that group is
-root-equivalent on this host**. The Docker *add-on* for sandboxes and
-the web-pipe services need a Docker; nothing else does.
+**rootless Docker** for security and prints the pointer to Docker's
+rootless docs — <https://docs.docker.com/engine/security/rootless/>;
+re-run it after installing and it wires `DOCKER_HOST` into the
+service's drop-in by itself. A system (rootful) Docker also works, but
+using its socket means joining the `docker` group — say it plainly:
+**that group is root-equivalent on this host**. The Docker *add-on*
+for sandboxes and the web-pipe services need a Docker; nothing else
+does.
 
 After this, nothing else ever needs root: the daemon runs as your user
 service, and it self-updates from the panel without sudo.

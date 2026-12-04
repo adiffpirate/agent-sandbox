@@ -79,12 +79,11 @@ func TestInstallScriptMirrorsNamingConstants(t *testing.T) {
 			t.Errorf("install.sh must set %s%q\" — it installs/verifies the same names this package swaps (see the constants in update.go)", pair.assign, pair.name)
 		}
 	}
-	// User-mode contract (partner ruling, Dec 2026): the installer never
-	// runs as root and never installs system packages — a root-mode Docker
-	// install once broke a user's working rootless Docker. The refusal
-	// guard must stay, with its "run it as yourself, gaps are PRINTED"
-	// message. TestInstallScriptHelpAndDryRunAreHermetic behaviorally
-	// re-checks the refusal when the test itself runs as root.
+	// User-mode contract: the installer never runs as root and never
+	// installs system packages — root-equivalent choices belong to the
+	// user. The refusal guard must stay, with its "run it as yourself,
+	// gaps are PRINTED" message. TestInstallScriptHelpAndDryRunAreHermetic
+	// behaviorally re-checks the refusal when the test itself runs as root.
 	if !strings.Contains(text, `"$EUID" -eq 0`) || !strings.Contains(text, "must NOT run as root") {
 		t.Errorf(`install.sh must keep the root-refusal guard ([ "$EUID" -eq 0 ] + a "must NOT run as root" message) — it is the guarantee that nothing system-wide is ever installed`)
 	}

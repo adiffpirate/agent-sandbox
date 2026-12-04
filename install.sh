@@ -5,13 +5,12 @@
 #
 #   curl -sL https://raw.githubusercontent.com/adiffpirate/agent-sandbox/main/install.sh | bash
 #
-# Design rule (partner ruling, December 2026): the installer NEVER runs as
-# root and NEVER installs system packages — installing Docker rootful from
-# under a user who runs rootless breaks their machine. Instead it PROBES
-# the host against the daemon's own prereq list (internal/build/prereqs.go)
-# and prints the exact commands the user runs themselves (sudo apt...,
+# Design rule: the installer NEVER runs as root and NEVER installs system
+# packages — system-wide choices belong to the user. It PROBES the host
+# against the daemon's own prereq list (internal/build/prereqs.go) and
+# prints the exact commands the user runs themselves (sudo apt...,
 # sudo usermod..., links included, rootless Docker recommended for
-# security). Everything it does, it does inside the invoking user's own
+# security). Everything else it does inside the invoking user's own
 # account:
 #
 #   1. prereq probe (hard gaps => prints the sudo commands and exits; KVM
@@ -320,12 +319,12 @@ rootful)
 	;;
 none)
 	say "Docker: none found. The web-pipe services (SearXNG, Tor, reader) and the Docker add-on need one."
-	say "  RECOMMENDED: rootless Docker — it keeps a root-equivalent daemon off the system and per-user:"
-	say "    1. install Docker Engine (the docker.com packages also ship the AppArmor profile Ubuntu's"
-	say "       userns restriction needs):   curl -fsSL https://get.docker.com | sudo sh"
+	say "  RECOMMENDED: rootless Docker — the daemon stays per-user, no root-equivalent"
+	say "  system service:"
+	say "    1. install Docker Engine:   curl -fsSL https://get.docker.com | sudo sh"
 	say "    2. enable rootless mode for $USER_NAME:   dockerd-rootless-setuptool.sh install"
 	say "       then: systemctl --user enable docker"
-	say "    docs + Ubuntu userns caveats: https://docs.docker.com/engine/security/rootless/troubleshoot/"
+	say "    docs: https://docs.docker.com/engine/security/rootless/"
 	say "  (A system-wide docker.io/docker-ce install works too, but adds the root-equivalent 'docker' group;"
 	say "   re-run this installer afterwards and it wires whatever socket it finds.)"
 	;;
