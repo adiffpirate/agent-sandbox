@@ -567,6 +567,13 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 /* Management cards: icon tile + title/desc + actions, grouped by intent and
    reusing .card and the amber/red variants. */
 .mgmt { display: flex; flex-direction: column; gap: 12px; }
+/* The destructive trio, pulled apart from the everyday cards so a reset or a
+   delete is never an accident: real space, a hairline, then the amber/red. */
+.mgmt-danger {
+  margin-top: 30px;
+  padding-top: 26px;
+  border-top: 1px solid var(--line);
+}
 .mgmt-card { display: flex; align-items: center; gap: 14px; }
 /* Revealed password value: mono, and it only exists in an explicitly revealed
    card (views re-render it back to dots; never cached in state). */

@@ -459,7 +459,7 @@ export function renderSandbox(ctx, params) {
     head.appendChild(el("h1", "sb-name", name));
     const status = el("span", "sb-status" + (running ? " is-running" : ""));
     status.appendChild(el("span", "status-dot " + (running ? "is-live" : "is-stopped")));
-    status.appendChild(el("span", null, running ? "RUNNING" : "STOPPED"));
+    status.appendChild(el("span", null, running ? "Running" : "Stopped"));
     head.appendChild(status);
     // Restart (task 11): the spec's lifecycle verb list names start/stop/
     // restart, and until now an explicit bounce had no door of its own (it
@@ -517,7 +517,11 @@ export function renderSandbox(ctx, params) {
     const job = activeJob();
     if (job) view.appendChild(jobStrip(job));
 
+    // Grouped by intent: the everyday cards a family member touches often
+    // stay together; the destructive trio is pulled into its own, visually
+    // separated group so it is never an accident (spec §Sandbox page).
     const cards = el("div", "mgmt");
+    const danger = el("div", "mgmt mgmt-danger");
     const st = settings();
     const ready = !!detail; // every verb needs the detail DTO
 
@@ -605,8 +609,8 @@ export function renderSandbox(ctx, params) {
     filesCard.card.appendChild(openFiles);
     cards.appendChild(filesCard.card);
 
-    // 7 · AMBER Stop (recoverable caution, digest copy verbatim).
-    cards.appendChild(mgmtCard({
+    // 7 · AMBER Stop (recoverable caution, digest copy verbatim) — danger group.
+    danger.appendChild(mgmtCard({
       icon: "warning",
       variant: "card-amber",
       title: "Stop sandbox",
@@ -614,8 +618,8 @@ export function renderSandbox(ctx, params) {
       actions: [actionButton("Stop", () => modals.stop(), busy || !running || !ready)],
     }).card);
 
-    // 8 · RED Reset (state gone, folder kept).
-    cards.appendChild(mgmtCard({
+    // 8 · RED Reset (state gone, folder kept) — danger group.
+    danger.appendChild(mgmtCard({
       icon: "list",
       variant: "card-red",
       title: "Reset to clean state",
@@ -629,8 +633,8 @@ export function renderSandbox(ctx, params) {
       ],
     }).card);
 
-    // 9 · RED Delete (asks about the folder — the modal does).
-    cards.appendChild(mgmtCard({
+    // 9 · RED Delete (asks about the folder — the modal does) — danger group.
+    danger.appendChild(mgmtCard({
       icon: "warning",
       variant: "card-red",
       title: "Delete sandbox",
@@ -639,6 +643,7 @@ export function renderSandbox(ctx, params) {
     }).card);
 
     view.appendChild(cards);
+    view.appendChild(danger);
 
     if (!detail) view.appendChild(el("p", "panel-note", "Reading the sandbox\u2026"));
 

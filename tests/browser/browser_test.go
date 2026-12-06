@@ -392,7 +392,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	fix.waitSandboxStatus(t, wizardSandbox, "on", 3*time.Minute)
 	restartBackDeadline := time.Now().Add(30 * time.Second)
 	for {
-		if ok := tab.js(`(function(){var s=document.querySelector('.sb-status.is-running');return !!(s&&norm(s.textContent)==='RUNNING')&&!document.querySelector('.job-strip');})()`); ok == true {
+		if ok := tab.js(`(function(){var s=document.querySelector('.sb-status.is-running');return !!(s&&norm(s.textContent)==='Running')&&!document.querySelector('.job-strip');})()`); ok == true {
 			break
 		}
 		if time.Now().After(restartBackDeadline) {
@@ -573,7 +573,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.modalClick("Stop", "c-confirm-stop")
 	tab.wantTextTimeout("Stopping "+wizardSandbox, "c-stop-strip", 30*time.Second)
 	fix.waitSandboxStatus(t, wizardSandbox, "off", 3*time.Minute)
-	tab.wantTextTimeout("STOPPED", "c-page-stopped", 30*time.Second)
+	tab.wantTextTimeout("Stopped", "c-page-stopped", 30*time.Second)
 	tab.shot("c10-stopped")
 
 	// Start again from the DASHBOARD (Start lives there), then pin RUNNING.
@@ -843,7 +843,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	fix.waitSandboxStatus(t, wizardSandbox, "on", 3*time.Minute)
 	addonsOffBackDeadline := time.Now().Add(30 * time.Second)
 	for {
-		if ok := tab.js(`(function(){var s=document.querySelector('.sb-status.is-running');return !!(s&&norm(s.textContent)==='RUNNING')&&!document.querySelector('.job-strip');})()`); ok == true {
+		if ok := tab.js(`(function(){var s=document.querySelector('.sb-status.is-running');return !!(s&&norm(s.textContent)==='Running')&&!document.querySelector('.job-strip');})()`); ok == true {
 			break
 		}
 		if time.Now().After(addonsOffBackDeadline) {

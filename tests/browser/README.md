@@ -31,7 +31,7 @@ rewrite, or fix lands with its browser pin AND its map line.
 Pinned by scenario:
 - (a) cold daemon → sign-in form → first-run setup → model endpoint vs stub → passphrase → checklist honesty
 - (b) 5-step wizard (XSS name refusal, live model select, web-browse pill), create job, mid-job RELOAD, Running card (clean status dot+word, no mono meta)
-- (c) sandbox page: Restart/Stop/Start verbs + state strips, password Reveal/Hide, file upload/list/download/delete incl. the XSS-named file, logs panel visible + Refresh request proof, Add-ons card line + modal, Internet modal tile default + site-chip walk, web-off toggle bounce
+- (c) sandbox page: everyday cards grouped apart from a visually separated danger group (Stop/Reset/Delete), clean Running/Stopped status, Restart/Stop/Start verbs + state strips, password Reveal/Hide, file upload/list/download/delete incl. the XSS-named file, logs panel visible + Refresh request proof, Add-ons card line + modal, Internet modal tile default + site-chip walk, web-off toggle bounce
 - (d) dashboard header "Your sandboxes" + empty state, web browse card branches, model Test/Change modal (prefill, never-read-back key, two-step arm), passphrase round trip + session survival, theme auto→light→dark persistence, About dev honesty
 - (e) shell chrome (digest, nav, auth-aware hide/show), create overlay (opens as a panel over the current page, steps, Cancel, Escape, and the route-change cleanup contract), server card census in order, golden Built/Rebuild affordances, Docker card branches + Manage dialog refusal pin, Health line + Details dialog + Closes verified
 
