@@ -319,7 +319,7 @@ func TestCreateWizardLive(t *testing.T) {
 
 	// The dashboard card: RUNNING + the oversized Open assistant (NOT
 	// clicked — the agent UI on port 9090+slot is out of scope here).
-	tab.wantTextTimeout("RUNNING · opencode", "b-card-running", 3*time.Minute)
+	tab.wantTextTimeout("Running", "b-card-running", 3*time.Minute)
 	tab.wantText("Open assistant", "b-open-assistant")
 	tab.shot("b09-card-running")
 
@@ -363,7 +363,7 @@ func TestSandboxPageFlows(t *testing.T) {
 
 	tab.navigate(fix.baseURL + "/")
 	tab.signInUI(vmPass)
-	tab.wantText("RUNNING · opencode", "c-card-running-seen")
+	tab.wantText("Running", "c-card-running-seen")
 	// Enter the sandbox page via the dashboard card's name link.
 	tab.clickTextLike("a", wizardSandbox, "c-open-card")
 	tab.wantTextTimeout("Stop sandbox", "c-sandbox-page", 30*time.Second)
@@ -578,12 +578,12 @@ func TestSandboxPageFlows(t *testing.T) {
 
 	// Start again from the DASHBOARD (Start lives there), then pin RUNNING.
 	tab.navigate(fix.baseURL + "#/")
-	tab.wantTextTimeout("STOPPED · opencode", "c-dash-stopped", 30*time.Second)
+	tab.wantTextTimeout("Stopped", "c-dash-stopped", 30*time.Second)
 	tab.shot("c11-dash-stopped")
 	tab.clickText("button", "Start", "c-dash-start")
 	tab.wantTextTimeout("Starting", "c-start-chip", 30*time.Second)
 	fix.waitSandboxStatus(t, wizardSandbox, "on", 5*time.Minute)
-	tab.wantTextTimeout("RUNNING · opencode", "c-running-again", 2*time.Minute)
+	tab.wantTextTimeout("Running", "c-running-again", 2*time.Minute)
 	tab.shot("c12-started-again")
 
 	// Final stop (teardown hygiene, not a UI pin — the Stop verb was pinned
@@ -592,7 +592,7 @@ func TestSandboxPageFlows(t *testing.T) {
 		t.Errorf("final stop: %v", err)
 	}
 	tab.reload()
-	tab.wantTextTimeout("STOPPED · opencode", "c-final-stopped", 30*time.Second)
+	tab.wantTextTimeout("Stopped", "c-final-stopped", 30*time.Second)
 	tab.shot("c13-final-stopped")
 
 	// Restore gate, LEGAL side: with the sandbox stopped (as it is now —
@@ -638,11 +638,11 @@ func TestSandboxPageFlows(t *testing.T) {
 	// doubles as the render wait and re-pins the web-on desc form on a
 	// running box.
 	tab.navigate(fix.baseURL + "#/")
-	tab.wantTextTimeout("STOPPED · opencode", "c-dash-stopped-for-addons", 30*time.Second)
+	tab.wantTextTimeout("Stopped", "c-dash-stopped-for-addons", 30*time.Second)
 	tab.clickText("button", "Start", "c-dash-start-for-addons")
 	tab.wantTextTimeout("Starting", "c-start-chip-for-addons", 30*time.Second)
 	fix.waitSandboxStatus(t, wizardSandbox, "on", 5*time.Minute)
-	tab.wantTextTimeout("RUNNING · opencode", "c-running-for-addons", 2*time.Minute)
+	tab.wantTextTimeout("Running", "c-running-for-addons", 2*time.Minute)
 	tab.shot("c12b-started-for-addons")
 	tab.navigate(fix.baseURL + "#/s/" + url.PathEscape(vmSandboxID))
 	tab.wantTextTimeout("Docker: off · Web browse: on", "c-addons-card-on-live", 30*time.Second)
@@ -888,6 +888,7 @@ func TestServerPageFlows(t *testing.T) {
 
 	tab.navigate(fix.baseURL + "/")
 	tab.signInUI(pass)
+	tab.wantText("Your sandboxes", "d-dashboard-header")
 	tab.wantText("No sandboxes yet.", "d-dashboard")
 	tab.shot("d01-dashboard")
 	tab.clickText("a", "Settings", "d-nav-server")

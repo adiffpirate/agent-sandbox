@@ -122,12 +122,12 @@ export function renderDashboard(ctx) {
     title.appendChild(nameLink);
     card.appendChild(title);
 
-    // Status semantics (digest): filled dot + mono line `● RUNNING · agent`;
-    // hollow muted dot + `○ STOPPED · agent`.
+    // Status reads as a colour dot plus one clean word — no mono mini-label,
+    // no dot-joined meta string (the dated tell this redesign removes). Which
+    // assistant a box runs is stated on the sandbox page, not crowding here.
     const meta = el("div", "dash-meta" + (running ? " is-running" : ""));
     meta.appendChild(el("span", "status-dot " + (running ? "is-live" : "is-stopped")));
-    meta.appendChild(el("span", null,
-      (running ? "RUNNING" : "STOPPED") + " \u00b7 " + (sb.agent || "")));
+    meta.appendChild(el("span", null, running ? "Running" : "Stopped"));
     card.appendChild(meta);
 
     if (job) {
@@ -186,6 +186,9 @@ export function renderDashboard(ctx) {
       clearTimeout(pollTimer);
       pollTimer = null;
     }
+
+    // The page's one heading: welcoming, honest, no tagline (spec copy rule).
+    view.appendChild(el("h1", "page-title", "Your sandboxes"));
 
     const jobs = state.jobs || [];
 

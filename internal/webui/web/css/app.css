@@ -409,6 +409,7 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 /* Welcoming home: refined sandbox cards, an honest empty state, and the
    dashed "new" tile. Status reads as a colour dot plus clean type — no
    mono meta line. */
+.page-title { margin: 0 0 20px; }
 .card-dash { display: flex; flex-direction: column; gap: 10px; }
 .card-dash .card-title { margin: 0; }
 /* Status: filled green dot running, hollow muted dot stopped, clean type. */
