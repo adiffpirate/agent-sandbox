@@ -403,7 +403,7 @@ func TestSandboxPageFlows(t *testing.T) {
 		}
 		if time.Now().After(restartBackDeadline) {
 			tab.shot("FAILED-c-restart-back")
-			t.Fatal(`the sandbox page header never showed RUNNING again after the restart job finished`)
+			t.Fatal(`the sandbox page header never showed Running again after the restart job finished`)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -854,7 +854,7 @@ func TestSandboxPageFlows(t *testing.T) {
 		}
 		if time.Now().After(addonsOffBackDeadline) {
 			tab.shot("FAILED-c-addons-off-back")
-			t.Fatal("the sandbox page header never showed RUNNING again after the web-off restart job finished")
+			t.Fatal("the sandbox page header never showed Running again after the web-off restart job finished")
 		}
 		time.Sleep(500 * time.Millisecond)
 	}

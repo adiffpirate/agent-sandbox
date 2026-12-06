@@ -41,15 +41,16 @@ Delete-sandbox are unpinned (Delete's folder question is the most dangerous
 copy in the app and wants a pin first); also unpinned: the password/Address
 Copy verbs, the stopped-box "applies at the next start" toast, the "Sandbox
 not found." redirect, the wizard Back verb and its create-failure block,
-files folder-browsing, the logs sibling link and tab switching, the
+files folder-browsing, the log-tab switching and the logs page's back-link
+(the files→logs sibling link IS clicked in c), the
 first-run Save refusal, the active-nav marker, the Rebuild dialog body, and
 overlay backdrop-click dismissal; wizard option-copy not yet pinned (Hermes
 tile desc, the three internet-mode description lines, the Large tile,
 Folder-writes labels); the sandbox-page log tab labels rendering non-empty;
 the update flow on a NON-dev stamped build (Check → latest verdict → install
 confirm) — needs a versioned fixture; wrong-passphrase sign-in refusal; the
-"Open assistant" affordance (external target — the air-gap rule pins only
-that its href names the sandbox host, never that the link is followed).
+"Open assistant" affordance (external target — only its label is pinned in b;
+neither its href nor whether the link is ever followed is asserted).
 
 Order matters: **(b) and (c) share one fixture in one process** — run the
 whole suite unfiltered (no `-run` that drops (b)). (a) and (d) are VM-free by
@@ -85,7 +86,7 @@ ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 10m \
 ```
 
 Full suite including the live create (boots ONE 4 GB sandbox VM; needs a
-built golden image and ≥ 5800 MB MemAvailable — the scenario self-gates and
+built golden image and ≥ 5500 MB MemAvailable — the scenario self-gates and
 fails loudly naming the cause, never a soft skip). Controller recipe, as a
 systemd scope so the unit's lifecycle owns the VMs (run it with no other
 VMs on the host):
