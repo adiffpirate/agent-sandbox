@@ -681,6 +681,41 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 .srv-job h2 { font-size: 15px; margin-bottom: 4px; }
 .srv-job-log { max-height: 200px; overflow-y: auto; margin-top: 6px; }
 
+/* ------------------------------ responsive -------------------------------- */
+/* Phone is in scope (spec): the panel is used on the LAN from a phone. Below
+   ~640px the topbar splits into two rows (brand + actions, then nav + status)
+   so the primary action stays reachable; the dashboard and management stacks
+   go single-column; wizard tiles and inline rows stack; the create overlay
+   goes near-fullscreen; and touch targets grow. Nothing relies on hover. */
+@media (max-width: 640px) {
+  .topbar { flex-wrap: wrap; row-gap: 6px; padding: 10px 16px; }
+  .wordmark { order: 1; }
+  .topbar-actions { order: 2; margin-left: auto; }
+  .topnav { order: 3; }
+  .topbar .status { order: 4; }
+
+  main { padding: 16px 16px 32px; }
+  .page-title { font-size: 22px; }
+
+  .grid { grid-template-columns: 1fr; }
+  .mgmt-card { flex-wrap: wrap; }
+  .sb-head { flex-wrap: wrap; }
+  .addon-row { flex-wrap: wrap; }
+  .card-row { flex-wrap: wrap; }
+
+  .wiz-tiles { flex-direction: column; }
+  .wiz-inline { flex-direction: column; align-items: stretch; }
+  .wiz-nav { flex-wrap: wrap; }
+
+  .overlay-backdrop { padding: 12px; }
+  .overlay-sheet { max-width: none; max-height: calc(100vh - 24px); padding: 18px; }
+
+  .btn { min-height: 42px; }
+  .btn-sm { min-height: 38px; }
+  .icon-btn { min-width: 40px; min-height: 40px; }
+  .nav-link { padding: 8px 10px; }
+}
+
 /* ------------------------------- motion -------------------------------- */
 /* Motion is user-triggered only; respect the OS preference. The create
    overlay's orchestrated entrance (Task 4) is gated here too. */

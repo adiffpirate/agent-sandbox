@@ -1227,6 +1227,19 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.modalClick("Close", "e-health-close")
 	tab.wantAbsent("Optional rows are advice", "e-health-closed", 10*time.Second)
 
+	// Responsive (Task 8): at a phone viewport the shell stays usable — the
+	// nav and the primary action are present and shown, and the page does not
+	// overflow horizontally.
+	tab.setViewport(390, 844)
+	tab.navigate(fix.baseURL + "/")
+	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
+		t.Fatalf("phone viewport hid nav or New sandbox (topnav/new-sandbox: %s)", got)
+	}
+	if over := tab.jsStr(`String(document.documentElement.scrollWidth - document.documentElement.clientWidth)`); over != "0" {
+		t.Fatalf("phone viewport overflows horizontally by %s px", over)
+	}
+	tab.shot("e07-phone")
+
 	tab.checkAirGap()
 	tab.checkNoDialogs()
 }

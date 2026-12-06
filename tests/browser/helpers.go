@@ -947,6 +947,15 @@ func (b *browserTab) reload() {
 	}
 }
 
+// setViewport emulates a device viewport (phone widths included) so a
+// scenario can pin the responsive layout (Task 8).
+func (b *browserTab) setViewport(w, h int) {
+	b.t.Helper()
+	if err := chromedp.Run(b.ctx, chromedp.EmulateViewport(int64(w), int64(h))); err != nil {
+		b.t.Fatalf("set viewport %dx%d: %v", w, h, err)
+	}
+}
+
 func (b *browserTab) clickText(sel, label, slug string) {
 	b.call(fmt.Sprintf("doClick(%s,%s,false)", q(sel), q(label)), slug)
 }
