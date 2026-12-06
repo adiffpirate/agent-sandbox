@@ -5,14 +5,14 @@
    (js/views/first-run.js), the dashboard grid (js/views/dashboard.js),
    the five-step create wizard (js/views/wizard.js), the sandbox page
    (js/views/sandbox.js) and its files and logs sub-pages
-   (js/views/files.js, js/views/logs.js), and the This-server page with its
+   (js/views/files.js, js/views/logs.js), and the Settings page with its
    rebuild dialog and Docker manager (js/views/server.js).
    What is NOT here yet, by plan: the About card's update check (Task 8
    wires the update engine to the placeholder that page shows today).
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
-   - #/server  this-server page (js/views/server.js): the six cards, the
+   - #/server  Settings page (js/views/server.js): the six cards, the
                rebuild dialog, the Docker image manager, the inline
                long-action block for build/pull jobs
    - #/new     five-step create wizard (js/views/wizard.js)
@@ -121,6 +121,35 @@ function setStatus(state) {
   span.appendChild(document.createTextNode(" ready \u2014 " + count + (count === 1 ? " sandbox" : " sandboxes")));
 }
 
+/* --------------------------- chrome visibility -------------------------- */
+/* The nav and the primary "New sandbox" action are real affordances only for
+   a signed-in visitor. For a guest (sign-in / first-run) — and while the
+   daemon is unreachable — they are HIDDEN, not merely inert: a link that goes
+   nowhere is a fake affordance (spec decision). The wordmark and the theme
+   toggle stay for everyone. */
+function setChromeAuthed(authed) {
+  const nav = document.getElementById("topnav");
+  const newBtn = document.getElementById("new-sandbox");
+  if (nav) nav.style.display = authed ? "" : "none";
+  if (newBtn) newBtn.style.display = authed ? "" : "none";
+}
+
+/* Mark the nav link for the current destination. Sandbox pages (#/s/…) and
+   the create route (#/new) belong to "Sandboxes"; #/server is "Settings". */
+function updateActiveNav() {
+  const hash = location.hash || "#/";
+  const links = document.querySelectorAll("#topnav .nav-link");
+  for (const link of links) {
+    const href = link.getAttribute("href");
+    let active = false;
+    if (href === "#/") active = hash === "#/" || hash === "#/new" || hash.indexOf("#/s/") === 0;
+    else if (href === "#/server") active = hash === "#/server";
+    link.classList.toggle("is-active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
 /* ------------------------------- session ------------------------------- */
 /* null: not fetched yet; false: no session (401); object: the GET /api/state
    DTO, refreshed by boot() after every sign-in and setup.
@@ -196,10 +225,30 @@ const ctx = {
 
 /* The router owns at most one view cleanup (see the cleanup contract in the
    header). It runs before every route render and before the 401 sign-in
-   swap, so a view's EventSources and poll timers die with its DOM. */
+   swap, so a view's EventSources and poll timers die with its DOM.
+
+   The create overlay's lifecycle rides the SAME hook (Review Focus #1): the
+   shell owns openCreateOverlay and the closeActiveOverlay pointer, and
+   cleanupView dismisses any open overlay BEFORE the next view renders. So a
+   half-finished wizard can never survive a route change or a 401 sign-in
+   swap and float over another screen. Task 4's overlay primitive registers
+   its close() through registerOverlayClose; until then the pointer is null
+   and dismissActiveOverlay is a no-op. */
 let viewCleanup = null;
+let closeActiveOverlay = null;
+
+function registerOverlayClose(fn) {
+  closeActiveOverlay = fn;
+}
+
+function dismissActiveOverlay() {
+  const fn = closeActiveOverlay;
+  closeActiveOverlay = null;
+  if (fn) fn();
+}
 
 function cleanupView() {
+  dismissActiveOverlay();
   const fn = viewCleanup;
   viewCleanup = null;
   if (fn) fn();
@@ -227,6 +276,8 @@ function renderRoute() {
   }
   const { route, params } = resolveRoute();
   if (session === null) return; // boot() renders when the state arrives
+  setChromeAuthed(Boolean(session));
+  updateActiveNav();
   if (session) {
     setStatus(session);
     if (route.guest) {
@@ -246,12 +297,30 @@ function renderRoute() {
 
 /* Unreachable daemon (network error, not 401): state cannot be known. */
 function renderUnreachable(err) {
+  setChromeAuthed(false); // nav + primary action go nowhere while offline
   const view = document.getElementById("view");
   clear(view);
   const card = el("section", "card");
   card.appendChild(el("h2", null, "Cannot reach the server"));
   card.appendChild(el("p", null, err instanceof ApiError ? err.message : "Unknown error."));
   view.appendChild(card);
+}
+
+/* --------------------------- create overlay ----------------------------- */
+/* The one primary action's entry point (wired in initNewSandbox). Task 4
+   replaces the interim full-page navigation with the overlay primitive — a
+   panel over the current page — and registers its close() with the shell so
+   the cleanup contract (dismiss on route change AND 401) holds. The shell,
+   not any single view, owns this lifecycle (pre-flight ruling). */
+function openCreateOverlay() {
+  // Interim (Task 2): the create wizard is still the full-page #/new route.
+  if ((location.hash || "#/") !== "#/new") location.hash = "#/new";
+  else renderRoute();
+}
+
+function initNewSandbox() {
+  const button = document.getElementById("new-sandbox");
+  if (button) button.addEventListener("click", openCreateOverlay);
 }
 
 /* -------------------------------- boot --------------------------------- */
@@ -303,4 +372,5 @@ window.addEventListener("asb:unauthorized", () => {
 window.addEventListener("hashchange", renderRoute);
 
 initTheme();
+initNewSandbox();
 boot();

@@ -209,7 +209,7 @@ func TestCreateWizardLive(t *testing.T) {
 	tab.wantText("No sandboxes yet.", "b-dashboard-empty")
 	tab.shot("b01-dashboard-empty")
 
-	tab.clickText("a", "+ New sandbox", "b-open-wizard")
+	tab.clickText("button", "New sandbox", "b-open-wizard")
 	tab.wantText("Step 1 of 5 — Name", "b-step1")
 
 	// XSS pin at the name gate: the slug rules refuse the injection inline.
@@ -890,7 +890,7 @@ func TestServerPageFlows(t *testing.T) {
 	tab.signInUI(pass)
 	tab.wantText("No sandboxes yet.", "d-dashboard")
 	tab.shot("d01-dashboard")
-	tab.clickText("a", "This server", "d-nav-server")
+	tab.clickText("a", "Settings", "d-nav-server")
 	tab.wantTextTimeout("System image", "d-server-page", 30*time.Second)
 	tab.shot("d02-server-page")
 
@@ -1050,6 +1050,14 @@ func TestServerPageFlows(t *testing.T) {
 	tab.checkNoDialogs()
 }
 
+// navVisibilityExpr reports whether the auth-aware chrome (#topnav and
+// #new-sandbox) is currently shown, as "visible/visible", "hidden/hidden",
+// or a mix — the guest/authed halves of the Task 2 contract. getComputedStyle
+// catches the inline display:none that setChromeAuthed toggles.
+func navVisibilityExpr() string {
+	return `(function(){function v(id){var e=document.getElementById(id);return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';}return v('topnav')+'/'+v('new-sandbox');})()`
+}
+
 // TestServerChromeAndDialogs (e) pins the surfaces (a)-(d) never opened:
 // the shell's digest chip and header nav, the server page's card census
 // (seven cards in render order), the System image card's built line and
@@ -1074,22 +1082,37 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab := openTab(t, alloc, fix.panelHost())
 	defer tab.cancelTab()
 
-	// Dashboard chrome: the "● ready — 0 sandboxes" digest chip and the
-	// three header nav affordances (index.html).
+	// Dashboard chrome: the "● ready — 0 sandboxes" digest and the header
+	// nav affordances (index.html): wordmark, the two nav destinations, and
+	// the primary "New sandbox" action.
 	tab.navigate(fix.baseURL + "/")
+	// Auth-aware chrome (Task 2), guest half: on the sign-in screen the
+	// visitor has no session, so the nav and the primary action are HIDDEN —
+	// a signed-out visitor has no sandboxes to navigate to and cannot create
+	// one, so showing them would be a fake affordance.
+	tab.wantText("Sign in", "e-signin-guest")
+	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
+		t.Fatalf("auth-aware chrome did not hide nav + New sandbox for a guest (topnav/new-sandbox: %s)", got)
+	}
 	tab.signInUI(pass)
 	tab.wantText("No sandboxes yet.", "e-empty-dashboard")
 	if txt := tab.jsStr(`norm(document.body.innerText)`); !strings.Contains(txt, "ready \u2014 0 sandboxes") {
 		t.Fatalf("digest chip missing; page text: %s", snippet(txt, 200))
 	}
-	for _, sel := range []string{"a.wordmark", `a.nav-link[href="#/server"]`, `a.chip[href="#/new"]`} {
+	for _, sel := range []string{"a.wordmark", `a.nav-link[href="#/"]`, `a.nav-link[href="#/server"]`, "#new-sandbox"} {
 		if got := fmt.Sprint(tab.js(fmt.Sprintf("all(%s).length", q(sel)))); got == "0" {
 			t.Fatalf("header nav %s missing from the shell", sel)
 		}
 	}
+	// Auth-aware chrome, authed half: signed in, the nav and the primary
+	// action are VISIBLE (the census above proves they exist; this proves
+	// they are not left hidden by the guest rule).
+	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
+		t.Fatalf("auth-aware chrome hid nav or New sandbox for a signed-in visitor (topnav/new-sandbox: %s)", got)
+	}
 	tab.shot("e01-dashboard-chrome")
 
-	tab.clickText("a", "This server", "e-nav-server")
+	tab.clickText("a", "Settings", "e-nav-server")
 	tab.wantTextTimeout("System image", "e-server-page", 30*time.Second)
 
 	// Card census: exactly the seven management cards, in server.js

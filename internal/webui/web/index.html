@@ -67,12 +67,22 @@ try {
   </symbol>
 </svg>
 
+<!-- Wayfinding (spec): the wordmark is home; the nav names the two real
+     destinations in the words a non-technical person recognises — Sandboxes
+     (the day-to-day home) and Settings (the operator's configuration, was
+     "This server"). The quiet server-status digest rides the left group; the
+     right group is pure action: the one primary "New sandbox" (opens the
+     create overlay) and the theme toggle. Nav + primary action are inert
+     affordances for a signed-out visitor, so app.js hides them for guests. -->
 <header class="topbar">
   <a class="wordmark" href="#/">home-server</a>
+  <nav class="topnav" id="topnav" aria-label="Primary">
+    <a class="nav-link" href="#/">Sandboxes</a>
+    <a class="nav-link" href="#/server">Settings</a>
+  </nav>
   <span class="status" id="server-status" aria-live="polite"></span>
   <span class="topbar-actions">
-    <a class="nav-link" href="#/server">This server</a>
-    <a class="chip" href="#/new">+ New sandbox</a>
+    <button id="new-sandbox" class="btn btn-primary" type="button">New sandbox</button>
     <button id="theme-toggle" class="icon-btn" type="button" aria-label="Theme: auto (follows the system)">
       <svg class="icon"><use href="#icon-sun"></use></svg>
     </button>
