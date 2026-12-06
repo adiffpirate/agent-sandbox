@@ -1049,7 +1049,7 @@ export function renderServer(ctx) {
     }
 
     const head = el("div", "srv-head");
-    head.appendChild(el("h1", "srv-title", "This server"));
+    head.appendChild(el("h1", "srv-title", "Settings"));
     view.appendChild(head);
 
     const jobs = state.jobs || [];

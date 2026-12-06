@@ -275,7 +275,7 @@ export function createSandboxModals(page) {
       }
       if (!catalog.images || catalog.images.length === 0) {
         box.appendChild(el("p", "panel-note",
-          "No images on this server yet. Add them under This server first."));
+          "No images on this server yet. Add them under Settings first."));
         return box;
       }
       const list = el("div", "img-list");

@@ -129,8 +129,8 @@ func TestFirstRunSetup(t *testing.T) {
 
 	// afterSetup lands on #/server — the checklist. Cards render top-down.
 	tab.wantTextTimeout("System image", "a-land-checklist", 30*time.Second)
-	if got := tab.jsStr(`norm(document.querySelector('.srv-title') ? document.querySelector('.srv-title').textContent : '')`); got != "This server" {
-		t.Fatalf("first-run did not land on the This-server page (h1: %q)", got)
+	if got := tab.jsStr(`norm(document.querySelector('.srv-title') ? document.querySelector('.srv-title').textContent : '')`); got != "Settings" {
+		t.Fatalf("first-run did not land on the Settings page (h1: %q)", got)
 	}
 	// System image card: the honest absent-golden state (nothing was seeded).
 	tab.wantText("No system image yet — a sandbox cannot start until one is built. A build takes 15–25 minutes.", "a-golden-honest")
