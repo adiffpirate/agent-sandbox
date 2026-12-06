@@ -121,6 +121,27 @@ func TestSemanticColorsKeepHueAcrossAllThemes(t *testing.T) {
 	}
 }
 
+// The calm-console redesign retires the burnt-orange accent for a single deep,
+// refined blue — the one deliberate action colour. Pin it: --accent must be
+// BLUE-dominant in EVERY theme ramp, so it can never read as status (green),
+// caution (amber), or danger (red). A future palette drifting the accent back
+// toward orange (the "dated" tell this redesign exists to remove) fails here.
+func TestAccentIsDeepBlueAcrossAllThemes(t *testing.T) {
+	data, err := os.ReadFile("web/css/app.css")
+	if err != nil {
+		t.Fatalf("read app.css: %v", err)
+	}
+	css := string(data)
+	for _, opener := range []string{":root {", ":root:not([data-theme]) {", `[data-theme="dark"] {`} {
+		block := cssBlock(t, css, opener)
+		accent := cssToken(t, block, "--accent")
+		r, g, b := rgbOf(t, accent)
+		if !(b > r && b > g) {
+			t.Errorf("%s: --accent %s is NOT blue-dominant (r=%d g=%d b=%d) — the accent is the one deep-blue action colour and must never read as status (green), caution (amber), or danger (red)", opener, accent, r, g, b)
+		}
+	}
+}
+
 func TestOutlineButtonsStayVisibleOnDark(t *testing.T) {
 	data, err := os.ReadFile("web/css/app.css")
 	if err != nil {

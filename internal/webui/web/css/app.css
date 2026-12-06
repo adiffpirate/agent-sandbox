@@ -1,14 +1,20 @@
-/* app.css — home-server panel design system.
+/* app.css — home-server panel design system: "the calm console".
 
-   Token authority (docs/superpowers/notes/2026-11-29-mockup-digest.md):
-   light = identity A "shop signage" (visual-style.html); dark = identity B
-   "instrument panel" palette, with the spec-pinned dark values winning any
-   conflict: paper #141A20, surface #1D242C, ink #E8EDF2, muted #8A96A3,
-   line #313B46, accent #D2611F (binding rule: body text >= 4.5:1 contrast).
+   A premium, guided control surface: warm refined neutrals, one deep-blue
+   accent (the single deliberate action colour), generous space, a confident
+   type voice, and restraint. It should read trustworthy and welcoming to a
+   family member and competent and clear to the operator.
 
-   "One filled accent per screen" is a VIEW rule (views place at most one
-   .btn-primary); the tokens only define the accent.
-*/
+   SEMANTIC COLOR RULE (AGENTS.md): green / amber / red carry meaning and keep
+   their HUE across every theme — a theme may change lightness, never the
+   color family. Green=healthy/live, amber=recoverable caution,
+   red=destructive/broken. Pinned statically (color_contract_test) and at
+   runtime (browser scenario d). The amber/red card variants are paper notes:
+   identical in every theme, defined once in :root and never redefined in the
+   dark blocks.
+
+   The accent is deep blue in every ramp (also pinned), so "primary action"
+   never reads as "status" or "danger". */
 
 /* Vendored Archivo (latin subsets, woff2, Google Fonts css2 static
    instances, weights 400/500/600/800). Air-gap rule: the panel loads zero
@@ -46,111 +52,112 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* ------------------------------ light tokens (default) ------------------
-   SEMANTIC COLOR RULE (AGENTS.md): green / amber / red carry meaning and
-   must keep their HUE across themes — a theme may change lightness, never
-   the color family. Green=healthy/live, amber=recoverable caution,
-   red=destructive/broken. Pinned statically (webui_test) and at runtime
-   (browser scenario d). */
+/* ------------------------------ light tokens (default) ------------------ */
 :root {
   color-scheme: light;
-  --paper: #EDEFF1;
-  --surface: #FFFFFF;
-  --ink: #17252B;
-  --muted: #5A6672;
-  --line: #D7DBDF;
-  --accent: #C4501E;      /* utility orange: the one next right action */
+  --paper: #F3F1EC;
+  --surface: #FBFAF7;
+  --ink: #201D18;
+  --muted: #6D665B;
+  --line: #E3DFD5;
+  --accent: #2C5A9E;      /* the one deep-blue action colour (pinned blue) */
   --accent-ink: #FFFFFF;
   --status-live: #2A7D2A; /* green = healthy/live in BOTH themes */
-  --status-stopped: #5A6672;
+  --status-stopped: #6D665B;
   --danger: #A33333;      /* red = broken/destructive in BOTH themes */
 
-  /* card variants (digest values; same hues light and dark — they read as
-     paper notes in either theme) */
+  /* card variants — paper notes: fixed hues light and dark, defined here only
+     and never redefined in the dark blocks (pinned). */
   --amber-border: #e2c98a; --amber-bg: #fdf8ec; --amber-tile: #f3e6c4;
   --amber-title: #8a6d1d; --amber-desc: #a08a4d; --amber-outline: #8a6d1d;
   --red-border: #e0b4b4; --red-bg: #fdf6f6; --red-tile: #f6e3e3;
   --red-title: #AA3333; --red-desc: #AA6666; --red-outline: #AA3333;
 
-  --log-bg: #111111; --log-ink: #88ff88;
-  --progress-track: #e0e0e0;
+  --log-bg: #15120D; --log-ink: #8FE08F;
+  --progress-track: #E7E3D9;
 
-  --icon-tile-bg: #EEEEEE;
+  --icon-tile-bg: #ECE8DF;
   --icon-tile-border: transparent;
 
-  --chip-bg: #17252B; --chip-ink: #FFFFFF; --chip-border: transparent;
+  --chip-bg: #ECE8DF; --chip-ink: #201D18; --chip-border: transparent;
 
-  --outline-border: #17252B; --outline-width: 1.5px;
-  --outline-ink: #17252B;   /* outline buttons/labels: text is always readable ink */
+  --outline-border: #201D18; --outline-width: 1px;
+  --outline-ink: #201D18;   /* outline buttons/labels: text is always readable ink */
 
-  --card-radius: 12px;
-  --btn-radius: 8px;
-  --chip-radius: 8px;
+  --card-radius: 14px;
+  --btn-radius: 9px;
+  --chip-radius: 999px;
+
+  /* restrained depth: a whisper on cards, real lift only for elevated
+     surfaces (modal / toast / overlay). Never one shared heavy shadow. */
+  --shadow-sm: 0 1px 2px rgba(32, 29, 24, 0.05);
+  --shadow-md: 0 6px 20px rgba(32, 29, 24, 0.10);
+  --shadow-lg: 0 18px 48px rgba(32, 29, 24, 0.20);
 
   --font-ui: "Archivo", -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "IBM Plex Mono", Menlo, Consolas, monospace;
 }
 
-/* OS prefers-dark, no explicit choice: identity B palette, spec values win. */
+/* OS prefers-dark, no explicit choice: the same warm palette, deepened. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
-    --paper: #141A20;
-    --surface: #1D242C;
-    --ink: #E8EDF2;
-    --muted: #8A96A3;
-    --line: #313B46;
-    --accent: #D2611F;
+    --paper: #16130F;
+    --surface: #201C16;
+    --ink: #EBE6DD;
+    --muted: #8D8578;
+    --line: #2D2820;
+    --accent: #3F72B8;     /* same blue family, lightness-tuned for dark */
     --accent-ink: #FFFFFF;
     --status-live: #58B368;   /* SAME green family, lightness-tuned for dark */
-    --status-stopped: #8A96A3;
+    --status-stopped: #8D8578;
     --danger: #DB7575;        /* SAME red family, lightness-tuned for dark */
 
-    --progress-track: #313B46;
+    --progress-track: #2D2820;
 
     --icon-tile-bg: transparent;
-    --icon-tile-border: #313B46;
+    --icon-tile-border: #2D2820;
 
-    --chip-bg: transparent; --chip-ink: #E8EDF2; --chip-border: #313B46;
+    --chip-bg: #2A251C; --chip-ink: #EBE6DD; --chip-border: #2D2820;
 
-    /* Outline buttons sit ON the surface: their border/text must NOT be
-       the hairline color, or they render like dead, disabled controls. */
-    --outline-border: #6E7A86; --outline-width: 1px;
-    --outline-ink: #E4EAF0;
+    /* Outline buttons sit ON the surface: their border/text must NOT be the
+       hairline color, or they render like dead, disabled controls. */
+    --outline-border: #8D8578; --outline-width: 1px;
+    --outline-ink: #EBE6DD;
 
-    --card-radius: 8px;
-    --btn-radius: 5px;
-    --chip-radius: 6px;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
+    --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.40);
+    --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.55);
   }
 }
 
-/* Explicit dark override (theme toggle). */
+/* Explicit dark override (theme toggle). Kept in lockstep with prefers-dark. */
 [data-theme="dark"] {
   color-scheme: dark;
-  --paper: #141A20;
-  --surface: #1D242C;
-  --ink: #E8EDF2;
-  --muted: #8A96A3;
-  --line: #313B46;
-  --accent: #D2611F;
+  --paper: #16130F;
+  --surface: #201C16;
+  --ink: #EBE6DD;
+  --muted: #8D8578;
+  --line: #2D2820;
+  --accent: #3F72B8;
   --accent-ink: #FFFFFF;
   --status-live: #58B368;
-  --status-stopped: #8A96A3;
+  --status-stopped: #8D8578;
   --danger: #DB7575;
 
-  --progress-track: #313B46;
+  --progress-track: #2D2820;
 
   --icon-tile-bg: transparent;
-  --icon-tile-border: #313B46;
+  --icon-tile-border: #2D2820;
 
-  --chip-bg: transparent; --chip-ink: #E8EDF2; --chip-border: #313B46;
+  --chip-bg: #2A251C; --chip-ink: #EBE6DD; --chip-border: #2D2820;
 
-  --outline-border: #6E7A86; --outline-width: 1px;
-  --outline-ink: #E4EAF0; /* readable ink for outline buttons, not the hairline gray */
+  --outline-border: #8D8578; --outline-width: 1px;
+  --outline-ink: #EBE6DD; /* readable ink for outline buttons, not the hairline gray */
 
-  --card-radius: 8px;
-  --btn-radius: 5px;
-  --chip-radius: 6px;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.40);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.55);
 }
 
 /* Explicit light override (wins over prefers-dark). */
@@ -160,23 +167,37 @@
 
 /* --------------------------------- base -------------------------------- */
 * { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
 body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 14px;
-  line-height: 1.45;
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
-h1, h2, h3 { margin: 0 0 6px; font-weight: 600; }
+h1, h2, h3 { margin: 0 0 8px; line-height: 1.25; }
+h1 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+h3 { font-size: 15px; font-weight: 600; }
 p { margin: 0 0 8px; }
 a { color: inherit; }
+::selection { background: var(--accent); color: var(--accent-ink); }
+
+/* A clear, consistent focus ring for keyboard users — never removed. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 
 .sprite { display: none; }
 .icon { width: 20px; height: 20px; display: block; }
 .icon-tile {
-  width: 36px; height: 36px;
-  border-radius: 8px;
+  width: 38px; height: 38px;
+  border-radius: 10px;
   background: var(--icon-tile-bg);
   border: 1px solid var(--icon-tile-border);
   display: flex; align-items: center; justify-content: center;
@@ -187,48 +208,56 @@ a { color: inherit; }
 
 /* -------------------------------- topbar ------------------------------- */
 .topbar {
-  display: flex; align-items: center; gap: 12px;
-  padding: 10px 16px;
+  display: flex; align-items: center; gap: 14px;
+  padding: 12px 20px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-.wordmark { font-weight: 800; font-size: 15px; letter-spacing: -0.02em; }
+.wordmark { font-weight: 800; font-size: 16px; letter-spacing: -0.02em; }
 a.wordmark { text-decoration: none; color: inherit; }
 .topbar .status {
   display: inline-flex; align-items: center; gap: 6px;
-  font-size: 11px; color: var(--muted);
+  font-size: 12px; color: var(--muted);
 }
-.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-/* Plain text header nav ("This server"); the dark chip carries the one
-   primary header action ("+ New sandbox"). */
-.nav-link { font-size: 12px; color: var(--muted); text-decoration: none; }
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+/* Plain text header nav; the primary header action rides the right edge. */
+.nav-link {
+  font-size: 13px; font-weight: 500; color: var(--muted); text-decoration: none;
+  padding: 6px 2px; border-radius: 6px;
+  transition: color 0.15s ease;
+}
 .nav-link:hover { color: var(--ink); }
+.nav-link.is-active { color: var(--ink); font-weight: 600; }
 .icon-btn {
   background: transparent; border: 1px solid var(--line);
   border-radius: var(--btn-radius);
-  padding: 6px; cursor: pointer; color: var(--ink);
+  padding: 7px; cursor: pointer; color: var(--ink);
   display: inline-flex; align-items: center; justify-content: center;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
+.icon-btn:hover { background: var(--paper); border-color: var(--muted); }
 
-main { padding: 16px; max-width: 1000px; margin: 0 auto; }
+main { padding: 24px 20px 40px; max-width: 1000px; margin: 0 auto; }
 /* The footer honesty line (spec §Auth): muted, small, below the view —
-   never an accent color (one-accent rule). */
-.footer-note { font-size: 11px; color: var(--muted); text-align: center; padding: 14px 16px 10px; }
+   never an accent color. */
+.footer-note { font-size: 12px; color: var(--muted); text-align: center; padding: 16px 20px 12px; }
 
 /* -------------------------------- cards -------------------------------- */
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--card-radius);
-  padding: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow-sm);
 }
-.card-title { font-weight: 600; }
-.card-desc { color: var(--muted); font-size: 12px; }
+.card-title { font-weight: 600; font-size: 15px; }
+.card-desc { color: var(--muted); font-size: 13px; }
 
 /* Amber card variant — recoverable caution (Stop). */
 .card-amber {
   border-color: var(--amber-border);
   background: var(--amber-bg);
+  box-shadow: none;
 }
 .card-amber .card-title { color: var(--amber-title); }
 .card-amber .card-desc { color: var(--amber-desc); }
@@ -239,6 +268,7 @@ main { padding: 16px; max-width: 1000px; margin: 0 auto; }
 .card-red {
   border-color: var(--red-border);
   background: var(--red-bg);
+  box-shadow: none;
 }
 .card-red .card-title { color: var(--red-title); }
 .card-red .card-desc { color: var(--red-desc); }
@@ -247,29 +277,42 @@ main { padding: 16px; max-width: 1000px; margin: 0 auto; }
 
 /* -------------------------------- buttons ------------------------------- */
 .btn {
-  font: inherit; font-size: 12px; font-weight: 600;
-  padding: 7px 12px;
+  font: inherit; font-size: 13px; font-weight: 600;
+  padding: 9px 14px;
   border-radius: var(--btn-radius);
   border: 1px solid transparent;
   background: transparent; color: var(--ink);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+              color 0.15s ease, filter 0.15s ease;
 }
-.btn:disabled { opacity: 0.55; cursor: default; }
-/* Views place at most one filled accent button per screen (view rule). */
+.btn:disabled { opacity: 0.5; cursor: default; }
+/* The single filled accent action (view rule: at most one per screen, plus
+   the persistent topbar primary). */
 .btn-primary { background: var(--accent); color: var(--accent-ink); }
-.btn-outline { border: var(--outline-width) solid var(--outline-border); color: var(--outline-ink); background: transparent; }
+.btn-primary:hover:not(:disabled) { filter: brightness(1.10); }
+.btn-primary:active:not(:disabled) { filter: brightness(0.94); }
+.btn-outline {
+  border: var(--outline-width) solid var(--outline-border);
+  color: var(--outline-ink); background: transparent;
+}
+.btn-outline:hover:not(:disabled) { background: var(--paper); }
 .btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
+.btn-danger-outline:hover:not(:disabled) { background: var(--red-bg); }
+a.btn { text-decoration: none; display: inline-block; text-align: center; }
 
-/* Dark chip header action ("+ New sandbox"); outline chip in dark theme. */
+/* Quiet chip: tags, status pills, and secondary header affordances. */
 .chip {
   display: inline-block;
   background: var(--chip-bg); color: var(--chip-ink);
   border: 1px solid var(--chip-border);
-  font-weight: 600; font-size: 11px;
-  padding: 6px 12px;
+  font-weight: 600; font-size: 12px;
+  padding: 7px 14px;
   border-radius: var(--chip-radius);
   text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
+a.chip:hover { border-color: var(--muted); }
 
 /* ------------------------------ status dots ---------------------------- */
 .status-dot {
@@ -280,21 +323,24 @@ main { padding: 16px; max-width: 1000px; margin: 0 auto; }
 .status-dot.is-stopped { border: 1.5px solid var(--status-stopped); background: transparent; }
 
 /* ------------------------------- log tail ------------------------------ */
+/* The one legitimate --font-mono home: raw server output is genuinely
+   monospaced. Dark terminal block, kept out of the warm chrome on purpose. */
 .log-block {
   background: var(--log-bg); color: var(--log-ink);
-  font-family: var(--font-mono); font-size: 11px;
-  border-radius: 6px; padding: 10px;
+  font-family: var(--font-mono); font-size: 12px;
+  border-radius: 8px; padding: 12px;
   white-space: pre-wrap; word-break: break-word;
 }
 
 /* ------------------------------- progress ------------------------------ */
-.progress { height: 10px; border-radius: 6px; background: var(--progress-track); }
-.progress-fill { height: 100%; border-radius: 6px; background: var(--accent); }
+.progress { height: 8px; border-radius: 999px; background: var(--progress-track); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.3s ease; }
 
 /* -------------------------------- modal -------------------------------- */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 40;
-  background: rgba(8, 12, 16, 0.55);
+  background: rgba(20, 17, 12, 0.55);
+  backdrop-filter: blur(2px);
   display: flex; align-items: center; justify-content: center;
   padding: 16px;
 }
@@ -302,19 +348,20 @@ main { padding: 16px; max-width: 1000px; margin: 0 auto; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--card-radius);
-  padding: 16px;
+  padding: 20px;
   max-width: 420px; width: 100%;
+  box-shadow: var(--shadow-lg);
 }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 
 /* -------------------------------- toast -------------------------------- */
 .toast {
-  position: fixed; left: 16px; bottom: 16px; z-index: 50;
+  position: fixed; left: 20px; bottom: 20px; z-index: 50;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--btn-radius);
-  padding: 10px 12px; font-size: 12px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  padding: 12px 14px; font-size: 13px;
+  box-shadow: var(--shadow-md);
 }
 
 /* ------------------------- scaffold / sign-in --------------------------- */
@@ -322,181 +369,187 @@ main { padding: 16px; max-width: 1000px; margin: 0 auto; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--card-radius);
-  padding: 16px;
-  max-width: 380px;
-  margin: 48px auto;
+  padding: 24px;
+  max-width: 400px;
+  margin: 56px auto;
+  box-shadow: var(--shadow-md);
 }
-.panel-title { font-size: 15px; font-weight: 600; }
-.panel-note { color: var(--muted); font-size: 12px; }
-.field { display: block; margin: 12px 0; }
-.field-label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.panel-title { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+.panel-note { color: var(--muted); font-size: 13px; }
+.field { display: block; margin: 14px 0; }
+.field-label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
 input[type="password"], input[type="text"], select {
   font: inherit; width: 100%;
-  padding: 8px;
+  padding: 10px 12px;
   background: var(--surface); color: var(--ink);
-  border: 1px solid var(--line); border-radius: 6px;
+  border: 1px solid var(--line); border-radius: var(--btn-radius);
+  transition: border-color 0.15s ease;
 }
-.actions { display: flex; gap: 8px; margin-top: 4px; }
-.error-line { color: var(--danger); font-size: 12px; margin-top: 10px; }
+input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); outline: none; }
+.actions { display: flex; gap: 8px; margin-top: 6px; }
+.error-line { color: var(--danger); font-size: 13px; margin-top: 10px; }
 
 /* Honest result lines (first-run save/test feedback): green = it answered,
    red = the server's refusal sentence, muted = neutral status. */
-.result-line { font-size: 12px; margin-top: 10px; }
+.result-line { font-size: 13px; margin-top: 10px; }
 .result-line.is-ok { color: var(--status-live); }
 .result-line.is-bad { color: var(--danger); }
 .result-line.is-muted { color: var(--muted); }
 
-/* Card grid (dashboard) and the card-row anatomy: .card-row itself is spare
-   (the interim This-server skeleton that used it is gone), .card-row-body is
-   the body of every management card on the sandbox and This-server pages. */
-.grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
-.card-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+/* Card grid (dashboard) and the card-row anatomy: .card-row-body is the body
+   of every management card on the sandbox and Settings pages. */
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.card-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .card-row:last-of-type { border-bottom: 0; }
 .card-row-body { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 
-/* --------------------------- dashboard (Task 3) ------------------------- */
-/* Console grid (mockup choice A). Anchor-styled buttons need the link
-   reset; the oversized Open (choice C's trick) is the one filled accent. */
-a.btn { text-decoration: none; display: inline-block; text-align: center; }
-.card-dash { display: flex; flex-direction: column; gap: 8px; }
+/* --------------------------- dashboard ------------------------- */
+/* Welcoming home: refined sandbox cards, an honest empty state, and the
+   dashed "new" tile. Status reads as a colour dot plus clean type — no
+   mono meta line. */
+.card-dash { display: flex; flex-direction: column; gap: 10px; }
 .card-dash .card-title { margin: 0; }
-/* Status semantics (digest): mono line, filled green/amber dot running,
-   hollow muted dot stopped. */
+/* Status: filled green dot running, hollow muted dot stopped, clean type. */
 .dash-meta {
-  display: flex; align-items: center; gap: 6px;
-  font-family: var(--font-mono); font-size: 11px;
+  display: flex; align-items: center; gap: 7px;
+  font-size: 13px;
   color: var(--status-stopped);
 }
 .dash-meta.is-running { color: var(--status-live); }
 /* Live job chip: household word + the job's latest step (SSE-fed). */
-.dash-job { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.dash-job { font-size: 12px; color: var(--muted); }
 .btn-open { width: 100%; margin-top: auto; padding: 12px; font-size: 14px; }
 .dash-ghost {
   border-style: dashed;
   align-items: center; justify-content: center;
   color: var(--muted); text-decoration: none;
-  font-weight: 600; font-size: 12px;
-  min-height: 110px;
+  font-weight: 600; font-size: 13px;
+  min-height: 120px;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
-/* Server-wide jobs (build/pull): honest strip explaining why start/stop
-   would be refused while one runs (Plan B carry-in (b)). */
+.dash-ghost:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+/* Server-wide jobs (build/pull): honest strip explaining why start/stop would
+   be refused while one runs. */
 .job-strip {
   border: 1px solid var(--line);
   background: var(--surface);
   border-radius: var(--card-radius);
-  padding: 10px 12px;
-  margin-bottom: 8px;
-  font-size: 12px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  box-shadow: var(--shadow-sm);
 }
 .job-strip p { margin: 0; }
 .job-strip p + p { margin-top: 4px; }
+/* Dashboard card names are the sandbox-page entry: name + chevron as a quiet
+   link, buttons unaffected. */
+.dash-name { color: inherit; text-decoration: none; }
+.dash-name:hover { text-decoration: underline; }
 
 /* ------------------------------- wizard -------------------------------- */
-/* Five-step create wizard (wizard-v6-agentcopy.html + wizard-v8-step5.html).
-   Tiles are labelled native radios; the selected tile carries the mockup's
-   heavier border. Tokens only — no new colors, no new radii families. */
-.panel-wide { max-width: 520px; }
-.wiz-dots { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 10px; }
-.wiz-tiles { display: flex; gap: 10px; margin: 12px 0; }
-.wiz-tiles-col { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+/* Five-step create wizard. Tiles are labelled native radios; the selected
+   tile carries a heavier accent border. Tokens only. */
+.panel-wide { max-width: 560px; }
+.wiz-dots { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+.wiz-tiles { display: flex; gap: 10px; margin: 14px 0; }
+.wiz-tiles-col { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
 .wiz-tile {
   flex: 1; display: block;
   border: 1px solid var(--line); border-radius: var(--btn-radius);
-  padding: 10px; cursor: pointer;
+  padding: 12px; cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
-.wiz-tile.is-selected { border: 2px solid var(--ink); padding: 9px; }
+.wiz-tile:hover { border-color: var(--muted); }
+.wiz-tile.is-selected { border: 2px solid var(--accent); padding: 11px; background: var(--surface); }
 .wiz-tile input { margin: 0 6px 0 0; }
 .tile-title { font-weight: 600; }
-.tile-desc { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.tile-desc { color: var(--muted); font-size: 13px; margin-top: 4px; }
 .wiz-inline { display: flex; gap: 8px; align-items: flex-end; }
-.wiz-inline .field { flex: 1; margin: 12px 0 4px; }
+.wiz-inline .field { flex: 1; margin: 14px 0 4px; }
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .chip-item {
   display: inline-flex; align-items: center; gap: 6px;
   border: 1px solid var(--line); border-radius: var(--chip-radius);
   background: var(--surface); color: var(--ink);
-  font-size: 12px; padding: 4px 10px;
+  font-size: 12px; padding: 5px 12px;
 }
 .chip-x {
   border: 0; background: transparent; color: var(--muted);
-  font-size: 13px; line-height: 1; padding: 0 2px; cursor: pointer;
+  font-size: 14px; line-height: 1; padding: 0 2px; cursor: pointer;
 }
 .chip-x:hover { color: var(--ink); }
 .addon-row {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 12px;
   border: 1px solid var(--line); border-radius: var(--card-radius);
-  padding: 12px; margin-top: 12px;
+  padding: 14px; margin-top: 12px;
 }
 .addon-body { flex: 1; }
 .pill {
-  font: inherit; font-size: 11px; font-weight: 600; color: var(--ink);
-  background: transparent; border: 1px solid var(--ink);
-  border-radius: 999px; padding: 4px 12px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 600; color: var(--ink);
+  background: transparent; border: 1px solid var(--outline-border);
+  border-radius: 999px; padding: 5px 14px; cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
+.pill:hover { background: var(--paper); }
 .addon-picker { margin-top: 10px; }
 .img-list {
   display: flex; flex-direction: column; gap: 4px;
-  border: 1px solid var(--line); border-radius: 6px;
+  border: 1px solid var(--line); border-radius: 8px;
   padding: 8px; max-height: 200px; overflow-y: auto;
 }
-.img-row { display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
+.img-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .img-name { flex: 1; }
-.img-size { color: var(--muted); font-size: 11px; }
+.img-size { color: var(--muted); font-size: 12px; }
 .wiz-nav {
   display: flex; justify-content: space-between; align-items: center;
-  gap: 8px; margin-top: 16px;
+  gap: 8px; margin-top: 18px;
 }
-/* Long-action progress (this-server.html pattern): scrollable log tail and
-   a bar that advances on job step counts. */
+/* Long-action progress: scrollable log tail and a bar that advances on job
+   step counts. */
 .panel-wide .progress { margin: 10px 0 8px; }
 .log-block.wiz-log { max-height: 190px; overflow-y: auto; margin-top: 6px; }
 
-/* -------------------------- sandbox page (Task 5) ---------------------- */
-/* Header row: ← back · name · status; the one filled accent (Open
-   assistant) rides the right edge, running only (management mockups). */
+/* -------------------------- sandbox page ---------------------- */
+/* Header row: back · name · status; the one filled accent (Open assistant)
+   rides the right edge, running only. */
 .sb-head {
-  display: flex; align-items: center; gap: 8px;
-  padding-bottom: 10px; border-bottom: 1px solid var(--line);
-  margin-bottom: 12px;
+  display: flex; align-items: center; gap: 10px;
+  padding-bottom: 12px; border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
 }
 .back-link { color: var(--muted); text-decoration: none; font-size: 16px; }
 .back-link:hover { color: var(--ink); }
-.sb-name { font-size: 16px; font-weight: 600; margin: 0; }
+.sb-name { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
 .sb-status {
   display: inline-flex; align-items: center; gap: 6px;
-  font-size: 11px; font-weight: 600; color: var(--status-stopped);
+  font-size: 12px; font-weight: 600; color: var(--status-stopped);
 }
 .sb-status.is-running { color: var(--status-live); }
 .sb-open { margin-left: auto; }
 
-/* Management cards: the mockup anatomy (icon tile + title/desc + outline
-   actions) stacked full-width, reusing .card and the amber/red variants. */
-.mgmt { display: flex; flex-direction: column; gap: 10px; }
-.mgmt-card { display: flex; align-items: center; gap: 12px; }
-/* Revealed password value: mono, and it only exists in an explicitly
-   revealed card (views re-render it back to dots; never cached in state). */
-.mono-value { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
-/* In-page long-action follow: the strip reuses .job-strip; the log tail
-   stays compact so the page remains scannable. */
+/* Management cards: icon tile + title/desc + actions, grouped by intent and
+   reusing .card and the amber/red variants. */
+.mgmt { display: flex; flex-direction: column; gap: 12px; }
+.mgmt-card { display: flex; align-items: center; gap: 14px; }
+/* Revealed password value: mono, and it only exists in an explicitly revealed
+   card (views re-render it back to dots; never cached in state). */
+.mono-value { font-family: var(--font-mono); font-size: 13px; word-break: break-all; }
+/* In-page long-action follow: the strip reuses .job-strip; the log tail stays
+   compact so the page remains scannable. */
 .job-strip .progress { margin: 8px 0 6px; }
 .sb-job-log { max-height: 120px; overflow-y: auto; margin-top: 6px; }
 
-/* Confirm modals ride the same card variants as their cards (digest:
-   amber = recoverable caution, red = destructive). */
+/* Confirm modals ride the same card variants as their cards (amber =
+   recoverable caution, red = destructive). */
 .modal.card-amber { background: var(--amber-bg); border-color: var(--amber-border); }
 .modal.card-red { background: var(--red-bg); border-color: var(--red-border); }
 .modal .card-desc { display: block; margin-bottom: 8px; word-break: break-all; }
 
-/* Dashboard card names are the sandbox-page entry (Task 3 deferral, taken
-   up by Task 5): name + chevron as a quiet link, buttons unaffected. */
-.dash-name { color: inherit; text-decoration: none; }
-.dash-name:hover { text-decoration: underline; }
-
-/* --------------------- files sub-page (Plan C Task 6) ------------------- */
+/* --------------------- files sub-page ------------------- */
 /* Breadcrumb: sandbox name (link back) › folder trail as quiet buttons. */
 .crumb {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  font-size: 12px; color: var(--muted); margin: 8px 0 4px;
+  font-size: 13px; color: var(--muted); margin: 8px 0 4px;
 }
 .crumb a { color: var(--ink); font-weight: 600; text-decoration: none; }
 .crumb a:hover { text-decoration: underline; }
@@ -508,85 +561,85 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 }
 .crumb-btn:hover { color: var(--ink); }
 .crumb-current { color: var(--ink); }
-.files-toolbar { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.files-toolbar { display: flex; gap: 8px; align-items: center; margin: 12px 0; }
 .file-row {
-  display: flex; align-items: center; gap: 10px;
-  padding: 8px 0; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 0; border-bottom: 1px solid var(--line);
 }
 .file-row:last-of-type { border-bottom: 0; }
-.file-name { flex: 1; font-size: 13px; word-break: break-all; }
+.file-name { flex: 1; font-size: 14px; word-break: break-all; }
 /* Directory names are buttons (the folder is view state, not a hash route). */
 .name-btn {
   background: none; border: 0; padding: 0; margin: 0;
-  font: inherit; font-size: 13px; font-weight: 600; color: var(--ink);
+  font: inherit; font-size: 14px; font-weight: 600; color: var(--ink);
   cursor: pointer; text-align: left; word-break: break-all;
 }
 .name-btn:hover { text-decoration: underline; }
-.file-size { font-family: var(--font-mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
-.file-time { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.file-size { font-family: var(--font-mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.file-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .file-actions { display: flex; gap: 6px; margin-left: auto; }
-.btn-sm { padding: 4px 10px; font-size: 12px; }
-/* Upload progress: mono, honest percent, one line at a time. */
-.file-progress { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin: 6px 0; }
+.btn-sm { padding: 6px 12px; font-size: 12px; }
+/* Upload progress: honest percent, one line at a time. */
+.file-progress { font-size: 12px; color: var(--muted); margin: 6px 0; }
 
-/* --------------------- logs sub-page (Plan C Task 6) -------------------- */
-/* Tabs ride the outline treatment (orange-once rule: nothing on this
-   screen is filled); the active tab is the neutral dark chip, not an accent. */
+/* --------------------- logs sub-page -------------------- */
+/* Tabs ride the outline treatment; the active tab is a neutral filled chip,
+   not an accent. */
 .log-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0 4px; }
 .log-tab {
   border: var(--outline-width) solid var(--outline-border); background: transparent;
   color: var(--outline-ink); border-radius: var(--btn-radius);
-  padding: 4px 10px; font-size: 12px; cursor: pointer;
+  padding: 5px 12px; font-size: 12px; cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
+.log-tab:hover { background: var(--paper); }
 .log-tab.is-active { background: var(--ink); border-color: var(--ink); color: var(--paper); }
-/* Raw server name above the block: support parity, quietly mono. */
-.log-caption { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin: 8px 0 4px; }
-/* The tail block reuses .log-block (mono, dark, r6, pad 10 — digest); it
-   scrolls internally so the page stays scannable and the scroll-to-bottom
-   bookkeeping has a measurable box. */
+/* Raw server name above the block: support parity, quietly muted. */
+.log-caption { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+/* The tail block reuses .log-block (mono, dark); it scrolls internally so the
+   page stays scannable. */
 .log-block.logs-tail { max-height: 420px; overflow-y: auto; margin-top: 4px; }
 /* Right-aligned head affordances on sub-page headers (sibling link, Refresh). */
 .sb-side { margin-left: auto; }
 
-/* --------------------- this-server page (Plan C Task 7) ----------------- */
-/* The page header line (the topbar already carries the ● ready status, so
-   this is just the page title), then the same .mgmt card stack the sandbox
-   page uses. Tokens only: no new hues, no new radius families. */
+/* --------------------- settings page ----------------- */
+/* The page header line (the topbar already carries the quiet status), then
+   the same .mgmt card stack the sandbox page uses. Tokens only. */
 .srv-head {
-  display: flex; align-items: center; gap: 8px;
-  padding-bottom: 10px; border-bottom: 1px solid var(--line);
-  margin-bottom: 12px;
+  display: flex; align-items: center; gap: 10px;
+  padding-bottom: 12px; border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
 }
-.srv-title { font-size: 16px; font-weight: 600; margin: 0; }
-/* The health card's green verdict (the digest's "All good — …" line). */
+.srv-title { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+/* The health card's green verdict. */
 .card-desc.is-ok { color: var(--status-live); }
 .card-desc.is-bad { color: var(--danger); }
 /* One failing prereq row per line inside the card: name — the server's own
    fix sentence, verbatim. */
-.card-problem { color: var(--danger); font-size: 12px; margin: 2px 0 0; }
+.card-problem { color: var(--danger); font-size: 13px; margin: 2px 0 0; }
 /* Details modal rows: name, honest state word, and the help sentence for
    everything not ready. */
 .detail-row {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px;
-  padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px;
+  padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px;
 }
 .detail-row:last-of-type { border-bottom: 0; }
 .detail-name { font-weight: 600; }
-.detail-state { font-family: var(--font-mono); font-size: 11px; }
+.detail-state { font-family: var(--font-mono); font-size: 12px; }
 .detail-state.is-ok { color: var(--status-live); }
 .detail-state.is-bad { color: var(--danger); }
-.detail-help { flex: 1 1 100%; color: var(--muted); font-size: 11px; }
-/* The Rebuild dialog's advanced pins section (spec: pins are edited only
-   here). */
+.detail-help { flex: 1 1 100%; color: var(--muted); font-size: 12px; }
+/* The Rebuild dialog's advanced pins section (pins are edited only here). */
 .advanced { margin-top: 10px; }
-.advanced summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.advanced summary { font-size: 13px; color: var(--muted); cursor: pointer; }
 /* In-page long-action follow for build/pull: the .job-strip shape with a
    bounded log tail. */
-.srv-job h2 { font-size: 14px; margin-bottom: 4px; }
+.srv-job h2 { font-size: 15px; margin-bottom: 4px; }
 .srv-job-log { max-height: 200px; overflow-y: auto; margin-top: 6px; }
 
 /* ------------------------------- motion -------------------------------- */
-/* Motion is user-triggered only (digest); respect the OS preference. */
+/* Motion is user-triggered only; respect the OS preference. The create
+   overlay's orchestrated entrance (Task 4) is gated here too. */
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
