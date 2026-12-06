@@ -215,8 +215,13 @@ export function renderDashboard(ctx) {
     for (const sb of sandboxes) {
       grid.appendChild(sandboxCard(sb, jobs.find((j) => j.sandboxId === sb.id)));
     }
-    const ghost = el("a", "card card-dash dash-ghost", "+ New sandbox");
-    ghost.href = "#/new";
+    const ghost = el("button", "card card-dash dash-ghost", "+ New sandbox");
+    ghost.type = "button";
+    // The create wizard lives in the overlay (app.js); dashboard.js can't
+    // import it (cycle), so the tile rings a bell the shell listens for.
+    ghost.addEventListener("click", () => {
+      window.dispatchEvent(new CustomEvent("asb:create-sandbox"));
+    });
     grid.appendChild(ghost);
     view.appendChild(grid);
 

@@ -356,6 +356,39 @@ a.chip:hover { border-color: var(--muted); }
 }
 .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 
+/* ------------------------------- overlay -------------------------------- */
+/* The create wizard's home: a panel over the CURRENT page with a
+   semi-transparent backdrop — the one orchestrated motion moment. The sheet
+   rises and fades in; the backdrop dims what is behind. Both are gated by
+   prefers-reduced-motion at the foot of the file. The sheet scrolls
+   internally so a tall step never overflows the viewport. */
+.overlay-backdrop {
+  position: fixed; inset: 0; z-index: 60;
+  background: rgba(20, 17, 12, 0.5);
+  backdrop-filter: blur(3px);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+  animation: overlay-fade 0.22s ease;
+}
+.overlay-sheet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  box-shadow: var(--shadow-lg);
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 24px;
+  animation: overlay-rise 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.overlay-sheet:focus { outline: none; }
+@keyframes overlay-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes overlay-rise {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 /* -------------------------------- toast -------------------------------- */
 .toast {
   position: fixed; left: 20px; bottom: 20px; z-index: 50;
@@ -426,7 +459,8 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
   border-style: dashed;
   align-items: center; justify-content: center;
   color: var(--muted); text-decoration: none;
-  font-weight: 600; font-size: 13px;
+  font-family: inherit; font-weight: 600; font-size: 13px;
+  cursor: pointer;
   min-height: 120px;
   transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }

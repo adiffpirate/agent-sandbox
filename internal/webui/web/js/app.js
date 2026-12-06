@@ -15,7 +15,9 @@
    - #/server  Settings page (js/views/server.js): the six cards, the
                rebuild dialog, the Docker image manager, the inline
                long-action block for build/pull jobs
-   - #/new     five-step create wizard (js/views/wizard.js)
+   - (create is NOT a route: the wizard renders in the create overlay over the
+     current page — js/views/wizard.js — opened by the topbar action or the
+     dashboard ghost tile; an old #/new deep link falls back to #/)
    - #/s/<id>  sandbox page (js/views/sandbox.js); optional /files and
                /logs sub-hashes, id and sub passed to the view as
                params = {id, sub} (the id is percent-decoded from the hash)
@@ -43,7 +45,7 @@
 */
 
 import { getState, ApiError } from "/js/api.js";
-import { el, svgIcon, clear } from "/js/ui.js";
+import { el, svgIcon, clear, openOverlay } from "/js/ui.js";
 import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
@@ -142,7 +144,7 @@ function updateActiveNav() {
   for (const link of links) {
     const href = link.getAttribute("href");
     let active = false;
-    if (href === "#/") active = hash === "#/" || hash === "#/new" || hash.indexOf("#/s/") === 0;
+    if (href === "#/") active = hash === "#/" || hash.indexOf("#/s/") === 0;
     else if (href === "#/server") active = hash === "#/server";
     link.classList.toggle("is-active", active);
     if (active) link.setAttribute("aria-current", "page");
@@ -169,7 +171,6 @@ let unreachableError = null;
 const ROUTES = {
   "#/": { view: renderDashboard },
   "#/server": { view: renderServer },
-  "#/new": { view: renderWizard },
   "#/signin": { view: renderSignIn, guest: true },
   "#/setup": { view: renderFirstRun, guest: true },
 };
@@ -307,20 +308,51 @@ function renderUnreachable(err) {
 }
 
 /* --------------------------- create overlay ----------------------------- */
-/* The one primary action's entry point (wired in initNewSandbox). Task 4
-   replaces the interim full-page navigation with the overlay primitive — a
-   panel over the current page — and registers its close() with the shell so
-   the cleanup contract (dismiss on route change AND 401) holds. The shell,
-   not any single view, owns this lifecycle (pre-flight ruling). */
+/* The one primary action's entry point. The create wizard renders into a
+   body-level overlay — a panel over the CURRENT page with a semi-transparent
+   backdrop — so the dashboard stays in context the whole time. The shell owns
+   the lifecycle (pre-flight ruling): openCreateOverlay builds the overlay,
+   renders the wizard into its sheet, and registers the overlay's close() with
+   the router's cleanup so a route change or a 401 dismisses it. A
+   half-finished wizard can never float over another screen (Review Focus #1).
+
+   Two entry points call it: the topbar "New sandbox" button (initNewSandbox)
+   and the dashboard's ghost tile, which dispatches "asb:create-sandbox"
+   (dashboard.js can't import app.js — that would be a cycle — so it rings a
+   bell the shell listens for). */
+let createOverlay = null;
+
 function openCreateOverlay() {
-  // Interim (Task 2): the create wizard is still the full-page #/new route.
-  if ((location.hash || "#/") !== "#/new") location.hash = "#/new";
-  else renderRoute();
+  if (createOverlay) return; // one create wizard at a time
+  let wizardCleanup = null;
+  const handle = openOverlay({
+    label: "Create a sandbox",
+    className: "overlay-wide",
+    onDismiss: () => {
+      createOverlay = null;
+      if (wizardCleanup) wizardCleanup();
+    },
+  });
+  createOverlay = handle;
+  wizardCleanup = renderWizard(ctx, handle.sheet, {
+    onClose: () => handle.close(),
+    onCreated: () => {
+      handle.close();
+      // Land on the dashboard so the new card + "Setting up…" chip show.
+      if ((location.hash || "#/") !== "#/") location.hash = "#/";
+      else renderRoute();
+    },
+  });
+  registerOverlayClose(handle.close);
+  const first = handle.sheet.querySelector("button, input, select, a[href]");
+  if (first) first.focus();
+  else handle.sheet.focus();
 }
 
 function initNewSandbox() {
   const button = document.getElementById("new-sandbox");
   if (button) button.addEventListener("click", openCreateOverlay);
+  window.addEventListener("asb:create-sandbox", openCreateOverlay);
 }
 
 /* -------------------------------- boot --------------------------------- */

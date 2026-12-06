@@ -1,4 +1,6 @@
-/* wizard.js — the five-step create wizard at #/new (Plan C Task 4).
+/* wizard.js — the five-step create wizard (Plan C Task 4; Task 4 of the UI
+   redesign renders it in the create overlay — a panel over the current page —
+   rather than as a full-page #/new route).
 
    Steps per mockup digest §Wizard (wizard-v6-agentcopy.html +
    wizard-v8-step5.html are ground truth): Name → Assistant → Internet →
@@ -95,9 +97,20 @@ function nameProblem(name) {
   return "";
 }
 
-export function renderWizard(ctx) {
-  const view = document.getElementById("view");
-  clear(view);
+export function renderWizard(ctx, root, hooks = {}) {
+  // root is the node the wizard owns and re-renders into: the create
+  // overlay's sheet (Task 4), floating over the current page. With no root
+  // it falls back to a panel in #view.
+  let panel;
+  if (root) {
+    panel = root;
+    clear(panel);
+  } else {
+    const view = document.getElementById("view");
+    clear(view);
+    panel = el("section", "panel panel-wide");
+    view.appendChild(panel);
+  }
 
   let alive = true; // route-epoch guard: late SSE/fetch arrivals die with the view
   let phase = "wizard"; // "wizard" | "progress"
@@ -143,8 +156,17 @@ export function renderWizard(ctx) {
     closeJobSources();
   }
 
-  const panel = el("section", "panel panel-wide");
-  view.appendChild(panel);
+  // Leave the wizard: onClose dismisses (stay where we were); onCreated
+  // dismisses and lands on the dashboard. The overlay wires both; with no
+  // hooks the legacy #view form navigates as before.
+  function closeWizard() {
+    if (hooks.onClose) hooks.onClose();
+    else location.hash = "#/";
+  }
+  function createdWizard() {
+    if (hooks.onCreated) hooks.onCreated();
+    else location.hash = "#/";
+  }
 
   function setError(text) {
     if (!errorNode) return;
@@ -450,7 +472,7 @@ export function renderWizard(ctx) {
     const back = el("button", "btn btn-outline", step === 0 ? "Cancel" : "Back");
     back.type = "button";
     back.addEventListener("click", () => {
-      if (step === 0) { location.hash = "#/"; return; }
+      if (step === 0) { closeWizard(); return; }
       step -= 1;
       renderStep();
     });
@@ -655,8 +677,9 @@ export function renderWizard(ctx) {
       progressNodes = null;
       renderStep();
     });
-    const dash = el("a", "btn btn-outline", "Open dashboard");
-    dash.href = "#/";
+    const dash = el("button", "btn btn-outline", "Open dashboard");
+    dash.type = "button";
+    dash.addEventListener("click", () => createdWizard());
     progressNodes.actions.appendChild(again);
     progressNodes.actions.appendChild(dash);
   }
@@ -673,7 +696,7 @@ export function renderWizard(ctx) {
       // has and its own belt recovers on the next navigation.
     }
     if (!alive) return;
-    location.hash = "#/"; // router runs our cleanup right after
+    createdWizard(); // overlay: dismiss + land on the dashboard; legacy: navigate
   }
 
   renderStep();

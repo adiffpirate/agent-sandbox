@@ -1059,6 +1059,12 @@ func navVisibilityExpr() string {
 	return `(function(){function v(id){var e=document.getElementById(id);return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';}return v('topnav')+'/'+v('new-sandbox');})()`
 }
 
+// overlayOpen reports whether the create overlay's backdrop is in the DOM —
+// the single source of truth for "the wizard is floating over the page".
+func (b *browserTab) overlayOpen() bool {
+	return fmt.Sprint(b.js(`all('.overlay-backdrop').length`)) != "0"
+}
+
 // TestServerChromeAndDialogs (e) pins the surfaces (a)-(d) never opened:
 // the shell's digest chip and header nav, the server page's card census
 // (seven cards in render order), the System image card's built line and
@@ -1112,6 +1118,39 @@ func TestServerChromeAndDialogs(t *testing.T) {
 		t.Fatalf("auth-aware chrome hid nav or New sandbox for a signed-in visitor (topnav/new-sandbox: %s)", got)
 	}
 	tab.shot("e01-dashboard-chrome")
+
+	// The create overlay (Task 4) — the headline moment, pinned VM-free. It
+	// opens a dialog sheet over the CURRENT page (the dashboard stays behind
+	// it), steps without navigating, closes on Cancel and on Escape, and —
+	// the load-bearing cleanup contract (Review Focus #1) — is dismissed by a
+	// route change so a half-finished wizard can never float over another
+	// screen.
+	tab.clickText("button", "New sandbox", "e-open-overlay")
+	if !tab.overlayOpen() {
+		t.Fatal("the create overlay did not open from the topbar action")
+	}
+	tab.wantText("Step 1 of 5 — Name", "e-overlay-step1")
+	tab.shot("e05-overlay-open")
+	tab.clickText("button", "Cancel", "e-overlay-cancel")
+	if tab.overlayOpen() {
+		t.Fatal("the create overlay did not close on Cancel at step 1")
+	}
+	// Step through without a VM, then dismiss with Escape.
+	tab.clickText("button", "New sandbox", "e-overlay-reopen")
+	tab.setField("Sandbox name", "overlay-probe")
+	tab.clickText("button", "Next", "e-overlay-next")
+	tab.wantText("Step 2 of 5 — Pick your assistant", "e-overlay-step2")
+	tab.js(`(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return 'OK';})()`)
+	if tab.overlayOpen() {
+		t.Fatal("the create overlay did not close on Escape")
+	}
+	// Cleanup contract: a route change dismisses an open overlay.
+	tab.clickText("button", "New sandbox", "e-overlay-reopen2")
+	tab.clickText("a", "Sandboxes", "e-overlay-nav-away")
+	tab.wantText("No sandboxes yet.", "e-overlay-back-dashboard")
+	if tab.overlayOpen() {
+		t.Fatal("the create overlay survived a route change (cleanup contract broken)")
+	}
 
 	tab.clickText("a", "Settings", "e-nav-server")
 	tab.wantTextTimeout("System image", "e-server-page", 30*time.Second)

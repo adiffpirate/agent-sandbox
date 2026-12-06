@@ -101,6 +101,55 @@ export function openModal({ title, body, actions = [], variant = "" } = {}) {
   return handle;
 }
 
+/* ------------------------------- overlay -------------------------------- */
+/* openOverlay is the create wizard's home: a panel over the CURRENT page with
+   a semi-transparent backdrop (the headline moment). Unlike openModal (small
+   confirms; the caller supplies body nodes), the overlay hands back its sheet
+   so a caller can render a whole interactive flow into it, and it owns the
+   dismissal contract: Esc, a backdrop press, and the returned close() each run
+   onDismiss exactly once. The shell (app.js) registers close() so a route
+   change or a 401 dismisses it too — a half-finished wizard can never float
+   over another screen. Focus returns to the opener on close. XSS rule:
+   callers build every node with el()/textContent. */
+
+let overlaySeq = 0;
+
+export function openOverlay({ label, className = "", onDismiss } = {}) {
+  const previous = document.activeElement;
+  const backdrop = el("div", "overlay-backdrop");
+  const sheet = el("div", "overlay-sheet" + (className ? " " + className : ""));
+  sheet.setAttribute("role", "dialog");
+  sheet.setAttribute("aria-modal", "true");
+  sheet.setAttribute("aria-label", label);
+  sheet.tabIndex = -1;
+  backdrop.appendChild(sheet);
+
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKeydown, true);
+    backdrop.remove();
+    if (onDismiss) onDismiss();
+    if (previous && previous.isConnected && typeof previous.focus === "function") {
+      previous.focus();
+    }
+  }
+  function onKeydown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  }
+  backdrop.addEventListener("mousedown", (event) => {
+    if (event.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKeydown, true);
+  document.body.appendChild(backdrop);
+
+  return { sheet, backdrop, close };
+}
+
 /* toast is the panel's quiet bottom-left line (the .toast CSS): role=status,
    auto-dismiss, click-to-dismiss. It lives on <body>, outside any view, so
    route navigation cannot orphan it — its own timer reaps it. Views must
