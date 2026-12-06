@@ -69,9 +69,9 @@
   /* card variants — paper notes: fixed hues light and dark, defined here only
      and never redefined in the dark blocks (pinned). */
   --amber-border: #e2c98a; --amber-bg: #fdf8ec; --amber-tile: #f3e6c4;
-  --amber-title: #8a6d1d; --amber-desc: #a08a4d; --amber-outline: #8a6d1d;
+  --amber-title: #8a6d1d; --amber-desc: #7d6530; --amber-outline: #8a6d1d;
   --red-border: #e0b4b4; --red-bg: #fdf6f6; --red-tile: #f6e3e3;
-  --red-title: #AA3333; --red-desc: #AA6666; --red-outline: #AA3333;
+  --red-title: #AA3333; --red-desc: #9c5c5c; --red-outline: #AA3333;
 
   --log-bg: #15120D; --log-ink: #8FE08F;
   --progress-track: #E7E3D9;
@@ -325,8 +325,9 @@ a.chip:hover { border-color: var(--muted); }
 .status-dot.is-stopped { border: 1.5px solid var(--status-stopped); background: transparent; }
 
 /* ------------------------------- log tail ------------------------------ */
-/* The one legitimate --font-mono home: raw server output is genuinely
-   monospaced. Dark terminal block, kept out of the warm chrome on purpose. */
+/* The legitimate --font-mono homes: raw server output (this block) and the
+   explicitly revealed password (.mono-value) are genuinely monospaced data.
+   Dark terminal block, kept out of the warm chrome on purpose. */
 .log-block {
   background: var(--log-bg); color: var(--log-ink);
   font-family: var(--font-mono); font-size: 12px;
@@ -420,7 +421,7 @@ input[type="password"], input[type="text"], select {
   border: 1px solid var(--line); border-radius: var(--btn-radius);
   transition: border-color 0.15s ease;
 }
-input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); outline: none; }
+input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); }
 .actions { display: flex; gap: 8px; margin-top: 6px; }
 .error-line { color: var(--danger); font-size: 13px; margin-top: 10px; }
 
@@ -619,7 +620,7 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
   cursor: pointer; text-align: left; word-break: break-all;
 }
 .name-btn:hover { text-decoration: underline; }
-.file-size { font-family: var(--font-mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.file-size { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .file-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .file-actions { display: flex; gap: 6px; margin-left: auto; }
 .btn-sm { padding: 6px 12px; font-size: 12px; }
@@ -669,7 +670,7 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 }
 .detail-row:last-of-type { border-bottom: 0; }
 .detail-name { font-weight: 600; }
-.detail-state { font-family: var(--font-mono); font-size: 12px; }
+.detail-state { font-size: 12px; font-weight: 600; }
 .detail-state.is-ok { color: var(--status-live); }
 .detail-state.is-bad { color: var(--danger); }
 .detail-help { flex: 1 1 100%; color: var(--muted); font-size: 12px; }
@@ -713,7 +714,9 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
   .btn { min-height: 42px; }
   .btn-sm { min-height: 38px; }
   .icon-btn { min-width: 40px; min-height: 40px; }
-  .nav-link { padding: 8px 10px; }
+  .nav-link { padding: 8px 10px; min-height: 44px; display: inline-flex; align-items: center; }
+  .back-link { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  .chip-x { min-width: 32px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; }
 }
 
 /* ------------------------------- motion -------------------------------- */

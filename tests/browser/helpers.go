@@ -844,6 +844,9 @@ func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserT
 			}()
 		}
 	})
+	// A true-desktop default viewport so the evidence shots show the panel at
+	// the width the owner reviews it at; the phone scenario overrides this.
+	b.setViewport(1280, 800)
 	return b
 }
 

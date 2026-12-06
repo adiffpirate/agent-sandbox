@@ -410,7 +410,9 @@ export function renderServer(ctx) {
     const body = el("div", "card-row-body");
     body.appendChild(el("span", "card-title", title));
     const descNode = el("span", "card-desc" + (descClass ? " " + descClass : ""), desc);
-    body.appendChild(descNode);
+    // An empty desc (e.g. the absent-golden branch, whose whole message lives
+    // in `extra`) must not leave a blank flex row.
+    if (desc) body.appendChild(descNode);
     if (chips) body.appendChild(chips);
     if (extra) body.appendChild(extra);
     card.appendChild(body);
@@ -459,8 +461,10 @@ export function renderServer(ctx) {
     return mgmtCard({
       icon: "cpu",
       title: "System image",
+      // Absent golden: desc stays empty — the full honest sentence (and build
+      // time) in `extra` is the only line, so the opener isn't said twice.
       desc: built ? parts.join(" \u00b7 ")
-        : goldenState.present ? "System image present \u2014 its build record could not be read." : "No system image yet.",
+        : goldenState.present ? "System image present \u2014 its build record could not be read." : "",
       dot: doneDot(!!goldenState.present),
       extra,
       actions: [actionButton("Rebuild", () => rebuildDialog(), serverJobRunning())],

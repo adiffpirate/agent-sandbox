@@ -30,20 +30,26 @@ rewrite, or fix lands with its browser pin AND its map line.
 
 Pinned by scenario:
 - (a) cold daemon → sign-in form → first-run setup → model endpoint vs stub → passphrase → checklist honesty
-- (b) 5-step wizard (XSS name refusal, live model select, web-browse pill), create job, mid-job RELOAD, Running card (clean status dot+word, no mono meta)
+- (b) 5-step wizard (XSS name refusal, live model select, web-browse pill), create job, mid-job RELOAD, Running card (clean status word)
 - (c) sandbox page: everyday cards grouped apart from a visually separated danger group (Stop/Reset/Delete), clean Running/Stopped status, Restart/Stop/Start verbs + state strips, password Reveal/Hide, file upload/list/download/delete incl. the XSS-named file, logs panel visible + Refresh request proof, Add-ons card line + modal, Internet modal tile default + site-chip walk, web-off toggle bounce
 - (d) dashboard header "Your sandboxes" + empty state, web browse card branches, model Test/Change modal (prefill, never-read-back key, two-step arm), passphrase round trip + session survival, theme auto→light→dark persistence, About dev honesty
-- (e) shell chrome (digest, nav, auth-aware hide/show), create overlay (opens as a panel over the current page, steps, Cancel, Escape, and the route-change cleanup contract), phone-viewport chrome (nav + primary action reachable, no horizontal overflow), server card census in order, golden Built/Rebuild affordances, Docker card branches + Manage dialog refusal pin, Health line + Details dialog + Closes verified
+- (e) shell chrome (digest, nav, auth-aware hide/show), create overlay (opens as a panel over the current page, steps, Cancel, Escape, ghost-tile door, and the route-change cleanup contract), 401 re-hides the auth-aware chrome, phone-viewport chrome (nav + primary action reachable, no horizontal overflow) + phone create overlay, empty dashboard's absent-golden Settings pointer, server card census in order, golden Built/Rebuild affordances, Docker card branches + Manage dialog refusal pin, Health line + Details dialog + Closes verified
 
 Known gaps — open work, each needs a scenario pin before its surface is
-"done": wizard option-copy per field (assistant tile descriptions,
-internet-mode radio copy, sizing copy); the sandbox-page log tab labels
-(boot console · proxy · registry · network) rendering non-empty; the
-update flow on a NON-dev stamped build (Check → latest verdict → install
-confirm) — needs a versioned fixture; wrong-passphrase sign-in refusal
-and expired-session recovery; the "Open assistant" affordance (external
-target — the air-gap rule pins only that its href names the sandbox
-host, never that the link is followed).
+"done": the VM-bound sandbox-page modals for Assistant, Reset and
+Delete-sandbox are unpinned (Delete's folder question is the most dangerous
+copy in the app and wants a pin first); also unpinned: the password/Address
+Copy verbs, the stopped-box "applies at the next start" toast, the "Sandbox
+not found." redirect, the wizard Back verb and its create-failure block,
+files folder-browsing, the logs sibling link and tab switching, the
+first-run Save refusal, the active-nav marker, the Rebuild dialog body, and
+overlay backdrop-click dismissal; wizard option-copy not yet pinned (Hermes
+tile desc, the three internet-mode description lines, the Large tile,
+Folder-writes labels); the sandbox-page log tab labels rendering non-empty;
+the update flow on a NON-dev stamped build (Check → latest verdict → install
+confirm) — needs a versioned fixture; wrong-passphrase sign-in refusal; the
+"Open assistant" affordance (external target — the air-gap rule pins only
+that its href names the sandbox host, never that the link is followed).
 
 Order matters: **(b) and (c) share one fixture in one process** — run the
 whole suite unfiltered (no `-run` that drops (b)). (a) and (d) are VM-free by
@@ -52,7 +58,7 @@ construction (they never seed a golden image and never post a VM verb).
 Cross-cutting pins every tab enforces: the **air-gap rule** (every http(s)
 request the page made must hit the panel's own host:port) and the **JS-dialog
 tripwire** (any `alert()`/`prompt()` firing fails the scenario — that is the
-XSS pin's teeth — asserted in ALL four scenarios, not just (c)).
+XSS pin's teeth — asserted in all five scenarios, not just (c)).
 Request-audit pins too: the logs Refresh proof in (c) demands a second
 `GET .../logs` within 3 s of the button click. Every step writes a
 screenshot `NN-<slug>.png` into `$ASB_SHOTS_DIR/<runid>/` (runid = UTC

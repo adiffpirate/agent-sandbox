@@ -112,8 +112,6 @@ export function openModal({ title, body, actions = [], variant = "" } = {}) {
    over another screen. Focus returns to the opener on close. XSS rule:
    callers build every node with el()/textContent. */
 
-let overlaySeq = 0;
-
 export function openOverlay({ label, className = "", onDismiss } = {}) {
   const previous = document.activeElement;
   const backdrop = el("div", "overlay-backdrop");
@@ -139,6 +137,25 @@ export function openOverlay({ label, className = "", onDismiss } = {}) {
     if (event.key === "Escape") {
       event.preventDefault();
       close();
+      return;
+    }
+    if (event.key === "Tab") {
+      // Keep Tab inside the dialog: a keyboard user must never land on the
+      // page behind a modal overlay (aria-modal promises it).
+      const focusables = sheet.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === sheet)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     }
   }
   backdrop.addEventListener("mousedown", (event) => {

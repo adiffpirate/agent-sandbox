@@ -369,6 +369,12 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.wantTextTimeout("Stop sandbox", "c-sandbox-page", 30*time.Second)
 	tab.shot("c01-sandbox-page")
 
+	// The danger trio lives in its own separated group, never among the
+	// everyday cards (Task 5 grouping; the README map pins it).
+	if got := fmt.Sprint(tab.js(`all('.mgmt-danger .card-title').map(function(t){return norm(t.textContent);}).join('|')`)); got != "Stop sandbox|Reset to clean state|Delete sandbox" {
+		t.Fatalf("danger group = %q, want Stop|Reset|Delete separated from the everyday cards", got)
+	}
+
 	// The Add-ons card line names BOTH add-ons (sandbox.js desc form), and
 	// the web half is now a bare "on" — no label word, no catalog read to
 	// wait for; the timeout only covers the card's post-job re-render.
@@ -1103,6 +1109,10 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	}
 	tab.signInUI(pass)
 	tab.wantText("No sandboxes yet.", "e-empty-dashboard")
+	// The fixture has no golden image (first-run stays honestly absent-golden),
+	// so the empty dashboard must orient the visitor at Settings instead of
+	// leaving them to stall on the ghost tile.
+	tab.wantText("The server has no system image yet — build one in Settings first.", "e-empty-dashboard-golden-hint")
 	if txt := tab.jsStr(`norm(document.body.innerText)`); !strings.Contains(txt, "ready \u2014 0 sandboxes") {
 		t.Fatalf("digest chip missing; page text: %s", snippet(txt, 200))
 	}
@@ -1150,6 +1160,18 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.wantText("No sandboxes yet.", "e-overlay-back-dashboard")
 	if tab.overlayOpen() {
 		t.Fatal("the create overlay survived a route change (cleanup contract broken)")
+	}
+
+	// The dashboard ghost tile is a second door into the create overlay: it
+	// dispatches asb:create-sandbox and the shell listens (dashboard.js can't
+	// import app.js). Pin the wiring so the tile can never go dead.
+	tab.clickText("button", "+ New sandbox", "e-ghost-open")
+	if !tab.overlayOpen() {
+		t.Fatal("the dashboard ghost tile did not open the create overlay")
+	}
+	tab.clickText("button", "Cancel", "e-ghost-cancel")
+	if tab.overlayOpen() {
+		t.Fatal("the create overlay did not close from the ghost-tile flow")
 	}
 
 	tab.clickText("a", "Settings", "e-nav-server")
@@ -1239,6 +1261,21 @@ func TestServerChromeAndDialogs(t *testing.T) {
 		t.Fatalf("phone viewport overflows horizontally by %s px", over)
 	}
 	tab.shot("e07-phone")
+
+	// The create overlay on a phone: near-fullscreen, still usable.
+	tab.clickText("button", "New sandbox", "e-phone-overlay-open")
+	tab.wantText("Step 1 of 5 — Name", "e-phone-overlay-step1")
+	tab.shot("e08-phone-overlay")
+	tab.clickText("button", "Cancel", "e-phone-overlay-cancel")
+
+	// A 401 mid-session must re-hide the auth-aware chrome (security review):
+	// the nav and the live primary action must not float over the sign-in
+	// screen the swap reveals.
+	tab.js(`(function(){window.dispatchEvent(new Event('asb:unauthorized'));return 'OK';})()`)
+	tab.wantText("Sign in", "e-401-signin")
+	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
+		t.Fatalf("after a 401 the chrome stayed visible (topnav/new-sandbox: %s)", got)
+	}
 
 	tab.checkAirGap()
 	tab.checkNoDialogs()

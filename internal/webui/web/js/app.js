@@ -324,6 +324,7 @@ let createOverlay = null;
 
 function openCreateOverlay() {
   if (createOverlay) return; // one create wizard at a time
+  if (!session) return; // signed out: no wizard over the sign-in screen
   let wizardCleanup = null;
   const handle = openOverlay({
     label: "Create a sandbox",
@@ -393,6 +394,11 @@ async function boot() {
 window.addEventListener("asb:unauthorized", () => {
   if (session === null) return;
   session = false;
+  // A 401 means the visitor is signed out: hide the auth-aware chrome too, or
+  // the nav and the live "New sandbox" action would float over the sign-in
+  // screen as fake affordances (and a same-hash click would never re-run
+  // renderRoute to hide them).
+  setChromeAuthed(false);
   const view = document.getElementById("view");
   if (view && !view.querySelector("input[type=password]")) {
     if (hadSession) ctx.note = "The session ended. Sign in again.";

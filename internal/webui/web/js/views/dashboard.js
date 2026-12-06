@@ -209,6 +209,13 @@ export function renderDashboard(ctx) {
       // Empty screens invite action (spec copy rule): one honest line and
       // one big dashed tile — no pitch, no feature tour.
       view.appendChild(el("p", "panel-note", "No sandboxes yet."));
+      // A fresh server has no system image to run a sandbox from — the one
+      // place a family member stalls. Orient them at Settings, only when the
+      // server truth says the image is genuinely absent (state.golden).
+      if (!(state.golden && state.golden.present)) {
+        view.appendChild(el("p", "panel-note",
+          "The server has no system image yet — build one in Settings first."));
+      }
     }
 
     const grid = el("div", "grid");
