@@ -253,6 +253,9 @@ main { padding: 24px 20px 40px; max-width: 1000px; margin: 0 auto; }
   box-shadow: var(--shadow-sm);
 }
 .card-title { font-weight: 600; font-size: 15px; }
+/* The checklist dot sits beside the title (not trailing the action buttons,
+   where a lone circle reads as a spinner): title and dot on one baseline. */
+.card-title-row { display: flex; align-items: center; gap: 8px; }
 .card-desc { color: var(--muted); font-size: 13px; }
 
 /* Amber card variant — recoverable caution (Stop). */
@@ -708,8 +711,21 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
   .wiz-inline { flex-direction: column; align-items: stretch; }
   .wiz-nav { flex-wrap: wrap; }
 
-  .overlay-backdrop { padding: 12px; }
-  .overlay-sheet { max-width: none; max-height: calc(100vh - 24px); padding: 18px; }
+  .overlay-backdrop { padding: 10px; }
+  /* Near-fullscreen on a phone (spec §Responsive): the sheet takes the width
+     and most of the height, so the wizard feels like it owns the screen
+     instead of a small floating card. It is a flex column so the wizard's
+     actions (.wiz-nav, its last child) pin to the bottom — a short step leaves
+     the buttons thumb-reachable rather than stranded mid-sheet. */
+  .overlay-sheet {
+    max-width: none;
+    min-height: calc(100vh - 96px);
+    max-height: calc(100vh - 20px);
+    padding: 20px 18px;
+    display: flex;
+    flex-direction: column;
+  }
+  .overlay-sheet .wiz-nav { margin-top: auto; }
 
   .btn { min-height: 42px; }
   .btn-sm { min-height: 38px; }

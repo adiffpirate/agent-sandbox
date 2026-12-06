@@ -141,14 +141,37 @@ export function openOverlay({ label, className = "", onDismiss } = {}) {
     }
     if (event.key === "Tab") {
       // Keep Tab inside the dialog: a keyboard user must never land on the
-      // page behind a modal overlay (aria-modal promises it).
-      const focusables = sheet.querySelectorAll(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
-      if (focusables.length === 0) return;
+      // page behind a modal overlay (aria-modal promises it). Only genuinely
+      // focusable nodes count — a[href] (NOT bare [href], which also matches
+      // non-focusable SVG <use href>), nothing disabled, nothing hidden (the
+      // job-progress phase hides the actions row, so offsetParent is null).
+      const focusables = Array.from(
+        sheet.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), ' +
+          'select:not([disabled]), textarea:not([disabled]), ' +
+          '[tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((node) => node.offsetParent !== null);
+      const active = document.activeElement;
+      if (focusables.length === 0) {
+        // Nothing to focus right now: hold focus on the dialog itself so Tab
+        // cannot drift behind the overlay until the step re-renders controls.
+        if (!sheet.contains(active)) {
+          event.preventDefault();
+          sheet.focus();
+        }
+        return;
+      }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
+      // Focus escaped behind the overlay (a step re-render replaced the
+      // focused node and focus fell to <body>): pull it back to the first
+      // control instead of letting the next Tab leave the dialog.
+      if (!sheet.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
       if (event.shiftKey && (active === first || active === sheet)) {
         event.preventDefault();
         last.focus();

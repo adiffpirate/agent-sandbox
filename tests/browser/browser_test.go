@@ -1140,6 +1140,7 @@ func TestServerChromeAndDialogs(t *testing.T) {
 		t.Fatal("the create overlay did not open from the topbar action")
 	}
 	tab.wantText("Step 1 of 5 — Name", "e-overlay-step1")
+	tab.settle(1500 * time.Millisecond) // let the entrance rise/fade finish so the shot isn't mid-fade
 	tab.shot("e05-overlay-open")
 	tab.clickText("button", "Cancel", "e-overlay-cancel")
 	if tab.overlayOpen() {
@@ -1265,6 +1266,7 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	// The create overlay on a phone: near-fullscreen, still usable.
 	tab.clickText("button", "New sandbox", "e-phone-overlay-open")
 	tab.wantText("Step 1 of 5 — Name", "e-phone-overlay-step1")
+	tab.settle(1500 * time.Millisecond)
 	tab.shot("e08-phone-overlay")
 	tab.clickText("button", "Cancel", "e-phone-overlay-cancel")
 

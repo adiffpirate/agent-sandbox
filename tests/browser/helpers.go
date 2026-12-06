@@ -1063,6 +1063,24 @@ func (b *browserTab) wantAbsent(needle, slug string, timeout time.Duration) {
 	}
 }
 
+// settle waits for in-flight animations (the overlay's entrance rise/fade, a
+// job chip's transitions) to finish before an evidence shot, so a screenshot
+// never catches a panel mid-fade and reads as a rendering bug. It polls
+// document.getAnimations() for any still-running animation and gives up after
+// cap, so a perpetually-running animation can never hang a scenario. Under
+// prefers-reduced-motion there are no animations and this returns at once.
+func (b *browserTab) settle(cap time.Duration) {
+	b.t.Helper()
+	deadline := time.Now().Add(cap)
+	for {
+		n := b.jsStr(`(function(){try{return String(document.getAnimations().filter(function(a){return a.playState==='running';}).length);}catch(e){return '0';}})()`)
+		if n == "0" || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+}
+
 // shot captures the viewport as NN-<slug>.png. It NEVER fatals: evidence
 // gathering must not change the verdict of the step it documents.
 func (b *browserTab) shot(slug string) string {

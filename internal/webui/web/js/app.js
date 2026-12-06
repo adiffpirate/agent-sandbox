@@ -136,8 +136,9 @@ function setChromeAuthed(authed) {
   if (newBtn) newBtn.style.display = authed ? "" : "none";
 }
 
-/* Mark the nav link for the current destination. Sandbox pages (#/s/…) and
-   the create route (#/new) belong to "Sandboxes"; #/server is "Settings". */
+/* Mark the nav link for the current destination. Sandbox pages (#/s/…) belong
+   to "Sandboxes"; #/server is "Settings". (Create is no longer a route — it is
+   the overlay over the current page — so it lights no nav link of its own.) */
 function updateActiveNav() {
   const hash = location.hash || "#/";
   const links = document.querySelectorAll("#topnav .nav-link");
@@ -328,13 +329,16 @@ function openCreateOverlay() {
   let wizardCleanup = null;
   const handle = openOverlay({
     label: "Create a sandbox",
-    className: "overlay-wide",
     onDismiss: () => {
       createOverlay = null;
       if (wizardCleanup) wizardCleanup();
     },
   });
   createOverlay = handle;
+  // Register the dismiss BEFORE rendering: if renderWizard ever throws
+  // synchronously, the overlay is already open and a route change / 401 must
+  // still be able to dismiss it (and clear the createOverlay guard).
+  registerOverlayClose(handle.close);
   wizardCleanup = renderWizard(ctx, handle.sheet, {
     onClose: () => handle.close(),
     onCreated: () => {
@@ -344,7 +348,6 @@ function openCreateOverlay() {
       else renderRoute();
     },
   });
-  registerOverlayClose(handle.close);
   const first = handle.sheet.querySelector("button, input, select, a[href]");
   if (first) first.focus();
   else handle.sheet.focus();

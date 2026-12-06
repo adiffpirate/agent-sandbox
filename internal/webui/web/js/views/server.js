@@ -408,7 +408,13 @@ export function renderServer(ctx) {
     tile.appendChild(svgIcon(icon));
     card.appendChild(tile);
     const body = el("div", "card-row-body");
-    body.appendChild(el("span", "card-title", title));
+    // The checklist dot rides next to the title, not trailing the action
+    // buttons — a lone circle after a button reads as a loading spinner, and
+    // next to the title it clearly marks THIS card's configured/not-yet state.
+    const titleRow = el("div", "card-title-row");
+    titleRow.appendChild(el("span", "card-title", title));
+    if (dot) titleRow.appendChild(el("span", "status-dot " + dot));
+    body.appendChild(titleRow);
     const descNode = el("span", "card-desc" + (descClass ? " " + descClass : ""), desc);
     // An empty desc (e.g. the absent-golden branch, whose whole message lives
     // in `extra`) must not leave a blank flex row.
@@ -417,7 +423,6 @@ export function renderServer(ctx) {
     if (extra) body.appendChild(extra);
     card.appendChild(body);
     for (const action of actions) card.appendChild(action);
-    if (dot) card.appendChild(el("span", "status-dot " + dot));
     return { card, descNode };
   }
 

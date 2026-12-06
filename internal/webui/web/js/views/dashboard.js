@@ -211,10 +211,17 @@ export function renderDashboard(ctx) {
       view.appendChild(el("p", "panel-note", "No sandboxes yet."));
       // A fresh server has no system image to run a sandbox from — the one
       // place a family member stalls. Orient them at Settings, only when the
-      // server truth says the image is genuinely absent (state.golden).
+      // server truth says the image is genuinely absent (state.golden), and
+      // make "Settings" a link so the sentence that names the fix leads there.
       if (!(state.golden && state.golden.present)) {
-        view.appendChild(el("p", "panel-note",
-          "The server has no system image yet — build one in Settings first."));
+        const hint = el("p", "panel-note");
+        hint.appendChild(document.createTextNode(
+          "The server has no system image yet — build one in "));
+        const settings = el("a", null, "Settings");
+        settings.href = "#/server";
+        hint.appendChild(settings);
+        hint.appendChild(document.createTextNode(" first."));
+        view.appendChild(hint);
       }
     }
 
