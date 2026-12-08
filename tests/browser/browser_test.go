@@ -1109,10 +1109,18 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	}
 	tab.signInUI(pass)
 	tab.wantText("No sandboxes yet.", "e-empty-dashboard")
-	// The fixture has no golden image (first-run stays honestly absent-golden),
-	// so the empty dashboard must orient the visitor at Settings instead of
-	// leaving them to stall on the ghost tile.
-	tab.wantText("The server has no system image yet — build one in Settings first.", "e-empty-dashboard-golden-hint")
+	// The empty dashboard's absent-golden guidance (m6): shown only when the
+	// server truly has no system image. (e) seeds a golden exactly when
+	// ASB_GOLDEN_FROM is set (see above), so the hint must APPEAR when that
+	// env is unset and stay ABSENT when it is set — the same gate the
+	// Built-line check further down uses. Asserting it unconditionally would
+	// wrongly demand a hint on a server that does have an image.
+	const goldenHint = "The server has no system image yet — build one in Settings first."
+	if os.Getenv("ASB_GOLDEN_FROM") == "" {
+		tab.wantText(goldenHint, "e-empty-dashboard-golden-hint")
+	} else {
+		tab.wantAbsent(goldenHint, "e-empty-dashboard-golden-hint-absent", 5*time.Second)
+	}
 	if txt := tab.jsStr(`norm(document.body.innerText)`); !strings.Contains(txt, "ready \u2014 0 sandboxes") {
 		t.Fatalf("digest chip missing; page text: %s", snippet(txt, 200))
 	}
