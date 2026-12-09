@@ -52,14 +52,28 @@ func ReadHermesBuildInfo(r Runner) (agentPython, agentDir string, err error) {
 // hermes_config_patch_text plus this daemon's web browse block. It updates
 // the baked config.yaml in place: model routing points at the in-VM LLM
 // proxy and the built-in memory stores are switched on. The web block is
-// owned by the daemon: webOn sets web.backend, web.search_backend and
-// web.extract_backend to this appliance's own plugin id (per-capability keys
-// plus the shared one, so any hermes read path sees it) and adds that id to
-// the plugins.enabled allow-list hermes requires to load a user plugin at
-// all; webOff pops exactly those three web keys, the web block itself once it
-// has gone empty (including a dangling empty or null block), and the id from
-// plugins.enabled — every other key, and every other enabled plugin, stays
-// exactly where the user put it.
+// owned by the daemon in BOTH add-on states, and the single-tool era keeps
+// it that way:
+//
+//   - The four owned web keys (backend, search_backend, extract_backend and
+//     keyless_fallback) are popped whether the add-on is on or off (an older
+//     boot's rows would otherwise linger).
+//   - webOn sets web.keyless_fallback: false: at the pinned v0.23.5 the
+//     keyless free tier (anonymous parallel/exa tiers) is what lights
+//     hermes' built-in web_search/web_extract up on a keyless guest, and on
+//     an appliance sandbox those built-ins can only ever fail (no guest
+//     egress) or bypass the pipe — the decoy this era removes. With the tier
+//     off and no provider registered, check_web_api_key is False and both
+//     built-ins stay dark; the plugin's override then makes the appliance's
+//     one web tool the only web surface the model sees.
+//   - The plugin's own opt-ins live under plugins: webOn appends the plugin
+//     id to plugins.enabled (that is what loads the plugin at all) and sets
+//     plugins.entries.<id>.allow_tool_override: true (the override of the
+//     built-in web_search name needs it; register_tool fail-closes without
+//     it). webOff removes exactly that row and the id.
+//
+// Every other key, and every other enabled plugin, stays exactly where the
+// user put it.
 func HermesConfigPatchPy(model string, webOn bool) string {
 	// Both the plugin id and the off sentinel land in the python source as
 	// JSON string literals: json.Marshal supplies the quotes and every
@@ -95,12 +109,18 @@ mem.setdefault("memory_enabled", True)
 mem.setdefault("user_profile_enabled", True)
 web = %s
 plugin = %s
+owned = ("backend", "search_backend", "extract_backend", "keyless_fallback")
+web_cfg = cfg.get("web")
+if isinstance(web_cfg, dict):
+    for key in owned:
+        web_cfg.pop(key, None)
 if web:
-    web_cfg = cfg.get("web")
-    if not isinstance(web_cfg, dict):
-        web_cfg = cfg["web"] = {}
-    web_cfg.update({"backend": web, "search_backend": web,
-                    "extract_backend": web})
+    if isinstance(web_cfg, dict):
+        web_cfg["keyless_fallback"] = False
+    elif web_cfg is None:
+        web_cfg = cfg["web"] = {"keyless_fallback": False}
+    # a malformed scalar web block is left alone (ownership precision): the
+    # owned keys are absent from it either way
     plugins = cfg.get("plugins")
     if not isinstance(plugins, dict):
         plugins = cfg["plugins"] = {}
@@ -109,18 +129,26 @@ if web:
         enabled = plugins["enabled"] = []
     if web not in enabled:
         enabled.append(web)
+    entries = plugins.get("entries")
+    if not isinstance(entries, dict):
+        entries = plugins["entries"] = {}
+    row = entries.get(web)
+    if not isinstance(row, dict):
+        row = entries[web] = {}
+    row["allow_tool_override"] = True
 else:
-    web_cfg = cfg.get("web")
-    if isinstance(web_cfg, dict):
-        for owned in ("backend", "search_backend", "extract_backend"):
-            web_cfg.pop(owned, None)
-    if web_cfg is None or web_cfg == {}:
-        cfg.pop("web", None)
     plugins = cfg.get("plugins")
     if isinstance(plugins, dict):
         enabled = plugins.get("enabled")
         if isinstance(enabled, list):
             plugins["enabled"] = [one for one in enabled if one != plugin]
+        entries = plugins.get("entries")
+        if isinstance(entries, dict):
+            entries.pop(plugin, None)
+            if not entries:
+                plugins.pop("entries", None)
+if web_cfg is None or web_cfg == {}:
+    cfg.pop("web", None)
 yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
 `, model, string(web), string(plugin))
 }
@@ -183,13 +211,15 @@ WantedBy=multi-user.target
 `, agentPython)
 }
 
-// The asb web backend, as the boot installs it. Hermes discovers a user
+// The asb web plugin, as the boot installs it. Hermes discovers a user
 // plugin as a flat directory holding plugin.yaml plus __init__.py
-// (hermes_cli/plugins_loader.py loads that ONE file as hermes_plugins.<dir>),
-// opts it in through the plugins.enabled allow-list, and routes to it by
-// web.search_backend / web.extract_backend / web.backend — so the daemon
-// writes the two files, patches those keys, and removes the whole directory
-// when the add-on is off.
+// (hermes_cli/plugins_loader.py loads that ONE file as hermes_plugins.<dir>)
+// and opts it in through the plugins.enabled allow-list; the daemon writes
+// the two files plus the config.yaml opt-in rows and removes the whole
+// directory when the add-on is off. The single-tool era routes through no
+// provider: the plugin overrides the built-in web_search tool name with the
+// appliance's own handler (the override opt-in row lives in the config
+// patch), so the model's one DIRECT web tool is the pipe.
 const (
 	hermesPluginName   = "asb"
 	hermesPluginDir    = "/home/agent/.hermes/plugins/asb"
@@ -206,52 +236,79 @@ const (
 const webPipeURLEnvText = webPipeURLEnvName + "=" + webPipeGuestURL + `\n`
 
 // HermesAsbPluginYAML is the plugin.yaml of the flat user plugin: kind
-// backend plus hermes' own web backend declaration, no dependencies to
-// install (the plugin below is stdlib-only).
+// backend, stdlib-only, no dependencies. The single-tool era declares NO
+// provides_web_providers row: the plugin registers no WebSearchProvider any
+// more (a registered provider is what lights hermes' built-in web_search /
+// web_extract up, and the built-in extractor's URL guard fail-closes on a
+// sandbox without full internet), so the honest manifest declares nothing.
+// The field is pure metadata at v0.23.5 (no runtime consumer outside the
+// manifest parser), so dropping it changes no load behaviour.
 const HermesAsbPluginYAML = `name: asb
-version: 1.0.0
-description: "AgentSandbox web pipe — search + page read via the appliance's SearXNG/reader services."
+version: 2.0.0
+description: "AgentSandbox web pipe — one web tool (search + page read) via the appliance's SearXNG/reader services."
 author: agent-sandbox
 kind: backend
-provides_web_providers:
-  - asb
 `
 
-// HermesAsbPluginPy is the plugin's __init__.py: the provider class lives in
-// THIS file, because the loader imports one file per plugin directory
+// HermesAsbPluginPy is the plugin's __init__.py: the tool lives in THIS
+// file, because the loader imports one file per plugin directory
 // (hermes_plugins.<dir> from __init__.py) and a second module would be an
 // import that has to resolve across the loader's namespace — the single-file
 // shape removes that gamble.
 //
-// The class implements the pinned v0.23.5 WebSearchProvider ABC (abstract
-// name/is_available, supports_extract must be overridden to True, search
-// answers {"success","data":{"web":[titled rows]}}, extract answers one row
-// per URL with an "error" key on failure). The wire shapes are copied here on
-// purpose: importing plugins.web._common would tie an appliance-owned file to
-// hermes' bundle internals.
-const HermesAsbPluginPy = `"""asb: the agent-sandbox web pipe as this Hermes' web backend.
+// ONE tool, the whole web surface, under the built-in web_search name:
+// query searches, url reads a page a search returned — the same one-tool
+// flow the OpenCode helper exposes, so both agents teach the model the
+// identical story. The name is the built-in's on purpose: at the pinned
+// v0.23.5 a plugin tool in a non-GUI toolset lands in the DEFERRED catalog
+// (tool_search before use) while the built-ins are core and always direct,
+// so a deferred appliance tool loses to the decoys every time. Overriding
+// the built-in name (the daemon's config patch grants the opt-in row and
+// turns the keyless cloud tier off, which is what otherwise lights the
+// built-ins up on a keyless guest) makes the appliance handler the one
+// DIRECT web tool; the built-in web_extract stays dark with the gate False,
+// and its fail-closing URL guard (async_is_safe_url — "Blocked: URL targets
+// a private or internal network address", found live by the real-model
+// smoke) never enters the picture. Deliberately NOT a WebSearchProvider: a
+// registered provider is what lights the built-ins up (check_web_api_key
+// probes it).
+//
+// Stdlib only, and no hermes-internal imports either: the plugin loads from
+// its own file, so it imports nowhere but the standard library (the e2e can
+// drive it directly) and cannot break with a bundle refactor. The pipe's
+// wire shapes are self-contained copies on purpose: importing bundle
+// internals would tie an appliance-owned file to a third party's module
+// graph. Authorization stays 100% server-side — the pipe decides every fetch
+// (§6 admission), and this plugin holds no URL guard of its own.
+const HermesAsbPluginPy = `"""asb: the agent-sandbox web pipe as this Hermes' one web tool.
 
-One backend, both capabilities. web_search goes to the appliance's own pipe
-(GET /search, answered by this sandbox's SearXNG); a page read goes to the
-same pipe (POST /fetch), which admits the URL first — the guest holds no URL
-guard of its own. Stdlib only: the pipe, not this plugin, decides what may be
-fetched.
+One tool, the whole flow: pass query to search, pass url to read a page a
+search returned — search first, then read, and the appliance only reads pages
+its own searches returned. Both legs go to the appliance's own web pipe (the
+pinned in-guest endpoint below); the pipe runs the search, then admits or
+refuses every page read, so this plugin holds no provider, no key and no URL
+guard. The tool takes the built-in web_search name on purpose (override): a
+plugin tool in a non-GUI toolset would otherwise sit in hermes' deferred
+catalog while the built-ins stay direct — the decoys win. The daemon's config
+patch grants the override opt-in and switches the keyless cloud tier off, so
+the built-ins stay dark and this is the model's one web tool.
+
+Stdlib only, no hermes-internal imports: the file loads on its own.
 
 Env: ASB_WEB_URL, the pinned in-guest endpoint of this sandbox's pipe. The
 boot writes it into ~/.hermes/.env; with no such line (a web-off boot) the
-backend reports itself unavailable and hermes never routes to it.
+tool hides itself (check_fn) and never reaches the model.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
-
-from agent.web_search_provider import WebSearchProvider, get_provider_env
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -261,60 +318,74 @@ FETCH_PATH = "/fetch"
 
 # The pipe caps one request (its tor->direct->wayback ladder) at 60 s; this
 # client gives up a little earlier so a stuck pipe lands as an honest error
-# row instead of a hung tool call.
+# text instead of a hung tool call.
 PIPE_TIMEOUT = 55
+
+MAX_TEXT = 200000
+
+# The one tool's contract, taught where the model reads it — the same text
+# the OpenCode helper carries, so both agents tell the model one story.
+TOOL_DESCRIPTION = (
+    "Search the web and read pages. This is the sandbox's one web tool, "
+    "and the flow is always: search first, then read. Step 1: pass query "
+    "(search terms) and you get numbered results of title, URL and "
+    "snippet. Step 2: pass url — the exact URL of a page one of your "
+    "searches returned — and you get that page's full text. The appliance "
+    "refuses to read any page your own searches did not return, so never "
+    "guess or retype a URL from memory, and never answer from memory."
+)
+
+QUERY_DESCRIPTION = (
+    "Search terms. Use this FIRST to find pages; the result lists numbered "
+    "titles, URLs and snippets."
+)
+
+URL_DESCRIPTION = (
+    "The exact http(s) URL of the page to read in full. Only URLs your own "
+    "searches returned can be read — copy the URL from a search result."
+)
+
+NO_INPUT_TEXT = (
+    "web_search needs one input: pass query (search terms) to search the "
+    "web, or url (the exact URL of a page a search returned) to read it. "
+    "Search first, then read."
+)
 
 
 def pipe_base() -> str:
     """The pipe endpoint, or "" when this Hermes was never booted with web.
 
-    It never raises: hermes calls is_available on every tools view, and the
-    config layer's secret-scope errors must read as "no endpoint configured"
-    (the same outcome as any provider whose key is missing), not as a crash in
-    a paint path.
+    Environment first, then the agent-owned ~/.hermes/.env the boot writes —
+    the same order hermes' own get_provider_env uses, restated in stdlib so
+    this file imports nowhere but the standard library. It never raises:
+    hermes calls check_fn on every tools view, and a missing file must read
+    as "no endpoint configured", not as a crash in a paint path.
     """
+    value = (os.environ.get(ENV_VAR) or "").strip()
+    if value:
+        return value.rstrip("/")
     try:
-        return get_provider_env(ENV_VAR).rstrip("/")
-    except Exception:
-        return ""
+        path = os.path.join(os.path.expanduser("~"), ".hermes", ".env")
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if line.startswith(ENV_VAR + "="):
+                    return line[len(ENV_VAR) + 1:].strip().rstrip("/")
+    except OSError:
+        pass
+    return ""
 
 
-# --- Wire shapes: self-contained copies of the bundle's _common helpers.
-# The pinned contract is the dict, not the import.
-def search_ok(web_results: List[Dict[str, Any]]) -> Dict[str, Any]:
-    return {"success": True, "data": {"web": web_results}}
+class PipeError(Exception):
+    """A web pipe failure, already worded for the model. An admission
+    refusal's sentence is carried verbatim."""
 
 
-def search_fail(error: str) -> Dict[str, Any]:
-    return {"success": False, "error": error}
-
-
-def title_hit(title: str, url: str, description: str, position: int) -> Dict[str, Any]:
-    """Title-first row: the historical wire shape of the bundle's
-    metasearch providers, key order included."""
-    return {"title": title, "url": url, "description": description, "position": position}
-
-
-def document(url: str, title: str, content: str) -> Dict[str, Any]:
-    """Successful extract entry; raw_content mirrors content."""
-    return {
-        "url": url, "title": title, "content": content, "raw_content": content,
-        "metadata": {"sourceURL": url, "title": title},
-    }
-
-
-def page_error(url: str, error: str) -> Dict[str, Any]:
-    return {"url": url, "title": "", "content": "", "error": error}
-
-
-def pipe_reply(url: str, payload: Optional[Dict[str, Any]], label: str):
-    """One pipe call: (reply, None) on success, (None, message) on failure.
-
-    The pipe answers HTTP 200 with either its payload or {"error": ...}, so an
-    admission refusal's own sentence is what reaches the model — the verdict is
-    the pipe's, and this plugin must not reword or second-guess it. A
-    transport fault is worded here too: per the ABC, extract never raises.
-    """
+def pipe_reply(url: str, payload: Any, label: str) -> dict:
+    """One pipe call, returning the decoded JSON object. The pipe answers
+    HTTP 200 with either its payload or {"error": ...}; an error body, an
+    unreachable listener and an unparseable reply all become a PipeError.
+    The verdict is the pipe's, and this plugin must not reword it."""
     body = None
     headers = {"Accept": "application/json"}
     if payload is not None:
@@ -325,153 +396,135 @@ def pipe_reply(url: str, payload: Optional[Dict[str, Any]], label: str):
         with urllib.request.urlopen(req, timeout=PIPE_TIMEOUT) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        logger.warning("asb %s: HTTP %s", label, exc.code)
-        return None, "the web pipe answered HTTP %s" % (exc.code,)
+        raise PipeError("%s: the web pipe answered HTTP %s" % (label, exc.code))
     except Exception as exc:
-        logger.warning("asb %s: %s", label, exc)
-        return None, "the web pipe is unreachable: %s" % (exc,)
+        raise PipeError("%s: the web pipe is unreachable: %s" % (label, exc))
     try:
         reply = json.loads(raw)
     except ValueError:
-        return None, "the web pipe answered unparseable JSON"
+        raise PipeError("%s: the web pipe answered unparseable JSON" % label)
     if not isinstance(reply, dict):
-        return None, "the web pipe answered a reply that is not an object"
+        raise PipeError("%s: the web pipe answered a reply that is not an object" % label)
     if reply.get("error"):
-        return None, str(reply.get("error"))
-    return reply, None
+        raise PipeError(str(reply.get("error")))
+    return reply
 
 
-class AsbPipeProvider(WebSearchProvider):
-    """Search + page read through the appliance's self-hosted web pipe."""
-
-    NAME = "asb"
-    DISPLAY_NAME = "Web pipe (self-hosted)"
-    KEY_ENV = ENV_VAR
-
-    name = property(lambda self: self.NAME)
-    display_name = property(lambda self: self.DISPLAY_NAME)
-
-    def is_available(self) -> bool:
-        """Cheap check, no network: hermes paints it on every tools view."""
-        return bool(pipe_base())
-
-    def supports_search(self) -> bool:
-        return True
-
-    def supports_extract(self) -> bool:
-        return True
-
-    def search(self, query: str, limit: int = 5) -> Dict[str, Any]:
-        base = pipe_base()
-        if not base:
-            return search_fail("%s is not set" % ENV_VAR)
-        url = base + SEARCH_PATH + "?" + urllib.parse.urlencode({"q": query})
-        reply, failure = pipe_reply(url, None, "search")
-        if failure is not None:
-            return search_fail(failure)
-        rows = reply.get("results")
-        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-        try:
-            cap = max(1, int(limit))
-        except (TypeError, ValueError):
-            cap = 5
-        # The pipe's own order is kept: it is the order the fetch ledger was
-        # recorded in, and the pipe already caps what the guest may see.
-        web_results = [
-            title_hit(str(row.get("title", "")), str(row.get("url", "")),
-                      str(row.get("content", "")), i + 1)
-            for i, row in enumerate(rows[:cap])
-        ]
-        logger.info("asb search '%s': %d results", query, len(web_results))
-        return search_ok(web_results)
-
-    def extract(self, urls: List[str], **kwargs: Any) -> List[Dict[str, Any]]:
-        """One POST /fetch per URL, the pipe's admission verdict riding in the
-        same body-driven contract. Unknown kwargs (format, include_raw,
-        max_chars) are ignored on purpose: the pipe does its own extraction."""
-        base = pipe_base()
-        out: List[Dict[str, Any]] = []
-        for url in urls or []:
-            if not base:
-                out.append(page_error(url, "%s is not set" % ENV_VAR))
-                continue
-            reply, failure = pipe_reply(base + FETCH_PATH, {"url": url}, "fetch")
-            if failure is not None:
-                out.append(page_error(url, failure))
-                continue
-            title = str(reply.get("title") or "") or url
-            text = str(reply.get("text") or "")
-            if reply.get("stale"):
-                text = "[archive snapshot: the live page was not reachable]\n" + text
-            out.append(document(url, title, text))
-        return out
+def clamp(text: str) -> str:
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT] + "\n[truncated]"
+    return text
 
 
-def _read_page_tool(args: Any = None, **kwargs: Any) -> str:
-    """The pipe's page read, exposed as a dedicated tool. One document()/
-    page_error() row, JSON-stringified — the tool wrapper has no exception
-    path, so this never raises.
+def one_line(text: Any) -> str:
+    return " ".join(str(text or "").split())
 
-    Calling convention is the bundle's plugin contract (pinned at v0.23.5,
-    tools/registry.py: handler(args, **context_kwargs)) — the model's
-    arguments arrive as one positional dict, NOT as keywords; the found live
-    by the real-model smoke: a url= keyword signature bound the dict to url
-    and the pipe received its repr. Accepts the dict positionally (the
-    contract), a bare URL string, or a url= keyword (direct calls, e.g.
-    tests) alike.
-    """
+
+def search_text(rows: list) -> str:
+    """The pipe's result rows as numbered text: title, URL, snippet, under
+    a header that teaches the next step at the moment it matters — the same
+    shape the OpenCode helper answers. The order is the pipe's own, which is
+    also the order the fetch ledger saw."""
+    lines = []
+    for i, row in enumerate(rows, 1):
+        row = row if isinstance(row, dict) else {}
+        lines.append("%d. %s\n   %s\n   %s" % (
+            i, one_line(row.get("title")), str(row.get("url") or "").strip(),
+            one_line(row.get("content"))))
+    if not lines:
+        return ("the web pipe returned no results for that query — try "
+                "different search terms")
+    return ("Search results — to read a page, call this tool again with "
+            "that page's url. This tool is this sandbox's only web path: "
+            "fetching a page with any other tool or code will fail, so do "
+            "not try.\n" + "\n".join(lines))
+
+
+def web_search(query: str) -> str:
+    base = pipe_base()
+    if not base:
+        return "%s is not set: this sandbox has no web pipe" % ENV_VAR
+    url = base + SEARCH_PATH + "?" + urllib.parse.urlencode({"q": query})
+    reply = pipe_reply(url, None, "web search")
+    rows = reply.get("results")
+    rows = rows if isinstance(rows, list) else []
+    logger.info("asb search '%s': %d results", query, len(rows))
+    return clamp(search_text(rows))
+
+
+def web_read(url: str) -> str:
+    base = pipe_base()
+    if not base:
+        return "%s is not set: this sandbox has no web pipe" % ENV_VAR
+    reply = pipe_reply(base + FETCH_PATH, {"url": url}, "web read")
+    text = str(reply.get("text") or "")
+    if not text:
+        return "the web pipe returned no page text for that URL"
+    note = ""
+    if reply.get("stale"):
+        note = "[archive snapshot: the live page was not reachable]\n"
+    return clamp(note + text)
+
+
+def _web_tool(args: Any = None, **kwargs: Any) -> str:
+    """The one web tool's handler: url reads, query searches, neither
+    teaches. The calling convention is the bundle's plugin contract (pinned
+    at v0.23.5, tools/registry.py: handler(args, **context_kwargs)) — the
+    model's arguments arrive as one positional dict, NOT as keywords; a
+    bare URL string or url= keyword (direct calls, e.g. tests) is tolerated
+    too. Never raises: the tool wrapper has no exception path."""
+    url, query = "", ""
     if isinstance(args, dict):
-        target = str(args.get("url", "")).strip()
+        url = str(args.get("url") or "").strip()
+        query = str(args.get("query") or "").strip()
     elif isinstance(args, str):
-        target = args.strip()
-    else:
-        target = ""
-    if not target:
-        target = str(kwargs.get("url", "")).strip()
-    if not target:
-        return json.dumps(page_error(str(args or ""), "url is required"), ensure_ascii=False)
-    row = AsbPipeProvider().extract([target])[0]
-    return json.dumps(row, ensure_ascii=False)
+        url = args.strip()
+    if not url:
+        url = str(kwargs.get("url") or "").strip()
+    if not query:
+        query = str(kwargs.get("query") or "").strip()
+    if url:
+        try:
+            return web_read(url)
+        except Exception as exc:
+            return "web failed: %s" % (exc,)
+    if query:
+        try:
+            return web_search(query)
+        except Exception as exc:
+            return "web failed: %s" % (exc,)
+    return NO_INPUT_TEXT
 
 
 def register(ctx) -> None:
-    ctx.register_web_search_provider(AsbPipeProvider())
-    # The dedicated page reader. Hermes core's built-in extractor runs its own
-    # URL guard (async_is_safe_url) BEFORE routing to any backend: on a
-    # model-only or sites-restricted sandbox the guest has no network that can
-    # resolve a public name, so the guard fail-closes ("Blocked: URL targets a
-    # private or internal network address" — found live by the real-model
-    # smoke) and never reaches this provider. This tool skips that check:
-    # authorization is the pipe's admission (§6), not a local resolution
-    # attempt. check_fn hides the tool entirely when the pipe is not
-    # configured (web-off boots).
+    # ONE tool, the whole web surface — and it takes the name of hermes'
+    # built-in web_search on purpose. At the pinned v0.23.5 a plugin tool in
+    # a non-GUI toolset lands in the DEFERRED catalog (the model has to
+    # tool_search for it before it can use it), while the built-in
+    # web_search/web_extract are core and always direct: the deferred tool
+    # loses to the decoys every time. Overriding the built-in name makes the
+    # appliance's handler the one DIRECT web tool; the daemon's config patch
+    # grants the override opt-in and turns the keyless tier off, so the
+    # built-in web_extract (and any built-in search path) stay dark and this
+    # is the only web tool the model sees. toolset "web" keeps the toolset
+    # grouping of the entry it replaces; check_fn hides the tool on a web-off
+    # boot (the boot also removes this whole directory then). The override
+    # raises unless the daemon wrote plugins.entries.asb.
+    # allow_tool_override: true — fail-closed by hermes' own design.
     ctx.register_tool(
-        name="asb_web_read",
+        name="web_search",
         toolset="web",
         schema={
             "type": "object",
             "properties": {
-                "url": {
-                    "type": "string",
-                    "description": (
-                        "The page to read. It must have appeared in this "
-                        "sandbox's recent web_search results (or be one of "
-                        "the user's whitelisted sites)."
-                    ),
-                },
+                "query": {"type": "string", "description": QUERY_DESCRIPTION},
+                "url": {"type": "string", "description": URL_DESCRIPTION},
             },
-            "required": ["url"],
         },
-        handler=_read_page_tool,
+        handler=_web_tool,
         check_fn=lambda: bool(pipe_base()),
-        description=(
-            "Read the full text of a web page through the appliance's "
-            "self-hosted privacy pipe (Tor-first fetch). Only pages returned "
-            "by this sandbox's recent web_search (or the user's whitelisted "
-            "sites) can be read. On these appliances this is the page reader "
-            "that works: the built-in web extractor has no network of its own "
-            "and refuses pages from sandboxes without full internet."
-        ),
+        description=TOOL_DESCRIPTION,
+        override=True,
     )
 `
 
@@ -483,10 +536,10 @@ func b64Write(marker, path string) string {
 }
 
 // hermesWebOnStep writes the two plugin files (before the service restart
-// below, so the first boot of the unit already sees the backend), and upserts
-// the pipe endpoint into the agent's own .env: touch-tolerant, grep-guarded
-// so a re-boot never grows the file, and chowned to the agent afterwards
-// because the write above runs as root.
+// below, so the first boot of the unit already sees the one web tool), and
+// upserts the pipe endpoint into the agent's own .env: touch-tolerant,
+// grep-guarded so a re-boot never grows the file, and chowned to the agent
+// afterwards because the write above runs as root.
 var hermesWebOnStep = " && mkdir -p " + hermesPluginDir +
 	b64Write("__PLUGIN_YAML_B64__", hermesPluginDir+"/plugin.yaml") +
 	b64Write("__PLUGIN_PY_B64__", hermesPluginDir+"/__init__.py") +
@@ -534,11 +587,13 @@ __WEB_STEP__
 // passed to an echoed command), then waits for the service to answer. The
 // config patch is piped to the agent's own Python (as root, no script left on
 // disk) with the baked config.yaml as argv[1], exactly as in bash. The web
-// add-on drives the config.yaml web block plus the asb plugin dir and its
-// endpoint line: an enabled row installs them, anything else (missing or
-// disabled) renders the popping script and removes them — a disabled add-on
-// never leaves a working web tool behind. No provider id enters this path:
-// the plugin is the appliance's own, and admission lives in the pipe.
+// add-on drives the asb plugin dir, its endpoint line, and the config.yaml
+// web block: an enabled row installs the plugin and keeps the built-in web
+// tools dark (the backend keys popped), anything else (missing or disabled)
+// renders the popping script and removes the plugin — a disabled add-on never
+// leaves a working web tool behind. No provider id enters this path: the
+// plugin is the appliance's own one-tool surface, and admission lives in the
+// pipe.
 func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, web sandbox.Addon) error {
 	agentPython, _, err := ReadHermesBuildInfo(r)
 	if err != nil {

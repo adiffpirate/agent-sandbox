@@ -352,47 +352,40 @@ func TestWebfetchMCPPyCompiles(t *testing.T) {
 }
 
 // TestWebfetchMCPToolsListStatic is the pin the e2e MCP proof depends on:
-// tools/list answers TWO tools, web_search{query} and web_read{url}, without
-// ever dialling the pipe — a sandbox whose web boot is still in flight still
-// gets the catalog, so OpenCode logs the connect with tools=2 instead of
-// dropping the server.
+// tools/list answers ONE tool, web{query,url}, without ever dialling the
+// pipe — a sandbox whose web boot is still in flight still gets the catalog,
+// so OpenCode logs the connect with tools=1 instead of dropping the server.
 func TestWebfetchMCPToolsListStatic(t *testing.T) {
 	h := startMCPHelper(t, helperAtPipe(closedPipeURL(t)))
 	h.initialize()
 	tools := h.toolsList(2)
-	if len(tools) != 2 {
+	if len(tools) != 1 {
 		names := make([]string, 0, len(tools))
 		for _, tool := range tools {
 			names = append(names, strings.TrimSpace(jsonString(tool["name"])))
 		}
-		t.Fatalf("tools/list = %d tools %v, want 2", len(tools), names)
+		t.Fatalf("tools/list = %d tools %v, want exactly 1 (the single web tool)", len(tools), names)
 	}
-	want := map[string]string{"web_search": "query", "web_read": "url"}
-	for _, tool := range tools {
-		name := jsonString(tool["name"])
-		field, ok := want[name]
-		if !ok {
-			t.Errorf("tools/list carries unexpected tool %q", name)
-			continue
-		}
-		delete(want, name)
-		schema, _ := tool["inputSchema"].(map[string]any)
-		if schema["type"] != "object" {
-			t.Errorf("%s inputSchema type = %v, want object", name, schema["type"])
-		}
-		props, _ := schema["properties"].(map[string]any)
+	tool := tools[0]
+	if name := jsonString(tool["name"]); name != "web" {
+		t.Errorf("tool name = %q, want web", name)
+	}
+	if jsonString(tool["description"]) == "" {
+		t.Errorf("web has no description")
+	}
+	schema, _ := tool["inputSchema"].(map[string]any)
+	if schema["type"] != "object" {
+		t.Errorf("web inputSchema type = %v, want object", schema["type"])
+	}
+	props, _ := schema["properties"].(map[string]any)
+	for _, field := range []string{"query", "url"} {
 		if prop, ok := props[field].(map[string]any); !ok || prop["type"] != "string" {
-			t.Errorf("%s inputSchema properties.%s = %v, want a string property", name, field, props)
-		}
-		if jsonString(tool["description"]) == "" {
-			t.Errorf("%s has no description", name)
+			t.Errorf("web inputSchema properties.%s = %v, want a string property", field, props)
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("tools/list is missing %v", want)
-	}
-	if _, isError := h.callTool(3, "web_search", map[string]any{"query": "open home server"}); !isError {
-		t.Errorf("web_search against a dead pipe did not report a tool error")
+	// A call against a dead pipe still reports a tool error, never a crash.
+	if _, isError := h.callTool(3, "web", map[string]any{"query": "open home server"}); !isError {
+		t.Errorf("web search against a dead pipe did not report a tool error")
 	}
 }
 
@@ -404,7 +397,8 @@ func jsonString(v any) string {
 // TestWebfetchMCPSearchLeg proves the search leg's wire shape end to end: the
 // helper issues GET /search?q=<query> (the query rides as one encoded
 // parameter, spaces and all) and hands the pipe's result rows back as text
-// naming every title, URL and snippet, in the pipe's own order.
+// naming every title, URL and snippet, in the pipe's own order — under a
+// header that teaches the next step (read a page by passing its url).
 func TestWebfetchMCPSearchLeg(t *testing.T) {
 	stub, srv := newPipeStub(t, map[string]any{
 		"results": []any{
@@ -415,9 +409,9 @@ func TestWebfetchMCPSearchLeg(t *testing.T) {
 	}, nil)
 	h := startMCPHelper(t, helperAtPipe(srv.URL))
 	h.initialize()
-	text, isError := h.callTool(2, "web_search", map[string]any{"query": "open home server"})
+	text, isError := h.callTool(2, "web", map[string]any{"query": "open home server"})
 	if isError {
-		t.Fatalf("web_search reported an error: %q", text)
+		t.Fatalf("web search reported an error: %q", text)
 	}
 	for _, frag := range []string{"Open Home Project", "https://open-home.example/docs",
 		"Second hit", "https://second.example/x", "the home server", "plain"} {
@@ -427,6 +421,12 @@ func TestWebfetchMCPSearchLeg(t *testing.T) {
 	}
 	if !strings.Contains(text, "1.") || !strings.Contains(text, "2.") {
 		t.Errorf("search text lost the result numbering:\n%s", text)
+	}
+	if !strings.Contains(text, "call this tool again with that page's url") {
+		t.Errorf("search text lost the flow header (search first, then read):\n%s", text)
+	}
+	if !strings.Contains(text, "only web path") {
+		t.Errorf("search text lost the only-web-path warning (the execute_code decoy loop):\n%s", text)
 	}
 	seen := stub.requestsOn()
 	if len(seen) != 1 {
@@ -455,9 +455,9 @@ func TestWebfetchMCPReadLeg(t *testing.T) {
 	}))
 	h := startMCPHelper(t, helperAtPipe(srv.URL))
 	h.initialize()
-	text, isError := h.callTool(2, "web_read", map[string]any{"url": "https://open-home.example/docs"})
+	text, isError := h.callTool(2, "web", map[string]any{"url": "https://open-home.example/docs"})
 	if isError {
-		t.Fatalf("web_read reported an error: %q", text)
+		t.Fatalf("web read reported an error: %q", text)
 	}
 	if len(text) != maxTextLen+len("\n[truncated]") {
 		t.Errorf("clamped text len = %d, want %d", len(text), maxTextLen+len("\n[truncated]"))
@@ -492,9 +492,9 @@ func TestWebfetchMCPPipeErrorPassThrough(t *testing.T) {
 	_, srv := newPipeStub(t, nil, staticReply(map[string]any{"error": sentence}))
 	h := startMCPHelper(t, helperAtPipe(srv.URL))
 	h.initialize()
-	text, isError := h.callTool(2, "web_read", map[string]any{"url": "https://never-searched.example/"})
+	text, isError := h.callTool(2, "web", map[string]any{"url": "https://never-searched.example/"})
 	if !isError {
-		t.Fatalf("web_read on a refused URL succeeded: %q", text)
+		t.Fatalf("web read on a refused URL succeeded: %q", text)
 	}
 	if !strings.Contains(text, sentence) {
 		t.Errorf("tool error does not carry the pipe's sentence verbatim:\n%s", text)
@@ -508,7 +508,7 @@ func TestWebfetchMCPPipeFaults(t *testing.T) {
 	t.Run("unreachable", func(t *testing.T) {
 		h := startMCPHelper(t, helperAtPipe(closedPipeURL(t)))
 		h.initialize()
-		if text, isError := h.callTool(2, "web_search", map[string]any{"query": "x"}); !isError {
+		if text, isError := h.callTool(2, "web", map[string]any{"query": "x"}); !isError {
 			t.Errorf("dead pipe produced no tool error: %q", text)
 		}
 	})
@@ -519,7 +519,7 @@ func TestWebfetchMCPPipeFaults(t *testing.T) {
 		t.Cleanup(srv.Close)
 		h := startMCPHelper(t, helperAtPipe(srv.URL))
 		h.initialize()
-		if text, isError := h.callTool(2, "web_search", map[string]any{"query": "x"}); !isError {
+		if text, isError := h.callTool(2, "web", map[string]any{"query": "x"}); !isError {
 			t.Errorf("non-object pipe reply produced no tool error: %q", text)
 		}
 	})
@@ -537,6 +537,53 @@ func TestWebfetchMCPPipeFaults(t *testing.T) {
 		}
 		if code, _ := errBody["code"].(float64); code != -32602 {
 			t.Errorf("unknown tool error = %v, want code -32602", errBody)
+		}
+	})
+}
+
+// TestWebfetchMCPDispatch pins the single tool's routing: url reads, query
+// searches, neither teaches (a tool error carrying the flow guidance, so the
+// model can correct itself), and a confused both-arguments call reads — the
+// specific intent wins, deterministically, and the pipe never sees the query.
+func TestWebfetchMCPDispatch(t *testing.T) {
+	t.Run("no-input-teaches", func(t *testing.T) {
+		stub, srv := newPipeStub(t, map[string]any{"results": []any{}}, nil)
+		h := startMCPHelper(t, helperAtPipe(srv.URL))
+		h.initialize()
+		text, isError := h.callTool(2, "web", map[string]any{})
+		if !isError {
+			t.Fatalf("empty-argument call succeeded: %q", text)
+		}
+		for _, frag := range []string{"pass query", "or url", "Search first, then read"} {
+			if !strings.Contains(text, frag) {
+				t.Errorf("guidance missing %q:\n%s", frag, text)
+			}
+		}
+		if seen := stub.requestsOn(); len(seen) != 0 {
+			t.Errorf("empty-argument call hit the pipe: %+v", seen)
+		}
+	})
+	t.Run("url-wins-when-both", func(t *testing.T) {
+		stub, srv := newPipeStub(t, map[string]any{"results": []any{
+			map[string]any{"title": "t", "url": "https://x.example/", "content": "c"},
+		}}, staticReply(map[string]any{
+			"url": "https://open-home.example/docs", "text": "page text", "via": "direct",
+		}))
+		h := startMCPHelper(t, helperAtPipe(srv.URL))
+		h.initialize()
+		text, isError := h.callTool(2, "web", map[string]any{
+			"query": "open home server", "url": "https://open-home.example/docs",
+		})
+		if isError {
+			t.Fatalf("both-argument call errored: %q", text)
+		}
+		if !strings.Contains(text, "page text") {
+			t.Errorf("both-argument call did not read the url: %q", text)
+		}
+		seen := stub.requestsOn()
+		if len(seen) != 1 || seen[0].path != webPipeFetchPath {
+			t.Fatalf("pipe saw %+v, want exactly one POST %s (the query must not ride along)",
+				seen, webPipeFetchPath)
 		}
 	})
 }

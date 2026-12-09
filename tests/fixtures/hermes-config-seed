@@ -1,18 +1,13 @@
-# Pre-seed config.yaml for the web browse patch tests: a guest config as an
-# older on-boot left it (a legacy backend row), a plugins.enabled row the
-# daemon must leave alone (keepme), plus keys the patch must never touch.
 model:
-  default: legacy-model
-  provider: openrouter
-  base_url: https://openrouter.ai/api/v1
+  default: code
+  provider: custom
+  base_url: http://10.0.2.100:11434/v1
 memory:
   memory_enabled: false
+  user_profile_enabled: true
 persona:
   style: concise
-web:
-  backend: legacy-row
-  search_backend: legacy-row
-  extract_backend: legacy-row
 plugins:
   enabled:
   - keepme
+  - asb

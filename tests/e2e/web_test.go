@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -72,7 +73,7 @@ const (
 // exact-match wire body over a live listener proves no transport ever ran,
 // because no transport leg can produce this sentence.
 const offLedgerRefusalSentence = "fetch refused: that URL was not returned by a recent search on this " +
-	"sandbox. Run a web_search first (a site: query works)."
+	"sandbox. Search first with the web tool (a site: query works), then read one of the URLs it returns."
 
 // webAddonsON is the create payload add-on map: web on (the row is
 // {enabled} only now), docker present as an explicit off row (the
@@ -392,15 +393,18 @@ func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 }
 
 // TestWebAddonHermesOnOff boots Hermes with web on and asserts the whole
-// asb plugin era chain: the config.yaml web block (backend/search/extract =
-// asb) plus the plugins.enabled allow-list row, the two plugin files in
+// single-tool era chain: the config.yaml carries NO owned web backend key
+// (the plugin registers no provider, so hermes' built-in web_search /
+// web_extract stay dark — a stale row from an older boot would misroute),
+// the plugins.enabled allow-list row is there, the two plugin files are in
 // ~/.hermes/plugins/asb (the flat-directory shape the real v0.23.5 loader
-// accepts), the pipe endpoint in the agent-owned .env, a self-report that
-// names the asb backend, and webui.env carrying NO web keys at all
-// (HermesWebuiEnvText never writes any). Then PATCHes web off, restarts,
-// and asserts asb's own keys/files are gone while a user key planted under
-// web: (and a user plugin row) survive untouched — the patch is
-// ownership-precise — and the .env line is deleted.
+// accepts), the pipe endpoint is in the agent-owned .env, and an in-guest
+// probe imports the plugin, asserts it registers exactly the one `web` tool
+// (no provider), and drives a real search through the live pipe. webui.env
+// carries NO web keys at all (HermesWebuiEnvText never writes any). Then
+// PATCHes web off, restarts, and asserts asb's own row is gone while a user
+// plugin row survives untouched — the patch is ownership-precise — and the
+// .env line is deleted.
 func TestWebAddonHermesOnOff(t *testing.T) {
 	auditScenario(t)
 	ensureGolden(t)
@@ -418,11 +422,38 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 	r := guestRunner(t, sb)
 
 	cfg := guestExec(t, r, "agent", "cat "+hermesConfigPath)
-	for _, want := range []string{"web:", "backend: asb", "search_backend: asb", "extract_backend: asb"} {
+	// The built-in web tools stay dark: the daemon owns exactly the four
+	// web keys (the three backends plus keyless_fallback), and a web-on boot
+	// must leave no backend key behind while carrying its own posture rows.
+	// The baked config carries terminal.backend: local legitimately, so only
+	// the owned spellings are banned here — the web-off phase below bans
+	// the broader strings once asb itself is gone.
+	for _, banned := range []string{"search_backend", "extract_backend", "backend: asb"} {
+		if strings.Contains(cfg, banned) {
+			t.Fatalf("config.yaml carries %q after a web-on boot — the built-in web tools must stay dark:\n%s",
+				banned, truncate(cfg, 3000))
+		}
+	}
+	for _, want := range []string{"keyless_fallback: false", "allow_tool_override: true"} {
 		if !strings.Contains(cfg, want) {
 			t.Fatalf("config.yaml lacks %q after a web-on boot:\n%s", want, truncate(cfg, 3000))
 		}
 	}
+	// The gate itself, on the guest: hermes' own check_web_api_key must
+	// answer False — that is what keeps the built-in web_search/web_extract
+	// off the model's surface (the keyless cloud tier is what used to light
+	// them up on a keyless guest).
+	agentPython, agentDir, err := guest.ReadHermesBuildInfo(r)
+	if err != nil {
+		t.Fatalf("read %s for the gate probe: %v", "/etc/hermes/build-info", err)
+	}
+	gateOut, gateErr := guestExecResultTimeout(r, "agent",
+		fmt.Sprintf("PYTHONPATH='%s' '%s' -c \"import tools.web_tools as w; print('GATE', w.check_web_api_key())\"",
+			agentDir, agentPython), 2*time.Minute)
+	if gateErr != nil || !strings.Contains(gateOut, "GATE False") {
+		t.Fatalf("hermes gate probe: err=%v output:\n%s", gateErr, truncate(gateOut, 1500))
+	}
+	t.Logf("hermes gate probe: %s", strings.TrimSpace(guestFirstLine(gateOut)))
 	// plugins.enabled must list asb — pinned to the block, not a bare line
 	// match: the row only counts inside plugins: → enabled: → "- asb"
 	// (safe_dump's block shape), so a stray "- asb" anywhere else in the
@@ -440,14 +471,14 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 		}
 	}
 
-	// The endpoint lives in the agent's own .env (hermes' get_provider_env
+	// The endpoint lives in the agent's own .env (the plugin's pipe_base
 	// reads it), pinned to the guestfwd endpoint.
 	envLine := guestExec(t, r, "agent", "grep -c '^ASB_WEB_URL="+webPipeGuestURL+"$' "+hermesAgentEnvPath)
 	if guestFirstLine(envLine) != "1" {
 		t.Fatalf("%s lacks exactly one ASB_WEB_URL=%s line: %q", hermesAgentEnvPath, webPipeGuestURL, envLine)
 	}
 
-	assertHermesWebSelfReport(t, r)
+	assertHermesWebToolProbe(t, r)
 
 	// OFF MEANS OFF for Hermes.
 	patchAddonsOffAndRestart(t, sb.ID)
@@ -512,60 +543,69 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 // internal/guest/hermes.go's boot chain — SSHRunner.Exec flattens
 // newlines out of every command.)
 
-// assertHermesWebSelfReport closes the golden-pin question: the agent's own
-// web tool layer must resolve the asb backend the daemon wrote into
-// config.yaml, and the resolver's answer is the loader-acceptance signal
-// for the pinned hermes v0.23.5. The primary form is the module's own
-// self-report (`-m tools.web_tools`); newer builds dropped the __main__
-// block and exit silently. The fallback names the resolver directly
-// (tools.web_tools._get_search_backend exists in every probed version and
-// returns the stored pin strictly, with no availability probe). The
-// assertion stays lenient — a substring "asb" across whatever the two forms
-// printed — because the module invocation form is owned by the image, not
-// by this control plane; only a self-report that names a DIFFERENT backend
-// is treated as a failure. A silent no-answer from both forms is logged for
-// the operator, since the config.yaml and plugin-file assertions above
-// remain the decisive daemon-side proof.
-func assertHermesWebSelfReport(t *testing.T, r guest.Runner) {
+// hermesWebToolProbe is the in-guest proof of the single-tool era, written
+// to the guest base64-over-Exec (the house idiom: the payload never rides an
+// echoed, shell-escaped command). It imports the plugin file STANDALONE —
+// the single-tool plugin imports nowhere but the standard library, so this
+// is exactly what the hermes loader does, minus the loader — registers it
+// against a capturing ctx, and asserts: zero web providers (a registered
+// provider is what lights hermes' built-ins up — the decoy the era removes),
+// exactly one override-registered web_search tool (the built-in name is the
+// only direct surface a plugin can claim), and a real search answered
+// through the live pipe by that tool's own handler.
+const hermesWebToolProbe = `import importlib.util, sys
+
+spec = importlib.util.spec_from_file_location("asb_probe", %s)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+class Ctx:
+    def __init__(self):
+        self.tools = []
+        self.providers = 0
+
+    def register_tool(self, name, toolset, schema, handler, override=False, **kw):
+        self.tools.append((name, toolset, handler, bool(override)))
+
+    def register_web_search_provider(self, provider):
+        self.providers += 1
+
+
+ctx = Ctx()
+mod.register(ctx)
+if ctx.providers != 0:
+    print("PROBE-FAIL: a web provider was registered — the built-in web tools would light up")
+    sys.exit(1)
+if len(ctx.tools) != 1 or ctx.tools[0][0] != "web_search" or not ctx.tools[0][3]:
+    print("PROBE-FAIL: tools=%%r, want exactly one override-registered web_search tool" %% (ctx.tools,))
+    sys.exit(1)
+name, toolset, handler, _ = ctx.tools[0]
+out = handler({"query": "open home server"})
+if not out or out.startswith("web failed:") or out.startswith("ASB_WEB_URL"):
+    print("PROBE-FAIL: search through the live pipe failed: %%r" %% (out[:200],))
+    sys.exit(1)
+print("PROBE-OK tool=%%s toolset=%%s answer=%%d chars: %%s" %% (name, toolset, len(out), out.splitlines()[0]))
+`
+
+// assertHermesWebToolProbe runs the plugin probe in the guest and keeps the
+// loader's honest complaint channel: if the v0.23.5 plugins loader rejected
+// the asb directory, an error naming it lands in the web UI's boot logs.
+func assertHermesWebToolProbe(t *testing.T, r guest.Runner) {
 	t.Helper()
-	agentPython, agentDir, err := guest.ReadHermesBuildInfo(r)
-	if err != nil {
-		t.Fatalf("read %s for the web-tool self-report: %v", "/etc/hermes/build-info", err)
+	probe := fmt.Sprintf(hermesWebToolProbe, "'"+hermesPluginDir+"/__init__.py'")
+	b64 := base64.StdEncoding.EncodeToString([]byte(probe))
+	cmd := fmt.Sprintf("printf '%%s' '%s' | base64 -d > /tmp/asb-webtool-probe.py && python3 /tmp/asb-webtool-probe.py; rm -f /tmp/asb-webtool-probe.py", b64)
+	out, err := guestExecResultTimeout(r, "agent", cmd, 2*time.Minute)
+	if err != nil || !strings.Contains(out, "PROBE-OK") {
+		t.Fatalf("hermes web-tool probe failed (exec err=%v):\n%s", err, truncate(out, 2000))
 	}
-	env := fmt.Sprintf("PYTHONPATH='%s' '%s'", agentDir, agentPython)
-	primary, primaryErr := guestExecResultTimeout(r, "agent",
-		env+" -m tools.web_tools", 2*time.Minute)
-	evidence := strings.ToLower(primary)
-	if !strings.Contains(evidence, "asb") {
-		probe := fmt.Sprintf(
-			"%s -c \"import importlib; w=importlib.import_module('tools.web_tools'); "+
-				"f=getattr(w,'_get_search_backend',None) or getattr(w,'_get_backend',None); "+
-				"print('web-backend:', f() if callable(f) else 'unknown')\"", env)
-		fallback, fallbackErr := guestExecResultTimeout(r, "agent", probe, time.Minute)
-		evidence += "\n" + strings.ToLower(fallback)
-		t.Logf("web_tools self-report primary form exit err=%v fallback err=%v; output:\n%s\n%s",
-			primaryErr, fallbackErr, truncate(primary, 1200), truncate(fallback, 1200))
-	}
-	// The web UI's own boot logs are the loader's honest complaint channel:
-	// if the v0.23.5 plugins loader rejected the asb directory, an error
-	// naming it lands there (the self-report resolver reads config keys
-	// without importing the plugin, so this is the complementary half).
+	t.Logf("hermes web-tool probe: %s", strings.TrimSpace(guestFirstLine(out)))
+
 	complaint := guestExecResultQuiet(r, "agent",
 		"tail -n 300 "+hermesWebuiLogGlob+" 2>/dev/null | grep -i -E '(asb|plugin).*(error|fail|invalid|refus|traceback)|(error|fail|invalid|refus|traceback).*(asb|plugin)' || true")
 	if strings.Contains(strings.ToLower(complaint), "asb") {
 		t.Errorf("hermes web UI log complains about the asb plugin after a web-on boot:\n%s", truncate(complaint, 1500))
-	}
-	switch {
-	case strings.Contains(evidence, "asb"):
-		t.Logf("hermes web tools resolve the asb backend the daemon wrote")
-	case strings.Contains(evidence, "web-backend:"):
-		t.Errorf("hermes web-tool self-report names a non-asb backend while the add-on is on: %q",
-			truncate(primary+evidence, 1500))
-	default:
-		// Lenient by design: a hermes build that answers neither form
-		// (renamed internals) must not fail the boot proof on an
-		// invocation shape this control plane does not own.
-		t.Logf("web-tool self-report inconclusive (no asb answer from either form); config.yaml assertions are the proof")
 	}
 }
 
@@ -773,20 +813,21 @@ func waitForWebMCPConnect(t *testing.T, r guest.Runner, window time.Duration) st
 }
 
 // mcpConnectLine finds OpenCode's connect line for our helper. That is the
-// shorthand `mcp connected server=asb-web tools=2`, but OpenCode's
+// shorthand `mcp connected server=asb-web tools=1`, but OpenCode's
 // key-value logger interleaves other fields between the tokens
 // (timestamp=... level=INFO run=... message="mcp connected" server=asb-web
-// tools=2 ...), so a contiguous substring could never match a real log
+// tools=1 ...), so a contiguous substring could never match a real log
 // line. What IS pinned is the co-occurrence of the three tokens on one
-// line, with tools=2 anchored so a future tools=12 can never pass for it
-// (the helper answers tools/list statically, so the catalog is 2 even when
-// the pipe is briefly down — the connect line cannot hinge on the pipe).
-var mcpToolsTwo = regexp.MustCompile(`tools=2(\s|$)`)
+// line, with tools=1 anchored so a future tools=12 can never pass for it
+// (the helper answers tools/list statically, so the catalog is the one tool
+// even when the pipe is briefly down — the connect line cannot hinge on the
+// pipe).
+var mcpToolsOne = regexp.MustCompile(`tools=1(\s|$)`)
 
 func mcpConnectLine(log string) string {
 	for _, line := range strings.Split(strings.ReplaceAll(log, "\r\n", "\n"), "\n") {
 		if strings.Contains(line, "mcp connected") && strings.Contains(line, "server=asb-web") &&
-			mcpToolsTwo.FindString(line+" ") != "" {
+			mcpToolsOne.FindString(line+" ") != "" {
 			return strings.TrimSpace(line)
 		}
 	}

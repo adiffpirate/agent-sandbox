@@ -34,8 +34,18 @@ const webMCPTimeoutMS = 60000
 // webOn turns OpenCode's own cloud-provider search OFF with the literal
 // `"websearch": false` (S0-proven accepted by the pinned 2.2.7 — the appliance
 // has no cloud search key to hand the guest any more) and registers the
-// asb-web local MCP server, whose command is the two-tool pipe helper. webOff
-// renders neither key, byte-identical to the pre-web config.
+// asb-web local MCP server, whose command is the one-tool pipe helper. It
+// also denies the built-in `webfetch` tool: in a sandbox the guest has no
+// egress of its own (model-only) or a whitelist-gated one (sites), so the
+// built-in reader can only ever fail opaquely or bypass the pipe — and the
+// spec's anti-goal is that the guest NEVER dials the open web for agent
+// browsing; only the pipe egresses. One web tool (the helper's `web`) is the
+// whole surface. webOff renders neither key, byte-identical to the pre-web
+// config.
+//
+// The permission deny rides AFTER the allow-all on purpose: V2 permissions
+// are last-match-wins, so the broad allow stays first and the single deny is
+// the exception that follows it.
 //
 // webMCPTimeoutMS is an INTEGER on purpose: the pinned binary normalizes it to
 // the server's startup, catalog and execution budgets (S0 probe), and 60000 ms
@@ -58,6 +68,15 @@ func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webOn bool
     }
   },
 `, webfetchMCPPath, webMCPTimeoutMS)
+	}
+	permissions := `[
+    { "action": "*", "resource": "*", "effect": "allow" }
+  ]`
+	if webOn {
+		permissions = `[
+    { "action": "*", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "deny" }
+  ]`
 	}
 	return fmt.Sprintf(`{
   "$schema": "https://opencode.ai/config.json",
@@ -86,11 +105,9 @@ func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webOn bool
       }
     }
   },
-%s  "permissions": [
-    { "action": "*", "resource": "*", "effect": "allow" }
-  ]
+%s  "permissions": %s
 }
-`, model, apiKey, model, model, contextSize, contextSize/2, web)
+`, model, apiKey, model, model, contextSize, contextSize/2, web, permissions)
 }
 
 // OpenCodeUnit renders the systemd unit of bash's opencode_unit_text. The port

@@ -5,11 +5,13 @@ import (
 	"strings"
 )
 
-// offLedgerRefusal is the §6 partner-directive sentence, verbatim: it is the
-// wire body a model-only box gets for any URL its searches never returned,
-// and Task 4's agents surface it to the model unchanged.
+// offLedgerRefusal is the §6 partner-directive refusal, worded for the
+// single-tool era: it is the wire body a model-only box gets for any URL its
+// searches never returned, and the agents surface it to the model unchanged.
+// It names the one web tool and its flow (search first, then read what the
+// search returned) so the refusal doubles as the instruction manual.
 const offLedgerRefusal = "fetch refused: that URL was not returned by a recent search on this " +
-	"sandbox. Run a web_search first (a site: query works)."
+	"sandbox. Search first with the web tool (a site: query works), then read one of the URLs it returns."
 
 const schemeRefusal = "only http and https URLs can be read"
 const onionRefusal = ".onion needs the tor leg"

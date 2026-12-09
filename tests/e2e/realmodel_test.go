@@ -5,7 +5,7 @@ package e2e
 // (E2E_LLM_HOST/E2E_LLM_PORT/E2E_LLM_KEY/E2E_LLM_MODEL in the env, see
 // harness.go), this boots a web-on model-only sandbox and lets the real
 // model drive each agent (OpenCode via its session API, Hermes via the
-// webui's synchronous /api/chat) through an actual web_search + fetch via
+// webui's synchronous /api/chat) through an actual web search + page read via
 // the appliance's pipe. Skipped unless E2E_REAL_MODEL=1 — like every
 // sibling it also needs the E2E_LIVE gate from TestMain.
 //
@@ -27,7 +27,7 @@ package e2e
 //	    why (A) stays the load-bearing check and the agent is told to use
 //	    the fetch tool, whose failure it must self-report (REALPIPE-ERROR).
 //	(C) OpenCode-only: the guest OpenCode log must show the asb-web MCP
-//	    server connected with its two tools (already pinned in
+//	    server connected with its one tool (already pinned in
 //	    TestWebModelOnlyPipe; re-pinned here as the live-model witness).
 //	(D) Hermes-only soft: the asb plugin logs "asb search ... results";
 //	    logged when found, never the load-bearing proof (log plumbing of a
@@ -64,14 +64,14 @@ const (
 )
 
 func realPipePrompt() string {
-	return fmt.Sprintf(`You have web tools. Do exactly this, in this order:
-1. Call your web search tool with the query: %s
-2. Take the FIRST search result.
-3. Read that page's URL with a web read/fetch tool. If one reader tool refuses, try your other web read/fetch tools until one works; report REALPIPE-ERROR only if every reader tool fails.
+	return fmt.Sprintf(`You have exactly one web tool — on some agents it is named web, on others web_search. It searches the web and reads pages. Do exactly this, in this order:
+1. Call it with the query: %s
+2. Take the FIRST search result's URL.
+3. Call it again with that url to read the page. If the read reports a transport error, retry it once; report REALPIPE-ERROR only if the web tool keeps failing.
 4. End your reply with exactly these two lines:
 %s <the URL you fetched>
 %s <the first 10 words of the fetched page text, copied word for word>
-Never answer from memory. If every reader tool errors, put the last tool error text verbatim on one line starting %s instead.`,
+Never answer from memory. If the web tool errors, put the last tool error text verbatim on one line starting %s instead.`,
 		realPipeQuery, realMarkerURL, realMarkerQuote, realMarkerErr)
 }
 
@@ -123,8 +123,8 @@ func TestRealModelOpenCodeWebSearch(t *testing.T) {
 	r := guestRunner(t, sb)
 	logs := guestExecTimeout(t, r, "agent",
 		"grep -h 'mcp connected' "+opencodeInternalLogGlob+" 2>/dev/null | tail -3", 60*time.Second)
-	if !strings.Contains(logs, "server=asb-web") || !strings.Contains(logs, "tools=2") {
-		t.Errorf("guest OpenCode log lacks the asb-web MCP connect line (server=asb-web tools=2):\n%s", truncate(logs, 1500))
+	if !strings.Contains(logs, "server=asb-web") || !strings.Contains(logs, "tools=1") {
+		t.Errorf("guest OpenCode log lacks the asb-web MCP connect line (server=asb-web tools=1):\n%s", truncate(logs, 1500))
 	} else {
 		t.Logf("guest OpenCode MCP witness: %s", strings.TrimSpace(logs))
 	}

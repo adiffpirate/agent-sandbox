@@ -136,22 +136,29 @@ func TestOpenCodeConfigOutputHalfContext(t *testing.T) {
 	}
 }
 
-// TestOpenCodeConfigWebKeys covers the two web keys of the pipe era. Web-ON
-// turns OpenCode's own cloud-provider search OFF with the S0-proven literal
-// `"websearch": false` and registers the asb-web local MCP server: the helper
-// as its command, and `"timeout": 60000` as an INTEGER (R2 — the pinned 2.2.7
-// normalizes it to startup/catalog/execution 60000, which is the webpipe
-// request cap, while the helper's own upstream timeout stays 55 s). Web-OFF
-// carries neither key, byte-identical to the pre-web fixture. The name
-// "webfetch" is OpenCode's built-in tool and must never be the MCP server key.
+// TestOpenCodeConfigWebKeys covers the web keys of the single-tool era.
+// Web-ON turns OpenCode's own cloud-provider search OFF with the S0-proven
+// literal `"websearch": false`, denies the built-in `webfetch` tool through
+// the permissions array (last-match-wins: the deny rides AFTER the allow-all),
+// and registers the asb-web local MCP server: the helper as its command, and
+// `"timeout": 60000` as an INTEGER (R2 — the pinned 2.2.7 normalizes it to
+// startup/catalog/execution 60000, which is the webpipe request cap, while the
+// helper's own upstream timeout stays 55 s). Web-OFF carries neither key,
+// byte-identical to the pre-web fixture. "webfetch" may only ever appear as
+// the denied permission action — never as an MCP server key.
 func TestOpenCodeConfigWebKeys(t *testing.T) {
 	got := OpenCodeConfigJSON("code", 124000, "local", true)
 	if !json.Valid([]byte(got)) {
 		t.Fatalf("config is not valid JSON:\n%s", got)
 	}
 	var doc struct {
-		Websearch *bool `json:"websearch"`
-		MCP       struct {
+		Websearch   *bool `json:"websearch"`
+		Permissions []struct {
+			Action   string `json:"action"`
+			Resource string `json:"resource"`
+			Effect   string `json:"effect"`
+		} `json:"permissions"`
+		MCP struct {
 			Servers map[string]struct {
 				Type    string   `json:"type"`
 				Command []string `json:"command"`
@@ -166,6 +173,23 @@ func TestOpenCodeConfigWebKeys(t *testing.T) {
 		t.Errorf(`config has no "websearch" key, want the literal false (the built-in cloud search must be off)`)
 	} else if *doc.Websearch {
 		t.Errorf(`"websearch" = true, want false`)
+	}
+	// The built-in webfetch decoy must be denied, and the deny must ride
+	// AFTER the allow-all (V2 permissions are last-match-wins).
+	var allowAll, denyFetch = -1, -1
+	for i, p := range doc.Permissions {
+		if p.Action == "*" && p.Effect == "allow" {
+			allowAll = i
+		}
+		if p.Action == "webfetch" && p.Effect == "deny" {
+			denyFetch = i
+		}
+	}
+	if allowAll < 0 || denyFetch < 0 {
+		t.Errorf("permissions lack the allow-all + webfetch-deny pair: %+v", doc.Permissions)
+	} else if denyFetch < allowAll {
+		t.Errorf("webfetch deny (index %d) must ride after the allow-all (index %d): %+v",
+			denyFetch, allowAll, doc.Permissions)
 	}
 	server, ok := doc.MCP.Servers["asb-web"]
 	if !ok {
@@ -187,12 +211,17 @@ func TestOpenCodeConfigWebKeys(t *testing.T) {
 	if !strings.Contains(got, `"timeout": 60000`) {
 		t.Errorf(`asb-web timeout must be the bare integer 60000 in the config text:\n%s`, got)
 	}
-	if strings.Contains(got, `"webfetch"`) {
-		t.Errorf("config must not name an MCP server webfetch (built-in tool name):\n%s", got)
+	for name := range doc.MCP.Servers {
+		if name == "webfetch" {
+			t.Errorf("config must not name an MCP server webfetch (built-in tool name):\n%s", got)
+		}
 	}
 	off := OpenCodeConfigJSON("code", 124000, "local", false)
 	if strings.Contains(off, "websearch") || strings.Contains(off, `"mcp"`) {
 		t.Errorf("off config must carry neither websearch nor mcp keys:\n%s", off)
+	}
+	if strings.Contains(off, "webfetch") {
+		t.Errorf("off config must carry no webfetch deny either (byte-identical pre-web):\n%s", off)
 	}
 	if off != task9Fixture(t, "opencode-config.json") {
 		t.Errorf("off config drifted from the golden fixture")
@@ -439,11 +468,11 @@ func TestStartOpenCodeWebAddonChain(t *testing.T) {
 
 // TestWebfetchMCPPyTemplate pins the pipe-era helper as written: ONE const
 // with ONE marker (the pinned guest endpoint of the web pipe), the pipe's two
-// routes spelled out from it, exactly the two tools, the 55 s upstream
-// timeout that fits the 60000 ms MCP budget (R2), and the client-side
-// MAX_TEXT clamp. Everything the provider era baked in is gone: no upstream
-// leg of its own (the banned list below names the two that used to be there),
-// and no guest-side SSRF twin either — admission is the pipe's
+// routes spelled out from it, exactly ONE tool (web — the single-tool flow),
+// the 55 s upstream timeout that fits the 60000 ms MCP budget (R2), and the
+// client-side MAX_TEXT clamp. Everything the provider era baked in is gone:
+// no upstream leg of its own (the banned list below names the two that used
+// to be there), and no guest-side SSRF twin either — admission is the pipe's
 // job now (defense-in-depth lives host-side), so a stale local guard would
 // only ever refuse a page the pipe already admitted.
 func TestWebfetchMCPPyTemplate(t *testing.T) {
@@ -452,7 +481,7 @@ func TestWebfetchMCPPyTemplate(t *testing.T) {
 		"#!/usr/bin/env python3",
 		`http://10.0.2.100:8444/search`,
 		`http://10.0.2.100:8444/fetch`,
-		`"web_search"`, `"web_read"`,
+		`"name": "web"`,
 		"initialize", "tools/list", "tools/call",
 		`"name": "asb-web"`,
 		"MAX_TEXT = 200000",
@@ -463,9 +492,13 @@ func TestWebfetchMCPPyTemplate(t *testing.T) {
 			t.Errorf("helper missing %q:\n%s", frag, helper)
 		}
 	}
+	// The two-tool era is gone for good: the split names must not come back
+	// as tool names (the pipe routes /search and /fetch remain; the tool
+	// surface is one).
 	for _, banned := range []string{
 		"legacy-api", "legacy-extract", "X-Legacy", "PROVIDER", "EXTRACT_URL",
 		"target_refusal", "ipaddress", "100.64.0.0/10",
+		`"web_search"`, `"web_read"`,
 		webPipeURLMarker,
 	} {
 		if strings.Contains(helper, banned) {

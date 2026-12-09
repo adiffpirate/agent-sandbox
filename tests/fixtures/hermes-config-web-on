@@ -7,11 +7,12 @@ memory:
   user_profile_enabled: true
 persona:
   style: concise
-web:
-  backend: asb
-  search_backend: asb
-  extract_backend: asb
 plugins:
   enabled:
   - keepme
   - asb
+  entries:
+    asb:
+      allow_tool_override: true
+web:
+  keyless_fallback: false

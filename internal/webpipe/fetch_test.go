@@ -33,7 +33,7 @@ func TestFetchOffListRefusedNoEgress(t *testing.T) {
 	p.waybackBase = wayback.URL
 
 	rec := serve(t, p, http.MethodPost, "/fetch", fmt.Sprintf(`{"url":%q}`, page.URL+"/secret-page"))
-	const sentence = "fetch refused: that URL was not returned by a recent search on this sandbox. Run a web_search first (a site: query works)."
+	const sentence = "fetch refused: that URL was not returned by a recent search on this sandbox. Search first with the web tool (a site: query works), then read one of the URLs it returns."
 	if got := mustError(t, rec); got != sentence {
 		t.Fatalf("refusal = %q, want the §6 sentence verbatim", got)
 	}

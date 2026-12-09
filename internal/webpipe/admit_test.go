@@ -88,7 +88,7 @@ func TestHostListedMatchesProxyScript(t *testing.T) {
 // transport: model-only gates on the ledger, sites gates on the whitelist
 // matcher, all admits, and scheme + .onion rules apply everywhere.
 func TestAdmitMatrixModes(t *testing.T) {
-	const sentence = "fetch refused: that URL was not returned by a recent search on this sandbox. Run a web_search first (a site: query works)."
+	const sentence = "fetch refused: that URL was not returned by a recent search on this sandbox. Search first with the web tool (a site: query works), then read one of the URLs it returns."
 
 	logs := &logBox{}
 	modelOnly := New(Config{Mode: "model-only", Logf: logs.add})

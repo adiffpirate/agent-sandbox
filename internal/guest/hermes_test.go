@@ -152,17 +152,19 @@ func runConfigPatch(t *testing.T, script, seed string) string {
 
 // TestHermesConfigPatchWebBlock runs the patch over a guest config an older
 // boot left behind: the stale legacy-row backend web block plus a
-// plugins.enabled row the
-// daemon does NOT own (keepme). On: the three daemon-owned web keys carry the
-// appliance's own plugin id (per-capability plus the shared one, so every
-// hermes read path sees it), the stale legacy-row values are replaced, and
-// plugins.enabled gains asb — appended, never rewritten. Off: the three web
-// keys pop, the now-empty web block goes with
-// them, and asb alone leaves plugins.enabled while keepme survives. Nothing
-// else moves. The legacy-row bans are the sharp R11 backing: the seed
-// genuinely carries that stale value, so the ban only passes when the patch
-// actually removed (on) or dropped (off) it — this unit ownership pin is
-// what the e2e gave up to hermes' own config migration.
+// plugins.enabled row the daemon does NOT own (keepme), plus keys the patch
+// must never touch. The single-tool era keeps the web block dark in BOTH
+// states: the plugin registers no web provider, so the built-in web tools
+// must stay dark, and the daemon's owned backend keys are popped whether the
+// add-on is on or off (an older boot's rows would otherwise linger). On: the
+// three owned keys pop, the stale legacy-row block goes with them (it held
+// nothing else), and plugins.enabled gains asb — appended, never rewritten.
+// Off: the same pops, and asb alone leaves plugins.enabled while keepme
+// survives. Nothing else moves. The legacy-row bans are the sharp R11
+// backing: the seed genuinely carries that stale value, so the ban only
+// passes when the patch actually removed (on) or dropped (off) it — this
+// unit ownership pin is what the e2e gave up to hermes' own config
+// migration.
 func TestHermesConfigPatchWebBlock(t *testing.T) {
 	seed := hermesFixture(t, "hermes-config-seed")
 
@@ -171,16 +173,19 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 		if want := hermesFixture(t, "hermes-config-web-on"); got != want {
 			t.Fatalf("web-on config =\n%s\nwant fixture:\n%s", got, want)
 		}
-		for _, frag := range []string{
-			"backend: asb", "search_backend: asb", "extract_backend: asb",
-			"- keepme", "- asb",
-		} {
+		for _, frag := range []string{"- keepme", "- asb",
+			"keyless_fallback: false", "allow_tool_override: true"} {
 			if !strings.Contains(got, frag) {
 				t.Errorf("web-on config missing %q:\n%s", frag, got)
 			}
 		}
-		if strings.Contains(got, "legacy-row") {
-			t.Errorf("web-on config kept the stale web value from the old boot:\n%s", got)
+		// The built-in web tools stay dark: no owned backend key and no
+		// stale legacy-row value may survive a web-on boot. (The web block
+		// itself legitimately carries the daemon's keyless_fallback row.)
+		for _, banned := range []string{"backend", "legacy-row"} {
+			if strings.Contains(got, banned) {
+				t.Errorf("web-on config carries %q (the built-in web tools must stay dark):\n%s", banned, got)
+			}
 		}
 	})
 
@@ -234,10 +239,22 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 		}
 	})
 
-	t.Run("on-replaces-scalar-web", func(t *testing.T) {
+	t.Run("on-leaves-malformed-scalar-web-alone", func(t *testing.T) {
+		// Ownership precision over invention: a scalar `web:` block is
+		// malformed config the daemon was never asked to own (the same
+		// house rule as off-ignores-malformed-plugins-keys below), so the
+		// on render leaves it exactly where it is — the owned backend keys
+		// are absent either way, which is what keeps the built-in web tools
+		// dark — and the plugin opt-in row still lands.
 		got := runConfigPatch(t, HermesConfigPatchPy("code", true), "web: exa\n")
-		if !strings.Contains(got, "backend: asb") || strings.Contains(got, "exa") {
-			t.Errorf("scalar web block not replaced:\n%s", got)
+		if !strings.Contains(got, "web: exa") {
+			t.Errorf("malformed scalar web block was invented over:\n%s", got)
+		}
+		if strings.Contains(got, "backend:") {
+			t.Errorf("on render grew a backend key over a scalar web block:\n%s", got)
+		}
+		if !strings.Contains(got, "- asb") {
+			t.Errorf("plugin opt-in row missing over a scalar web block:\n%s", got)
 		}
 	})
 
@@ -311,8 +328,8 @@ func TestHermesConfigPatchWebBlock(t *testing.T) {
 			t.Errorf("plugin id appears outside a quoted literal:\n%s", script)
 		}
 		got := runConfigPatch(t, script, "web: exa\n")
-		if !strings.Contains(got, "backend: asb") || strings.Contains(got, "exa") {
-			t.Errorf("plugin id not landed verbatim:\n%s", got)
+		if !strings.Contains(got, "- asb") || strings.Contains(got, "backend:") {
+			t.Errorf("plugin id not landed verbatim as the opt-in row:\n%s", got)
 		}
 	})
 

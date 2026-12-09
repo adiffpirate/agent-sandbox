@@ -159,7 +159,7 @@ func TestSearchRecordsLedgerThenFetchAllowed(t *testing.T) {
 	})
 
 	target := page.URL + "/page.html"
-	const sentence = "fetch refused: that URL was not returned by a recent search on this sandbox. Run a web_search first (a site: query works)."
+	const sentence = "fetch refused: that URL was not returned by a recent search on this sandbox. Search first with the web tool (a site: query works), then read one of the URLs it returns."
 
 	rec := serve(t, p, http.MethodPost, "/fetch", fmt.Sprintf(`{"url":%q}`, target))
 	if got := mustError(t, rec); got != sentence {
