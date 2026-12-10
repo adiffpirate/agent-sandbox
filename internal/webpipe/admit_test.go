@@ -85,8 +85,10 @@ func TestHostListedMatchesProxyScript(t *testing.T) {
 }
 
 // TestAdmitMatrixModes pins §6 admission per network mode BEFORE any
-// transport: model-only gates on the ledger, sites gates on the whitelist
-// matcher, all admits, and scheme + .onion rules apply everywhere.
+// transport: model-only gates on the ledger, sites gates on the ledger OR the
+// whitelist matcher (the web add-on's promise — any URL this pipe's own
+// searches returned — must hold in every mode, whitelist or not), all admits,
+// and scheme + .onion rules apply everywhere.
 func TestAdmitMatrixModes(t *testing.T) {
 	const sentence = "fetch refused: that URL was not returned by a recent search on this sandbox. Search first with the web tool (a site: query works), then read one of the URLs it returns."
 
@@ -95,6 +97,12 @@ func TestAdmitMatrixModes(t *testing.T) {
 	modelOnly.ledger.Add([]string{"https://example.com/page?x=1#frag"})
 
 	sites := New(Config{Mode: "sites", Domains: []string{"example.com", "api.example.com"}, Logf: logs.add})
+	// A sites box whose whitelist does NOT contain the searched host: the
+	// ledger alone must admit it (the add-on promise), and the refusal for
+	// anything off-ledger AND off-whitelist must be the single taught-flow
+	// sentence, not a whitelist plea that invites domain hoarding.
+	sitesLedger := New(Config{Mode: "sites", Logf: logs.add})
+	sitesLedger.ledger.Add([]string{"https://searched.test/page"})
 
 	all := New(Config{Mode: "all", Logf: logs.add})
 	allTor := New(Config{Mode: "all", TorProxyURL: "socks5h://127.0.0.1:9050", Logf: logs.add})
@@ -118,6 +126,10 @@ func TestAdmitMatrixModes(t *testing.T) {
 		{"sites near-miss notexample", sites, "https://notexample.com/x", false, ""},
 		{"sites near-miss apix", sites, "https://apixexample.com/x", false, ""},
 		{"sites prefix attack", sites, "https://example.com.attacker.test/x", false, ""},
+		{"sites ledger hit off-whitelist", sitesLedger, "https://searched.test/page", true, ""},
+		{"sites ledger hit scheme-insensitive", sitesLedger, "http://searched.test/page", true, ""},
+		{"sites off-ledger off-whitelist", sitesLedger, "https://never.test/x", false, sentence},
+		{"sites ledger miss query differs", sitesLedger, "https://searched.test/other", false, sentence},
 		{"all admits anything", all, "https://anywhere.test/whatever", true, ""},
 		{"scheme rejected in model-only", modelOnly, "ftp://example.com/page", false, "only http and https URLs can be read"},
 		{"scheme rejected in all-mode", all, "javascript:alert(1)", false, "only http and https URLs can be read"},

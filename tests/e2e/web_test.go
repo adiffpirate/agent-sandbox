@@ -297,13 +297,16 @@ func TestWebModelOnlyPipe(t *testing.T) {
 	t.Logf("guest OpenCode log: %s", line)
 }
 
-// TestWebSitesBoxWhitelistAdmission proves sites-mode pipe admission: a
-// user-whitelisted host is fetched WITHOUT any prior search, a
-// non-whitelisted host is refused with the whitelist sentence, and the
-// whitelist edit that moves example.com in lands through the domains PATCH
-// — which BOUNCES the live box (the pipe re-boots with the new list). Both
-// guest tunnels are pinned separately: public 443 rides the whitelist
-// proxy DNAT, the pipe rides guestfwd 8444.
+// TestWebSitesBoxWhitelistAdmission proves sites-mode pipe admission is
+// ledger OR whitelist: a user-whitelisted host is fetched WITHOUT any prior
+// search, a URL the pipe's own search just returned is fetched even though
+// no whitelist lists it (the add-on promise — searching must never require
+// whitelisting), and a host off-ledger AND off-whitelist is refused with the
+// §6 sentence, never a whitelist plea. The whitelist edit that moves
+// example.com in lands through the domains PATCH — which BOUNCES the live
+// box (the pipe re-boots with the new list). Both guest tunnels are pinned
+// separately: public 443 rides the whitelist proxy DNAT, the pipe rides
+// guestfwd 8444.
 func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 	auditScenario(t)
 	ensureGolden(t)
@@ -321,7 +324,8 @@ func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 	r := guestRunner(t, sb)
 
 	// Pre-PATCH baseline: the stored whitelist (example.net) admits its
-	// host unsearched, and example.com is refused by the whitelist rule.
+	// host unsearched, and example.com — off-ledger AND off-whitelist —
+	// is refused with the §6 sentence.
 	netReply, err := pipePostFetch(sb, "https://example.net/")
 	if err != nil {
 		t.Fatalf("host-side POST /fetch example.net: %v", err)
@@ -334,8 +338,8 @@ func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("host-side POST /fetch example.com: %v", err)
 	}
-	if !strings.Contains(comReply.Error, "fetch refused: example.com is not in this sandbox's site whitelist") {
-		t.Fatalf("pre-PATCH example.com reply = %q, want the whitelist refusal", comReply.raw)
+	if comReply.Error != offLedgerRefusalSentence {
+		t.Fatalf("pre-PATCH example.com reply = %q, want the §6 sentence verbatim", comReply.raw)
 	}
 
 	// Move example.com into the whitelist. A Domains write bounces the
@@ -354,8 +358,9 @@ func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 		t.Fatalf("OpenCode /api/info after the domains bounce: %v", err)
 	}
 
-	// User-whitelisted example.com now passes WITHOUT a prior search —
-	// sites admission is the whitelist, never the ledger.
+	// User-whitelisted example.com now passes WITHOUT a prior search — the
+	// whitelist stays a search-free channel; the ledger is the add-on's own
+	// channel, pinned below.
 	comReply, err = pipePostFetch(sb, "https://example.com/")
 	if err != nil {
 		t.Fatalf("host-side POST /fetch example.com post-PATCH: %v", err)
@@ -366,13 +371,52 @@ func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 	t.Logf("user-whitelisted example.com admitted unsearched via %s (%d bytes)",
 		comReply.Via, len(comReply.Text))
 
-	// example.org was never whitelisted: refused with the same sentence.
+	// example.org was never whitelisted nor searched: refused with the §6
+	// sentence — the refusal must teach the flow, not ask for domains.
 	orgReply, err := pipePostFetch(sb, "https://example.org/")
 	if err != nil {
 		t.Fatalf("host-side POST /fetch example.org: %v", err)
 	}
-	if !strings.Contains(orgReply.Error, "fetch refused: example.org is not in this sandbox's site whitelist") {
-		t.Fatalf("example.org reply = %q, want the whitelist refusal", orgReply.raw)
+	if orgReply.Error != offLedgerRefusalSentence {
+		t.Fatalf("example.org reply = %q, want the §6 sentence verbatim", orgReply.raw)
+	}
+
+	// The add-on promise on a sites box (the manual-test regression): a URL
+	// this pipe's own search returned is admitted even though NO whitelist
+	// lists it — searching must never require whitelisting the whole web.
+	// Live engines vary, so walk a few results and fail with every reply
+	// body if none extracts — never softer.
+	search, err := pipeGetSearch(sb, "site admission proof")
+	if err != nil {
+		t.Fatalf("host-side GET /search: %v", err)
+	}
+	if len(search.Results) == 0 {
+		t.Fatalf("host-side search returned no results: %s", search.raw)
+	}
+	var tried []string
+	admitted := false
+	for _, res := range search.Results[:min(len(search.Results), 4)] {
+		res2, ferr := pipePostFetch(sb, res.URL)
+		if ferr != nil {
+			tried = append(tried, fmt.Sprintf("%s: %v", res.URL, ferr))
+			continue
+		}
+		if res2.Error != "" {
+			tried = append(tried, fmt.Sprintf("%s: error %q", res.URL, res2.Error))
+			continue
+		}
+		if strings.TrimSpace(res2.Text) == "" {
+			tried = append(tried, fmt.Sprintf("%s: empty text via %s", res.URL, res2.Via))
+			continue
+		}
+		admitted = true
+		t.Logf("searched URL %s admitted on a sites box via %s (%d bytes), whitelist untouched",
+			res.URL, res2.Via, len(res2.Text))
+		break
+	}
+	if !admitted {
+		t.Fatalf("no searched result survived /fetch on a sites box (add-on promise failed):\n%s",
+			strings.Join(tried, "\n"))
 	}
 
 	// Guest tunnels, one assertion per spec: public traffic rides the

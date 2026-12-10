@@ -65,8 +65,9 @@ type verdict struct {
 // refuses:
 //   - model-only (the default): only URLs this pipe's own recent searches
 //     returned (the search-ledger; the whitelist stays meaningful);
-//   - sites: the host must pass the same matcher the guest whitelist proxy
-//     uses (hostListed);
+//   - sites: the ledger OR the same matcher the guest whitelist proxy uses
+//     (hostListed) — the add-on's search-then-read promise holds in every
+//     mode, so a searched URL never needs whitelisting;
 //   - all: admitted (the box already has unrestricted egress; the pipe adds
 //     privacy, not a gate) — but the fetch layer still SSRF-guards the direct
 //     leg for these boxes.
@@ -94,11 +95,17 @@ func (p *Pipe) admit(rawURL string) verdict {
 		p.logf("admit: all-mode box: %s", rawURL)
 		return verdict{allow: true, key: key, host: host}
 	case "sites":
-		if !hostListed(u.Hostname(), p.cfg.Domains) {
-			return verdict{msg: "fetch refused: " + strings.ToLower(u.Hostname()) +
-				" is not in this sandbox's site whitelist"}
+		// The web add-on's promise holds in every mode: a URL this pipe's
+		// own searches returned is readable (ledger, TTL-bound) even when the
+		// operator's whitelist does not list it — searching must never require
+		// whitelisting the whole web. The whitelist stays a second, search-free
+		// channel. The refusal for anything off-ledger AND off-whitelist is the
+		// single taught-flow sentence, not a whitelist plea that invites
+		// domain hoarding.
+		if p.ledger.Has(key) || hostListed(u.Hostname(), p.cfg.Domains) {
+			return verdict{allow: true, key: key, host: host}
 		}
-		return verdict{allow: true, key: key, host: host}
+		return verdict{msg: offLedgerRefusal}
 	default: // model-only
 		if !p.ledger.Has(key) {
 			return verdict{msg: offLedgerRefusal}
