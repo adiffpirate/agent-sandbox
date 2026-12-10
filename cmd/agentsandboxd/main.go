@@ -16,6 +16,7 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/api"
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
+	"github.com/adiffpirate/agent-sandbox/internal/orchestrator"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 	"github.com/adiffpirate/agent-sandbox/internal/webservices"
 	"github.com/adiffpirate/agent-sandbox/internal/webui"
@@ -113,6 +114,15 @@ func run(args []string) error {
 		Tor:     cfg.TorSocksPort,
 		Reader:  cfg.ReaderPort,
 	})
+	// A daemon restart (including the self-update's unit restart) must not
+	// orphan the pipes of running boxes: the web pipe is the ONE per-slot
+	// listener that lives inside this process, while qemu, virtiofsd, haproxy
+	// and the host proxy are separate processes and survive. Re-arm before
+	// serving; RearmWebPipes is fail-soft per box.
+	if n := orchestrator.RearmWebPipes(reg, *stateDir, web.Ports(),
+		func(s string) { fmt.Fprintln(os.Stderr, "agentsandboxd:", s) }); n > 0 {
+		fmt.Fprintf(os.Stderr, "agentsandboxd: re-armed %d web pipe(s) for running sandboxes\n", n)
+	}
 	srv := &http.Server{
 		Addr: fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort),
 		Handler: newRootHandler(api.Deps{

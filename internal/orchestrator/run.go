@@ -255,14 +255,7 @@ func ensureWebBoot(sb *sandbox.Sandbox, st RunState, p sandbox.Paths, ports sand
 		return err
 	}
 	svc := st.WebServices.Ports()
-	return startWebPipe(p, ports, webpipe.Config{
-		SearxngURL:  fmt.Sprintf("http://127.0.0.1:%d", svc.Searxng),
-		TorProxyURL: fmt.Sprintf("socks5h://127.0.0.1:%d", svc.Tor),
-		ReaderURL:   fmt.Sprintf("http://127.0.0.1:%d", svc.Reader),
-		Mode:        sb.Settings.NetworkMode,
-		Domains:     sb.Settings.Domains,
-		Logf:        st.Logf,
-	}, st.Logf)
+	return startWebPipe(p, ports, webPipeConfig(sb, svc, st.Logf), st.Logf)
 }
 
 // SyncAddonsForBoot stages the Docker add-on's selected images into the
