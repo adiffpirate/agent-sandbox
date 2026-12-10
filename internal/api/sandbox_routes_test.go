@@ -361,6 +361,92 @@ func TestRotatePasswordRestartsAndRedacts(t *testing.T) {
 	}
 }
 
+// TestSetPasswordVerbatimAndRefusals pins the operator-chosen password: a
+// valid value is stored VERBATIM — spaces and UTF-8 included, because both
+// env parsers take the value literally apart from the refused characters —
+// and an explicit Reveal shows exactly it. A value the route refuses (short,
+// quotes, backslash, line break) is a 400 BEFORE any env write or bounce. An
+// absent password still rotates random, so the old contract survives.
+func TestSetPasswordVerbatimAndRefusals(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "model-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sandbox.PathsFor(dir, sb.ID)
+	if err := sandbox.WriteEnv(p.EnvFile, &sandbox.Env{LLMAPIKey: "SUPERSECRETKEY", OpenCodePassword: "b2c3d4e5b2c3d4e5", HermesPassword: "b2c3d4e5b2c3d4e5"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, pw := range []string{"com espaço e ção", "pässwörd-ção-1"} {
+		code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/rotate-password",
+			map[string]any{"which": "agent", "password": pw})
+		if code != http.StatusOK {
+			t.Fatalf("set %q = %d; %s", pw, code, body)
+		}
+		var resp struct {
+			Job jobs.Snapshot `json:"job"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil || resp.Job.ID == "" {
+			t.Fatalf("set %q response = %s (%v)", pw, body, err)
+		}
+		if bytes.Contains(body, []byte(pw)) {
+			t.Errorf("set response leaked the password: %s", body)
+		}
+		snap := waitRouteJob(t, svc, resp.Job.ID)
+		if strings.Contains(strings.Join(snap.Logs, "\n"), pw) {
+			t.Errorf("job log leaked the set password: %#v", snap.Logs)
+		}
+		env, err := sandbox.LoadEnv(p.EnvFile)
+		if err != nil || env.OpenCodePassword != pw {
+			t.Fatalf("set %q stored as %q (err %v)", pw, env.OpenCodePassword, err)
+		}
+		code, body = doRequest(t, h, http.MethodGet, "/api/sandboxes/"+sb.ID+"/password", nil)
+		var revealed struct {
+			Password string `json:"password"`
+		}
+		if err := json.Unmarshal(body, &revealed); err != nil || revealed.Password != pw {
+			t.Fatalf("reveal after setting %q = %d %s (err %v)", pw, code, body, err)
+		}
+	}
+
+	// Refusals happen before the env write: nothing above moved, and each bad
+	// value answers 400 without queuing a job.
+	before, err := sandbox.LoadEnv(p.EnvFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"short", `has"quote`, `back\slash`, "line\nbreak"} {
+		code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/rotate-password",
+			map[string]any{"which": "agent", "password": bad})
+		if code != http.StatusBadRequest {
+			t.Errorf("refusal for %q = %d; %s", bad, code, body)
+		}
+	}
+	after, err := sandbox.LoadEnv(p.EnvFile)
+	if err != nil || after.OpenCodePassword != before.OpenCodePassword {
+		t.Fatalf("a refused set touched the env: %#v vs %#v (err %v)", after, before, err)
+	}
+
+	// Absent password: the old random rotation, unchanged.
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/rotate-password",
+		map[string]any{"which": "agent"})
+	if code != http.StatusOK {
+		t.Fatalf("random rotate = %d; %s", code, body)
+	}
+	var lastResp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &lastResp); err != nil || lastResp.Job.ID == "" {
+		t.Fatalf("random rotate response = %s (%v)", body, err)
+	}
+	waitRouteJob(t, svc, lastResp.Job.ID)
+	env, err := sandbox.LoadEnv(p.EnvFile)
+	if err != nil || env.OpenCodePassword != ops.secret {
+		t.Fatalf("random rotate stored %q, want the generated secret", env.OpenCodePassword)
+	}
+}
+
 func TestStartMemoryRefusal(t *testing.T) {
 	svc, h, ops, dir := newTestService(t)
 	small, err := svc.reg.Create("Kitchen Notes", "", sandbox.Settings{Agent: "opencode", Memory: "4G"})

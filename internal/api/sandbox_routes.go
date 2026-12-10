@@ -746,13 +746,27 @@ func (h *handler) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purgeFolder": body.Purge, "job": j.Snapshot()})
 }
 
+// validAgentPassword is the rule for an operator-chosen agent password: at
+// least 8 runes, and none of the characters the two env consumers disagree
+// about — systemd's EnvironmentFile quote-strips and backslash-escapes, and
+// the docker/hermes .env parser does the same or worse — plus no line break
+// (the env file is line-based). A password passing this rule is stored and
+// installed verbatim.
+func validAgentPassword(s string) bool {
+	if len([]rune(s)) < 8 {
+		return false
+	}
+	return !strings.ContainsAny(s, "\"'\\\n\r")
+}
+
 func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
 	sb, ok := h.sandboxOr404(w, r)
 	if !ok {
 		return
 	}
 	var body struct {
-		Which string `json:"which"`
+		Which    string `json:"which"`
+		Password string `json:"password"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
@@ -760,6 +774,11 @@ func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Which != "" && body.Which != "agent" {
 		WriteError(w, http.StatusBadRequest, "invalid_which", "Only the active agent password can be rotated.")
+		return
+	}
+	if body.Password != "" && !validAgentPassword(body.Password) {
+		WriteError(w, http.StatusBadRequest, "invalid_password",
+			"The password must be at least 8 characters and cannot contain quotes, backslashes or line breaks.")
 		return
 	}
 	p := h.svc.paths(sb)
@@ -771,10 +790,17 @@ func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// An operator-chosen password rides verbatim; absent, the rotation
+		// generates one. Both land in the same env field the Start* hook
+		// installs, so boot and bounce never disagree about the secret.
+		secret := body.Password
+		if secret == "" {
+			secret = h.svc.randomSecret()
+		}
 		if sb.Settings.Agent == "hermes" {
-			env.HermesPassword = h.svc.randomSecret()
+			env.HermesPassword = secret
 		} else {
-			env.OpenCodePassword = h.svc.randomSecret()
+			env.OpenCodePassword = secret
 		}
 		if err := h.svc.writeEnv(p.EnvFile, env); err != nil {
 			return err
