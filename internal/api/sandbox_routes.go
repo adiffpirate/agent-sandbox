@@ -746,17 +746,16 @@ func (h *handler) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purgeFolder": body.Purge, "job": j.Snapshot()})
 }
 
-// validAgentPassword is the rule for an operator-chosen agent password: at
-// least 8 runes, and none of the characters the two env consumers disagree
-// about — systemd's EnvironmentFile quote-strips and backslash-escapes, and
-// the docker/hermes .env parser does the same or worse — plus no line break
-// (the env file is line-based). A password passing this rule is stored and
-// installed verbatim.
+// validAgentPassword is deliberately permissive: the operator owns the
+// password policy. The only refusal the channel forces is a line break —
+// every env file in the path (the host settings file, the systemd
+// EnvironmentFile) is line-based, and a newline would corrupt the file
+// rather than install a different secret. Everything else round-trips
+// byte-for-byte: the host settings file stores an asb64: marker form and the
+// guest env file is systemd-quoted (sandbox.SystemdEnvValue), so quotes,
+// backslashes, spaces and UTF-8 install exactly as typed.
 func validAgentPassword(s string) bool {
-	if len([]rune(s)) < 8 {
-		return false
-	}
-	return !strings.ContainsAny(s, "\"'\\\n\r")
+	return !strings.ContainsAny(s, "\n\r")
 }
 
 func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
@@ -778,7 +777,7 @@ func (h *handler) rotatePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Password != "" && !validAgentPassword(body.Password) {
 		WriteError(w, http.StatusBadRequest, "invalid_password",
-			"The password must be at least 8 characters and cannot contain quotes, backslashes or line breaks.")
+			"The password cannot contain line breaks: every env file that installs it is line-based.")
 		return
 	}
 	p := h.svc.paths(sb)

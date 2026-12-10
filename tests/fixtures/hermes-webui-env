@@ -1,6 +1,6 @@
 HERMES_WEBUI_HOST=0.0.0.0
 HERMES_WEBUI_PORT=19090
-HERMES_WEBUI_PASSWORD=fixture-password
+HERMES_WEBUI_PASSWORD="fixture-password"
 HERMES_HOME=/home/agent/.hermes
 HERMES_WEBUI_AGENT_DIR=/home/agent/.hermes/hermes-agent
 HERMES_WEBUI_PYTHON=/home/agent/.hermes/hermes-agent/venv/bin/python

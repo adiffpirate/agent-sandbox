@@ -361,12 +361,13 @@ func TestRotatePasswordRestartsAndRedacts(t *testing.T) {
 	}
 }
 
-// TestSetPasswordVerbatimAndRefusals pins the operator-chosen password: a
-// valid value is stored VERBATIM — spaces and UTF-8 included, because both
-// env parsers take the value literally apart from the refused characters —
-// and an explicit Reveal shows exactly it. A value the route refuses (short,
-// quotes, backslash, line break) is a 400 BEFORE any env write or bounce. An
-// absent password still rotates random, so the old contract survives.
+// TestSetPasswordVerbatimAndRefusals pins the operator-chosen password: the
+// operator owns the policy, so every value except a line break is stored
+// VERBATIM — quotes, backslashes, spaces, UTF-8, short and padded included —
+// and an explicit Reveal shows exactly it. A line break is the one refusal
+// the channel forces (every env file in the path is line-based) and is a 400
+// BEFORE any env write or bounce. An absent password still rotates random, so
+// the old contract survives.
 func TestSetPasswordVerbatimAndRefusals(t *testing.T) {
 	svc, h, ops, dir := newTestService(t)
 	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "model-only"})
@@ -378,7 +379,7 @@ func TestSetPasswordVerbatimAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, pw := range []string{"com espaço e ção", "pässwörd-ção-1"} {
+	for _, pw := range []string{"com espaço e ção", "pässwörd-ção-1", `pa"ss wör\d-1`, "short", " leading and trailing "} {
 		code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/rotate-password",
 			map[string]any{"which": "agent", "password": pw})
 		if code != http.StatusOK {
@@ -416,7 +417,10 @@ func TestSetPasswordVerbatimAndRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"short", `has"quote`, `back\slash`, "line\nbreak"} {
+	// The operator owns the policy: quotes, backslashes, short and padded
+	// values all set verbatim above. The ONLY refusal the channel forces is
+	// a line break — every env file in the path is line-based.
+	for _, bad := range []string{"line\nbreak", "cr\rbreak"} {
 		code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/rotate-password",
 			map[string]any{"which": "agent", "password": bad})
 		if code != http.StatusBadRequest {

@@ -147,7 +147,7 @@ WantedBy=multi-user.target
 // OpenCodeEnvText is the root-owned env file systemd reads before dropping
 // privileges. Password first, then the free-model opt-out, as in bash.
 func OpenCodeEnvText(pw string) string {
-	return fmt.Sprintf("OPENCODE_PASSWORD=%s\nOPENCODE_DISABLE_FREE_MODELS=1\n", pw)
+	return fmt.Sprintf("OPENCODE_PASSWORD=%s\nOPENCODE_DISABLE_FREE_MODELS=1\n", sandbox.SystemdEnvValue(pw))
 }
 
 // installChain mirrors the single non-echoed root Exec in bash's

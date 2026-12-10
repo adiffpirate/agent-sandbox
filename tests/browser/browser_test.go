@@ -444,7 +444,10 @@ func TestSandboxPageFlows(t *testing.T) {
 	// leaves the modal mounted; a valid match queues the job and the strip
 	// narrates it; once the box is back, the next Reveal shows EXACTLY the
 	// set value — the job response never carries it.
-	const setPw = "set-me-Please1"
+	// Exotic on purpose: quotes, backslash and UTF-8 must survive the modal,
+	// the route, the systemd-quoted guest env file and the Reveal verbatim
+	// (no spaces: the read goes through norm, which collapses whitespace).
+	const setPw = `pa"sswör\d-1`
 	tab.cardAction("Password", "Change", "c-pw-open")
 	tab.setField("New password", setPw)
 	tab.setField("Repeat new password", setPw+"X")

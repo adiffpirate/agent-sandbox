@@ -79,16 +79,13 @@ function pwField(labelText) {
   return { node, input };
 }
 
-// passwordProblem mirrors the route's validAgentPassword (internal/api/
-// sandbox_routes.go) so a typo never costs a bounce; the server stays the
-// authority. Empty repeat means the fields differ; the route's rule is the
-// length and the quote/backslash/newline ban.
+// passwordProblem mirrors the route's ONLY forced refusal (a line break —
+// every env file that installs the secret is line-based) plus the repeat
+// check and the empty-field nudge. The operator owns the rest of the policy:
+// quotes, backslashes, spaces, UTF-8 and length all pass through verbatim.
 function passwordProblem(value, repeat) {
   if (value === "") return "Type the new password first.";
-  if ([...value].length < 8) return "The password must be at least 8 characters.";
-  if (/["'\\\n\r]/.test(value)) {
-    return "The password cannot contain quotes, backslashes or line breaks.";
-  }
+  if (/[\n\r]/.test(value)) return "The password cannot contain line breaks.";
   if (value !== repeat) return "The two passwords do not match.";
   return "";
 }

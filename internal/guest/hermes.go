@@ -157,7 +157,9 @@ yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
 // hermes_webui_env_text. systemd reads the password before dropping
 // privileges. It is the HERMES_PASSWORD of the host settings file; the web UI
 // sign-in user is 'admin', as documented in that file's comment. An empty LLM
-// key becomes "local" (bash's ${LLM_API_KEY:-local}).
+// key becomes "local" (bash's ${LLM_API_KEY:-local}). The password line is
+// double-quoted by sandbox.SystemdEnvValue so any character an operator sets
+// survives systemd's EnvironmentFile parser byte-for-byte.
 func HermesWebuiEnvText(model, agentPython string, ports sandbox.Ports, e *sandbox.Env) string {
 	pw, apiKey := "", ""
 	if e != nil {
@@ -175,7 +177,7 @@ HERMES_WEBUI_PYTHON=%s
 HERMES_INFERENCE_MODEL=%s
 OPENAI_API_KEY=%s
 OPENAI_BASE_URL=http://10.0.2.100:11434/v1
-`, ports.AgentVM, pw, agentPython, model, apiKey)
+`, ports.AgentVM, sandbox.SystemdEnvValue(pw), agentPython, model, apiKey)
 }
 
 // HermesUnit renders the systemd unit of bash's hermes_unit_text. ExecStart

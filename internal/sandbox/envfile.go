@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +13,59 @@ import (
 
 	"github.com/adiffpirate/agent-sandbox/internal/fsutil"
 )
+
+// passwordMarker prefixes the base64 form of an operator-chosen password in
+// the host settings file. The plaintext parser (envValue) strips matching
+// surrounding quotes and trims trailing whitespace, so a faithful store of an
+// arbitrary value needs a marker. Legacy plaintext lines (no marker) keep the
+// old semantics, and a corrupted marker degrades to the raw value instead of
+// bricking the box.
+const passwordMarker = "asb64:"
+
+func encodePassword(v string) string {
+	if v == "" {
+		return ""
+	}
+	return passwordMarker + base64.StdEncoding.EncodeToString([]byte(v))
+}
+
+func decodePassword(v string) string {
+	if !strings.HasPrefix(v, passwordMarker) {
+		return v
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(v, passwordMarker))
+	if err != nil {
+		return v
+	}
+	return string(raw)
+}
+
+// SystemdEnvValue renders a secret for a systemd EnvironmentFile: double
+// quoted, with backslash and double-quote escaped (plus the control escapes
+// as a belt), so systemd unescapes it to the exact bytes. A newline cannot
+// ride an env file at all; the route refuses those before a secret gets here.
+func SystemdEnvValue(v string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range v {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
 
 // Env is the set of secrets kept in a sandbox's host-side settings file.
 type Env struct {
@@ -61,8 +115,8 @@ func LoadEnv(envFile string) (*Env, error) {
 	e := &Env{}
 	if err == nil {
 		e.LLMAPIKey = envValue(data, "LLM_API_KEY")
-		e.OpenCodePassword = envValue(data, "OPENCODE_PASSWORD")
-		e.HermesPassword = envValue(data, "HERMES_PASSWORD")
+		e.OpenCodePassword = decodePassword(envValue(data, "OPENCODE_PASSWORD"))
+		e.HermesPassword = decodePassword(envValue(data, "HERMES_PASSWORD"))
 	}
 
 	// A blank password means "generate one", never "run without a password".
@@ -98,13 +152,15 @@ func WriteEnv(envFile string, e *Env) error {
 LLM_API_KEY=%s
 
 # Password for the OpenCode UI and API (Basic auth user 'opencode').
-# Change it here and rerun 'agent-sandbox run' to apply it.
+# Values the appliance writes carry an asb64: marker (base64) so any character
+# round-trips; a plaintext edit is read with the legacy rules (matching
+# surrounding quotes stripped, trailing spaces trimmed). Rerun the box to apply.
 OPENCODE_PASSWORD=%s
 
 # Password for the Hermes web UI sign-in (username 'admin').
-# Change it here and rerun 'agent-sandbox run --agent hermes' to apply it.
+# Same asb64: marker rule as the line above. Rerun the box to apply it.
 HERMES_PASSWORD=%s
-`, envID(envFile), e.LLMAPIKey, e.OpenCodePassword, e.HermesPassword)
+`, envID(envFile), e.LLMAPIKey, encodePassword(e.OpenCodePassword), encodePassword(e.HermesPassword))
 	if err := fsutil.WriteFileAtomic(envFile, []byte(data), 0600); err != nil {
 		return fmt.Errorf("write settings file %s: %w", envFile, err)
 	}

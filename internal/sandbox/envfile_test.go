@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -67,12 +68,14 @@ func TestLoadEnvGeneratesBlankPasswords(t *testing.T) {
 		"LLM_API_KEY=\n" +
 		"\n" +
 		"# Password for the OpenCode UI and API (Basic auth user 'opencode').\n" +
-		"# Change it here and rerun 'agent-sandbox run' to apply it.\n" +
-		"OPENCODE_PASSWORD=" + env.OpenCodePassword + "\n" +
+		"# Values the appliance writes carry an asb64: marker (base64) so any character\n" +
+		"# round-trips; a plaintext edit is read with the legacy rules (matching\n" +
+		"# surrounding quotes stripped, trailing spaces trimmed). Rerun the box to apply.\n" +
+		"OPENCODE_PASSWORD=asb64:" + base64.StdEncoding.EncodeToString([]byte(env.OpenCodePassword)) + "\n" +
 		"\n" +
 		"# Password for the Hermes web UI sign-in (username 'admin').\n" +
-		"# Change it here and rerun 'agent-sandbox run --agent hermes' to apply it.\n" +
-		"HERMES_PASSWORD=" + env.HermesPassword + "\n"
+		"# Same asb64: marker rule as the line above. Rerun the box to apply it.\n" +
+		"HERMES_PASSWORD=asb64:" + base64.StdEncoding.EncodeToString([]byte(env.HermesPassword)) + "\n"
 	if string(data) != want {
 		t.Errorf("rewritten file =\n%s\nwant\n%s", data, want)
 	}
@@ -206,4 +209,101 @@ func TestEnvFileNeverWorldReadable(t *testing.T) {
 	if *got != *want {
 		t.Errorf("round trip = %+v, want %+v", got, want)
 	}
+}
+
+// TestEnvPasswordRoundTripExotic pins the operator-chosen password's storage
+// contract: whatever the user sets — surrounding quotes, leading/trailing
+// spaces, backslashes, UTF-8 — comes back byte-identical through WriteEnv and
+// LoadEnv, because the plaintext parser strips matching surrounding quotes and
+// trims trailing whitespace. New writes therefore carry the asb64: marker.
+// Legacy plaintext files keep loading with the old semantics, and a corrupted
+// marker degrades to the raw value instead of bricking the box.
+func TestEnvPasswordRoundTripExotic(t *testing.T) {
+	path := envPath(t)
+	oc := ` pa"ss wör\d-1 `
+	hm := `hé"\\'x`
+	if err := WriteEnv(path, &Env{LLMAPIKey: "", OpenCodePassword: oc, HermesPassword: hm}); err != nil {
+		t.Fatalf("WriteEnv: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "OPENCODE_PASSWORD=asb64:") {
+		t.Errorf("written env file lacks the asb64 marker:\n%s", raw)
+	}
+	env, err := LoadEnv(path)
+	if err != nil {
+		t.Fatalf("LoadEnv: %v", err)
+	}
+	if env.OpenCodePassword != oc {
+		t.Errorf("OpenCode password round-trip = %q, want %q", env.OpenCodePassword, oc)
+	}
+	if env.HermesPassword != hm {
+		t.Errorf("Hermes password round-trip = %q, want %q", env.HermesPassword, hm)
+	}
+
+	// Legacy plaintext: old semantics untouched (quote strip + trailing trim).
+	writeTestEnv(t, path, "LLM_API_KEY=\nOPENCODE_PASSWORD=\"legacy-pw\"\nHERMES_PASSWORD=trim-me   \n", 0600)
+	env, err = LoadEnv(path)
+	if err != nil {
+		t.Fatalf("LoadEnv legacy: %v", err)
+	}
+	if env.OpenCodePassword != "legacy-pw" || env.HermesPassword != "trim-me" {
+		t.Errorf("legacy load = %q / %q, want legacy-pw / trim-me", env.OpenCodePassword, env.HermesPassword)
+	}
+
+	// A corrupted marker degrades to the raw value, never an error.
+	writeTestEnv(t, path, "LLM_API_KEY=\nOPENCODE_PASSWORD=asb64:!!not-base64!!\n", 0600)
+	env, err = LoadEnv(path)
+	if err != nil {
+		t.Fatalf("LoadEnv corrupted marker: %v", err)
+	}
+	if env.OpenCodePassword != "asb64:!!not-base64!!" {
+		t.Errorf("corrupted marker loaded as %q, want the raw value", env.OpenCodePassword)
+	}
+}
+
+// TestSystemdEnvValue pins the guest-channel escaping: the value is double
+// quoted and only backslash and double-quote are escaped, so systemd's
+// EnvironmentFile unescapes it to the exact bytes (the reference unescaper
+// below mirrors man systemd.exec's double-quote rules).
+func TestSystemdEnvValue(t *testing.T) {
+	cases := []string{
+		`plain`,
+		`pa"ss`,
+		`back\slash`,
+		`both"\chars`,
+		`wör-d1`,
+		` leading and trailing `,
+	}
+	for _, in := range cases {
+		got := SystemdEnvValue(in)
+		if got[0] != '"' || got[len(got)-1] != '"' {
+			t.Errorf("SystemdEnvValue(%q) = %q, want double-quoted", in, got)
+			continue
+		}
+		if back := systemdUnescape(t, got[1:len(got)-1]); back != in {
+			t.Errorf("systemd round-trip %q = %q, want %q", in, back, in)
+		}
+	}
+}
+
+// systemdUnescape mirrors systemd's double-quote C escapes for the subset the
+// escaper emits: \\ -> \ and \" -> ".
+func systemdUnescape(t *testing.T, s string) string {
+	t.Helper()
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '\\', '"':
+				out.WriteByte(s[i+1])
+				i++
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+	}
+	return out.String()
 }
