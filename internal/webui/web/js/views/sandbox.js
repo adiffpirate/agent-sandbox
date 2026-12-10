@@ -347,10 +347,11 @@ export function renderSandbox(ctx, params) {
   }
 
   /* Password card: Reveal is the only door to the secret. The fetched
-     value lives in this card's closure for exactly one display (Hide,
-     rotation, or any re-render removes it), Copy fetches fresh for its own
-     copy, and the rotate job's response carries no password — the post-job
-     line says to Reveal again. */
+     value lives in this card's closure for exactly one display (Hide, a
+     set, or any re-render removes it), Copy fetches fresh for its own copy,
+     Change opens the set-password modal (sandboxmodals.password), and the
+     job's response carries no password — the post-job line says to Reveal
+     again. */
   function passwordCard(busy) {
     const line = el("p", "result-line is-muted");
     line.hidden = !pwLine;
@@ -409,21 +410,10 @@ export function renderSandbox(ctx, params) {
         copy.disabled = busy;
       }
     }, busy);
-    const change = actionButton("Change", async () => {
-      change.disabled = true;
-      hide(); // the on-screen secret is about to be false
-      try {
-        await startJob(base + "/rotate-password");
-        if (!alive) return;
-        pwLine = "";
-        line.hidden = true;
-        refresh(); // the strip narrates; on done the follow sets the honest line
-      } catch (err) {
-        change.disabled = busy;
-        report(err instanceof ApiError ? err.message : "Could not reach the server.");
-        refresh();
-      }
-    }, busy);
+    // Change opens the set-password modal (two fields + Generate): the old
+    // blind rotation is gone from the page — a set value is typed and
+    // confirmed, and the modal's run callback owns the job narration.
+    const change = actionButton("Change", () => modals.password(), busy);
     built.card.appendChild(reveal);
     built.card.appendChild(copy);
     built.card.appendChild(change);

@@ -67,6 +67,42 @@ function button(label, variant) {
   return node;
 }
 
+// pwField is server.js's labelled-field shape with a password input: the
+// browser must never re-populate it (autocomplete=new-password).
+function pwField(labelText) {
+  const node = el("label", "field");
+  node.appendChild(el("span", "field-label", labelText));
+  const input = document.createElement("input");
+  input.type = "password";
+  input.autocomplete = "new-password";
+  node.appendChild(input);
+  return { node, input };
+}
+
+// passwordProblem mirrors the route's validAgentPassword (internal/api/
+// sandbox_routes.go) so a typo never costs a bounce; the server stays the
+// authority. Empty repeat means the fields differ; the route's rule is the
+// length and the quote/backslash/newline ban.
+function passwordProblem(value, repeat) {
+  if (value === "") return "Type the new password first.";
+  if ([...value].length < 8) return "The password must be at least 8 characters.";
+  if (/["'\\\n\r]/.test(value)) {
+    return "The password cannot contain quotes, backslashes or line breaks.";
+  }
+  if (value !== repeat) return "The two passwords do not match.";
+  return "";
+}
+
+// randomPasswordFill is the old blind rotation, kept but visible: it fills
+// both fields with a client-side secret so nothing is applied until Set.
+function randomPasswordFill() {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(18));
+  let out = "";
+  for (const b of bytes) out += alphabet[b % alphabet.length];
+  return out;
+}
+
 export function createSandboxModals(page) {
   let modelProbe = null; // null = not loaded; else {manual, models, note}
   let modelLoading = false;
@@ -554,5 +590,52 @@ export function createSandboxModals(page) {
     toast("Saved. The change applies at the sandbox's next start.");
   }
 
-  return { internet, assistant, addons, stop, reset, backups, delete: remove, savedForNextStart };
+  /* ---- Card 10: Set password (two fields + generate) ---------------------
+      The password card's Change button opens this. The operator types the
+      new password twice — the repeat is the typo check — or fills both
+      fields with Generate's client-side random value. Nothing is applied
+      until Set; the route takes the value verbatim and the job response
+      never carries it, so Reveal on the card stays the only sight. */
+  function password() {
+    const line = errorLine();
+    let handle = null;
+    const newField = pwField("New password");
+    const repeatField = pwField("Repeat new password");
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const gen = button("Generate", "btn-outline");
+    gen.addEventListener("click", () => {
+      const value = randomPasswordFill();
+      newField.input.value = value;
+      repeatField.input.value = value;
+      line.hidden = true;
+    });
+    const act = button("Set", "btn-outline");
+    act.addEventListener("click", () => {
+      const problem = passwordProblem(newField.input.value, repeatField.input.value);
+      if (problem) {
+        line.textContent = problem;
+        line.hidden = false;
+        return;
+      }
+      line.hidden = true;
+      page.runAction(act, "/rotate-password", { password: newField.input.value }, handle, line);
+    });
+    handle = openModal({
+      title: "Set the password",
+      body: [
+        el("p", "card-desc",
+          "The assistant's own login on this box. The value is installed at the next start; Reveal on the password card is the only place it is shown again."),
+        newField.node,
+        repeatField.node,
+        el("p", "panel-note",
+          "Generate fills both fields with a random password. Nothing changes until Set, and the box restarts briefly to install it."),
+        line,
+      ],
+      actions: [cancel, gen, act],
+    });
+    newField.input.focus();
+  }
+
+  return { internet, assistant, addons, stop, reset, backups, delete: remove, password, savedForNextStart };
 }
