@@ -440,6 +440,51 @@ func TestSandboxPageFlows(t *testing.T) {
 	tab.cardAction("Password", "Hide", "c-hide")
 	tab.wantTextTimeout("••••••••••••", "c-hidden-again", 10*time.Second)
 
+	// The set-password flow (the Change modal): a mismatch refuses inline and
+	// leaves the modal mounted; a valid match queues the job and the strip
+	// narrates it; once the box is back, the next Reveal shows EXACTLY the
+	// set value — the job response never carries it.
+	const setPw = "set-me-Please1"
+	tab.cardAction("Password", "Change", "c-pw-open")
+	tab.setField("New password", setPw)
+	tab.setField("Repeat new password", setPw+"X")
+	tab.modalClick("Set", "c-pw-mismatch")
+	tab.wantTextTimeout("do not match", "c-pw-mismatch-err", 10*time.Second)
+	tab.setField("Repeat new password", setPw)
+	tab.modalClick("Set", "c-pw-set")
+	// The set bounces the box. Wait for the job's COMPLETION line on the
+	// card — never off button states: right after acceptance the strip has
+	// not rendered yet, so a disabled-probe reads "free" mid-bounce and the
+	// next step clicks into a running job (the restore gate caught exactly
+	// that race before this wait existed).
+	tab.wantTextTimeout("New password set.", "c-pw-done", 240*time.Second)
+	tab.cardAction("Password", "Reveal", "c-pw-reveal")
+	reSet := ""
+	revealDeadline := time.Now().Add(20 * time.Second)
+	for {
+		reSet = tab.jsStr(`(function(){var c=cardByTitle('Password');var d=c&&c.querySelector('.card-desc, .mono-value');return d?norm(d.textContent):'';})()`)
+		if reSet == setPw {
+			break
+		}
+		if reSet != "" && !strings.Contains(reSet, "•") {
+			t.Fatalf("Reveal after set showed %q, want exactly %q", reSet, setPw)
+		}
+		if time.Now().After(revealDeadline) {
+			t.Fatalf("Reveal after set never settled on %q (last read %q)", setPw, reSet)
+		}
+		// The set job's completion path re-renders the card, and a full
+		// re-render re-hides any revealed secret (the card rebuilds on its
+		// dots): a value revealed a moment before the wipe is gone. While
+		// it stays dots, click again — Reveal is a GET, a running job
+		// cannot refuse it.
+		tab.cardAction("Password", "Reveal", "c-pw-retry")
+		time.Sleep(300 * time.Millisecond)
+	}
+	// NOTE: like c02, this screenshot contains a throwaway fixture password.
+	tab.shot("c02b-password-set-revealed")
+	tab.cardAction("Password", "Hide", "c-pw-hide")
+	tab.wantTextTimeout("••••••••••••", "c-pw-hidden", 10*time.Second)
+
 	// Files: the literal XSS name must upload, LIST AS TEXT, download by
 	// encoded href, and delete behind a confirm that names it.
 	tab.cardAction("Files · Activity & logs", "Open", "c-open-files")
