@@ -181,8 +181,10 @@ __WEB_STEP__
 // enabled row writes the helper and the MCP block, anything else (missing or
 // disabled) renders the clean config and removes the helper — mirroring the
 // hermes side. No provider id enters this path any more: the helper speaks to
-// the appliance's own pipe, and admission is the pipe's decision.
-func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *sandbox.Env, web sandbox.Addon) error {
+// the appliance's own pipe, and admission is the pipe's decision. The global
+// instruction file is RenderNotice(instructions): the standing notice, plus
+// the operator's text when they set any.
+func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *sandbox.Env, web sandbox.Addon, instructions string) error {
 	DisableIdle(r, "hermes-webui")
 	if err := EnsureAgentDown(r, "hermes-webui"); err != nil {
 		return err
@@ -203,7 +205,7 @@ func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *
 		"__CONFIG_B64__", encode(OpenCodeConfigJSON(model, ctxSize, apiKey, web.Enabled)),
 		"__ENV_B64__", encode(OpenCodeEnvText(pw)),
 		"__UNIT_B64__", encode(OpenCodeUnit(ports.AgentVM)),
-		"__NOTICE_B64__", encode(SandboxNoticeMd),
+		"__NOTICE_B64__", encode(RenderNotice(instructions)),
 		"__WEB_STEP__", webStep,
 	).Replace(installChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {

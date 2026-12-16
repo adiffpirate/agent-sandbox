@@ -11,13 +11,17 @@ type Addon struct {
 
 // Settings is the persisted configuration of a sandbox.
 type Settings struct {
-	Agent       string           `json:"agent"`
-	Model       string           `json:"model"`
-	ContextSize int              `json:"context_size"`
-	Memory      string           `json:"memory"`
-	NetworkMode string           `json:"network_mode"`
-	Domains     []string         `json:"domains"`
-	Forwards    []int            `json:"forwards"`
-	WorkdirRO   bool             `json:"workdir_ro"`
-	Addons      map[string]Addon `json:"addons"`
+	Agent       string   `json:"agent"`
+	Model       string   `json:"model"`
+	ContextSize int      `json:"context_size"`
+	Memory      string   `json:"memory"`
+	NetworkMode string   `json:"network_mode"`
+	Domains     []string `json:"domains"`
+	Forwards    []int    `json:"forwards"`
+	// Instructions is the operator's optional global instruction text: it
+	// rides under the appliance's standing notice in both agents' instruction
+	// files at every boot (guest.RenderNotice). Empty = the notice alone.
+	Instructions string           `json:"instructions"`
+	WorkdirRO    bool             `json:"workdir_ro"`
+	Addons       map[string]Addon `json:"addons"`
 }

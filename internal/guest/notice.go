@@ -1,5 +1,7 @@
 package guest
 
+import "strings"
+
 // SandboxNoticeMd is the standing notice installed into BOTH guest agents at
 // every boot (OpenCode: ~/.config/opencode/AGENTS.md, the documented global-
 // rules file, combined with any project AGENTS.md; Hermes: /home/agent/
@@ -50,3 +52,21 @@ changed, tell them exactly which panel setting to edit — do not attempt workar
 When in doubt, describe what you need and let the user decide which panel
 setting grants it.
 `
+
+// instructionsHeading opens the operator's optional section of the notice
+// file. The appliance notice always comes first: it is the standing floor
+// (sandbox awareness, panel-owned policy), and the user's text is additive.
+const instructionsHeading = "\n## The user's global instructions\n\n"
+
+// RenderNotice is the file both agents install at every boot: the standing
+// notice alone when the operator set no instructions (byte-identical to
+// SandboxNoticeMd), otherwise the notice with the operator's text under its
+// heading. Trailing whitespace of the text is trimmed; blank text is the
+// bare notice.
+func RenderNotice(instructions string) string {
+	text := strings.TrimSpace(instructions)
+	if text == "" {
+		return SandboxNoticeMd
+	}
+	return SandboxNoticeMd + instructionsHeading + text
+}

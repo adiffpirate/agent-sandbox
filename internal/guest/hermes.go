@@ -586,19 +586,21 @@ __WEB_STEP__
 && sync`
 
 // StartHermes is the orchestrator's StartAgent payload. It reads the image's
-// build record first, releases and verifies the other agent, installs Hermes
-// in one quiet Exec chain (the env and credentials are base64-encoded, never
-// passed to an echoed command), then waits for the service to answer. The
-// config patch is piped to the agent's own Python (as root, no script left on
-// disk) with the baked config.yaml as argv[1], exactly as in bash. The web
-// add-on drives the asb plugin dir, its endpoint line, and the config.yaml
-// web block: an enabled row installs the plugin and keeps the built-in web
-// tools dark (the backend keys popped), anything else (missing or disabled)
-// renders the popping script and removes the plugin — a disabled add-on never
-// leaves a working web tool behind. No provider id enters this path: the
-// plugin is the appliance's own one-tool surface, and admission lives in the
-// pipe.
-func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, web sandbox.Addon) error {
+// build record first, releases and verifies the other agent, installs Hermes in one quiet Exec
+// chain (the env and credentials are base64-encoded, never passed to an
+// echoed command), then waits for the service to answer. The config patch is
+// piped to the agent's own Python (as root, no script left on disk) with the
+// baked config.yaml as argv[1], exactly as in bash. The web add-on drives the
+// asb plugin dir, its endpoint line, and the config.yaml web block: an enabled
+// row installs the plugin and keeps the built-in web tools dark (the backend
+// keys popped), anything else (missing or disabled) renders the popping script
+// and removes the plugin — a disabled add-on never leaves a working web tool
+// behind. No provider id enters this path: the plugin is the appliance's own
+// one-tool surface, and admission lives in the pipe. The global instruction
+// file is RenderNotice(instructions): /home/agent/AGENTS.md, the standing
+// notice plus the operator's text when they set any. SOUL.md is never touched
+// — it is the user's persona file.
+func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, web sandbox.Addon, instructions string) error {
 	agentPython, _, err := ReadHermesBuildInfo(r)
 	if err != nil {
 		return err
@@ -622,7 +624,7 @@ func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, we
 		"__CONFIG_B64__", encode(HermesConfigPatchPy(model, web.Enabled)),
 		"__AGENT_PYTHON__", agentPython,
 		"__UNIT_B64__", encode(HermesUnit(agentPython)),
-		"__AGENTS_B64__", encode(SandboxNoticeMd),
+		"__AGENTS_B64__", encode(RenderNotice(instructions)),
 		"__WEB_STEP__", webStep,
 	).Replace(hermesInstallChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {

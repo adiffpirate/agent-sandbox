@@ -103,9 +103,9 @@ func newSandboxService(deps Deps) *sandboxService {
 	s.startAgent = func(sb *sandbox.Sandbox, r guest.Runner, ports sandbox.Ports, e *sandbox.Env) error {
 		switch sb.Settings.Agent {
 		case "hermes":
-			return guest.StartHermes(r, ports, sb.Settings.Model, e, sb.Settings.Addons["web"])
+			return guest.StartHermes(r, ports, sb.Settings.Model, e, sb.Settings.Addons["web"], sb.Settings.Instructions)
 		default:
-			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e, sb.Settings.Addons["web"])
+			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e, sb.Settings.Addons["web"], sb.Settings.Instructions)
 		}
 	}
 	return s
@@ -469,6 +469,22 @@ func validateForwards(forwards []int, ports sandbox.Ports) (string, string) {
 		if port == ports.AgentVM {
 			return "invalid_forwards", fmt.Sprintf("Port %d is this sandbox's own agent port.", port)
 		}
+	}
+	return "", ""
+}
+
+// maxInstructionsRunes bounds the operator's global instruction text: it
+// rides into every boot's instruction file, so it is guidance, not an essay.
+const maxInstructionsRunes = 8000
+
+// validateInstructions refuses only the length cap; the text itself is the
+// operator's prompt for their own sandbox's agent and is stored verbatim
+// (guest.RenderNotice trims it at render time). Create carries no
+// instructions (as with forwards), so this refusal lives on the settings
+// PATCH only.
+func validateInstructions(instructions string) (string, string) {
+	if len([]rune(instructions)) > maxInstructionsRunes {
+		return "invalid_instructions", fmt.Sprintf("Global instructions are limited to %d characters.", maxInstructionsRunes)
 	}
 	return "", ""
 }
@@ -874,15 +890,16 @@ func (h *handler) password(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchSettingsRequest struct {
-	Agent       *string                   `json:"agent"`
-	Model       *string                   `json:"model"`
-	Context     *int                      `json:"context"`
-	Memory      *string                   `json:"memory"`
-	NetworkMode *string                   `json:"networkMode"`
-	Domains     *[]string                 `json:"domains"`
-	Forwards    *[]int                    `json:"forwards"`
-	WorkdirRO   *bool                     `json:"workdirRO"`
-	Addons      *map[string]sandbox.Addon `json:"addons"`
+	Agent        *string                   `json:"agent"`
+	Model        *string                   `json:"model"`
+	Context      *int                      `json:"context"`
+	Memory       *string                   `json:"memory"`
+	NetworkMode  *string                   `json:"networkMode"`
+	Domains      *[]string                 `json:"domains"`
+	Forwards     *[]int                    `json:"forwards"`
+	Instructions *string                   `json:"instructions"`
+	WorkdirRO    *bool                     `json:"workdirRO"`
+	Addons       *map[string]sandbox.Addon `json:"addons"`
 }
 
 // patchSettings persists first, then bounces only if this instance is live.
@@ -935,6 +952,15 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		settings.Forwards = *body.Forwards
 	}
+	if body.Instructions != nil {
+		// The instruction files install at agent start, so a CHANGED text
+		// rides the same changed-only ladder; an unchanged save never
+		// restarts a live box.
+		if settings.Instructions != *body.Instructions {
+			bounce = true
+		}
+		settings.Instructions = *body.Instructions
+	}
 	if body.Addons != nil {
 		// The docker row deliberately never bounces: add-on selection
 		// only takes effect at the next boot (the sync step inside Run).
@@ -956,6 +982,10 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code, message := validateForwards(settings.Forwards, sb.Ports); code != "" {
+		WriteError(w, http.StatusBadRequest, code, message)
+		return
+	}
+	if code, message := validateInstructions(settings.Instructions); code != "" {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
 	}

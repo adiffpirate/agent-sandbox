@@ -395,7 +395,7 @@ func TestStartHermesWebAddon(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &hermesRunner{reply: hermesReply}
-			err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, tc.addon)
+			err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, tc.addon, "")
 			if err != nil {
 				t.Fatalf("StartHermes = %v", err)
 			}
@@ -546,7 +546,7 @@ func TestStartHermesOrder(t *testing.T) {
 
 	t.Run("success", func(t *testing.T) {
 		r := &hermesRunner{reply: hermesReply}
-		if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}); err != nil {
+		if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, ""); err != nil {
 			t.Fatalf("StartHermes = %v", err)
 		}
 		iPython := firstCall(r.calls, "sed -n 's/^agent_python=//p' /etc/hermes/build-info")
@@ -582,7 +582,7 @@ func TestStartHermesOrder(t *testing.T) {
 			}
 			return hermesReply(user, cmd, quiet)
 		}}
-		err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{})
+		err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, "")
 		if !errors.Is(err, ErrAgentStillActive) {
 			t.Fatalf("StartHermes error = %v, want ErrAgentStillActive", err)
 		}
@@ -598,7 +598,7 @@ func TestHermesSecretsQuiet(t *testing.T) {
 	stubHermesSleep(t)
 	ports := healthServer(t, nil)
 	r := &hermesRunner{reply: hermesReply}
-	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}); err != nil {
+	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, ""); err != nil {
 		t.Fatalf("StartHermes = %v", err)
 	}
 	envPayload := base64.StdEncoding.EncodeToString([]byte(hermesFixture(t, "hermes-webui-env")))
