@@ -882,6 +882,65 @@ func TestSandboxPageFlows(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// Port forwarding card + modal: the card shows the honest "None" (this
+	// fixture box has no forwards), and the modal walks the draft WITHOUT
+	// saving — a forwards PATCH on this LIVE box would bounce it and derail
+	// the Add-ons web-off pin right after (same reasoning as the Assistant
+	// modal pin above). The restart note is gated on live-AND-differs (the
+	// addons-modal rule — the PATCH bounces only on a real change), and the
+	// client's range refusal mirrors the route's invalid_forwards sentence.
+	portsCardDesc := func() string {
+		return tab.jsStr(`(function(){var c=all('.card.mgmt-card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='Port forwarding';});if(!c)return 'NOCARD';var d=c.querySelector('.card-desc');return d?norm(d.textContent):'NODESC';})()`)
+	}
+	if got := portsCardDesc(); got != "None" {
+		t.Fatalf("Port forwarding card desc = %q, want None (the fixture box has no forwards)", got)
+	}
+	restartNoteState := func() string {
+		return tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var n=Array.from(m.querySelectorAll('p.panel-note')).find(function(x){return norm(x.textContent).indexOf('This restarts the sandbox')===0;});if(!n)return 'NONOTE';return n.hidden?'HIDDEN':'VISIBLE';})()`)
+	}
+	tab.cardAction("Port forwarding", "Manage", "c-open-ports-modal")
+	tab.wantText("Forwarded ports are reachable only from this server.", "c-ports-note-loopback")
+	tab.wantText("The app inside the sandbox must listen on all interfaces (for example --host 0.0.0.0). A server bound only to the sandbox's own 127.0.0.1 is not reachable.", "c-ports-note-bind")
+	// Draft == saved on a live box: the restart note stays hidden.
+	if got := restartNoteState(); got != "HIDDEN" {
+		t.Fatalf("ports modal restart note with an unchanged draft = %s, want HIDDEN (the PATCH bounces only on a real change)", got)
+	}
+	// Add 3000: the chip lands and the note flips visible (live + differs).
+	tab.setField("Port", "3000")
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var b=matchEl(Array.from(m.querySelectorAll('button')),'+ add port',false);if(!b)return 'NOADD';b.click();return 'OK';})()`); got != "OK" {
+		t.Fatalf("add-port click = %s, want OK", got)
+	}
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var c=m.querySelectorAll('.chip-item');if(c.length!==1)return 'COUNT:'+c.length;return norm(c[0].textContent).indexOf('3000')===0?'OK':'TEXT:'+norm(c[0].textContent);})()`); got != "OK" {
+		t.Fatalf("chip after adding 3000 = %s, want OK", got)
+	}
+	if got := restartNoteState(); got != "VISIBLE" {
+		t.Fatalf("ports modal restart note after adding a port on a live box = %s, want VISIBLE", got)
+	}
+	// The client mirrors the route's range refusal: 80 never becomes a chip.
+	tab.setField("Port", "80")
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var b=matchEl(Array.from(m.querySelectorAll('button')),'+ add port',false);if(!b)return 'NOADD';b.click();var e=m.querySelector('.error-line');if(!e||e.hidden)return 'NOLINE';if(norm(e.textContent)!=='Ports must be between 1024 and 65535.')return 'TEXT:'+norm(e.textContent);if(m.querySelectorAll('.chip-item').length!==1)return 'CHIPS:'+m.querySelectorAll('.chip-item').length;return 'OK';})()`); got != "OK" {
+		t.Fatalf("80-port refusal = %s, want OK (range line shown, no chip added)", got)
+	}
+	// × removes the chip; the note flips hidden again.
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var x=m.querySelector('.chip-item .chip-x');if(!x)return 'NOX';x.click();if(m.querySelectorAll('.chip-item').length!==0)return 'CHIPS';var n=Array.from(m.querySelectorAll('p.panel-note')).find(function(y){return norm(y.textContent).indexOf('This restarts the sandbox')===0;});return (n&&n.hidden)?'OK':'NOTE';})()`); got != "OK" {
+		t.Fatalf("chip removal = %s, want OK (chip gone, note hidden again)", got)
+	}
+	tab.shot("c16c-ports-modal")
+	tab.modalClick("Cancel", "c-close-ports-modal")
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-ports-modal-open")
+			t.Fatal("the Port forwarding modal did not close on Cancel")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if got := portsCardDesc(); got != "None" {
+		t.Fatalf("Port forwarding card desc after Cancel = %q, want None (the Cancel persisted nothing)", got)
+	}
+
 	// Toggle web browse OFF in the Add-ons modal and SAVE: re-opening first
 	// pins that the earlier Cancel left the draft untouched (pill still
 	// "On ▾"). The toggle re-render mounts no tiles (the pipe era has none
