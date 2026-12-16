@@ -336,3 +336,49 @@ func TestEnsureOverlaySkipsExisting(t *testing.T) {
 		t.Fatalf("commands = %q, want %q", calls, want)
 	}
 }
+
+// TestQEMUArgvForwards pins the declared-forward segments: the fixture string
+// (the no-forwards authority) with one hostfwd segment per forward inserted
+// after the two fixed hostfwd segments and before the guestfwd segments.
+func TestQEMUArgvForwards(t *testing.T) {
+	stateDir := t.TempDir()
+	p := sandbox.PathsFor(stateDir, "inst-1")
+	if err := os.MkdirAll(filepath.Dir(p.OVMFVars), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "OVMF_CODE.fd"), []byte("code"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.OVMFVars, []byte("vars"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ports := sandbox.PortsForSlot(0)
+	cfg := RunConfig{
+		VMName: "agent-sandbox-inst-1", Memory: "4G", Threads: 8,
+		Accel: "kvm", CPUModel: "host", Restrict: true,
+		Forwards: []sandbox.ForwardPort{{Host: 20000, Guest: 3000}, {Host: 20001, Guest: 5173}},
+	}
+	netdevData, err := os.ReadFile(fixturePath("qemu-netdev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.SplitN(string(netdevData), ",guestfwd=", 2)
+	if len(parts) != 2 {
+		t.Fatal("fixture has no guestfwd segment to split on")
+	}
+	want := parts[0] +
+		",hostfwd=tcp:127.0.0.1:20000-:3000,hostfwd=tcp:127.0.0.1:20001-:5173" +
+		",guestfwd=" + parts[1]
+
+	argv := QEMUArgv(p, ports, cfg)
+	var gotNetdev string
+	for i, arg := range argv {
+		if arg == "-netdev" && i+1 < len(argv) {
+			gotNetdev = argv[i+1]
+		}
+	}
+	if gotNetdev != want {
+		t.Fatalf("-netdev with forwards = %q, want %q", gotNetdev, want)
+	}
+}

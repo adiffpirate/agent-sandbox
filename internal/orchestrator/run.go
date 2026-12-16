@@ -368,9 +368,16 @@ func qemuConfig(sb *sandbox.Sandbox, cfg *config.ServerConfig, restrict bool, po
 	if sb != nil && sb.Settings.Addons["web"].Enabled {
 		webPipe = ports.WebPipe
 	}
+	// Declared port forwards resolve through the slot's reserved family
+	// (sandbox.Settings.Forwards); a nil sandbox carries none.
+	var forwards []sandbox.ForwardPort
+	if sb != nil {
+		forwards = sandbox.ForwardHostPorts(ports, sb.Settings.Forwards)
+	}
 	return vm.RunConfig{
 		VMName: name, Memory: memory, Threads: threads,
 		Accel: accel, CPUModel: cpu, Restrict: restrict, WebPipe: webPipe,
+		Forwards: forwards,
 	}
 }
 

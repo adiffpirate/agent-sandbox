@@ -296,3 +296,21 @@ func TestRunRefusesWithoutGoldenImage(t *testing.T) {
 		t.Fatalf("Run error = %v, want 'Build the system image first.'", err)
 	}
 }
+
+// TestQemuConfigForwards pins the settings→RunConfig mapping: declared guest
+// ports resolve through the slot family, nil settings resolve to none.
+func TestQemuConfigForwards(t *testing.T) {
+	ports := sandbox.PortsForSlot(0)
+	sb := &sandbox.Sandbox{
+		ID: "inst-1", Ports: ports,
+		Settings: sandbox.Settings{Memory: "4G", Forwards: []int{3000}},
+	}
+	got := qemuConfig(sb, nil, true, ports)
+	want := []sandbox.ForwardPort{{Host: 20000, Guest: 3000}}
+	if !reflect.DeepEqual(got.Forwards, want) {
+		t.Fatalf("qemuConfig Forwards = %+v, want %+v", got.Forwards, want)
+	}
+	if none := qemuConfig(nil, nil, true, ports); len(none.Forwards) != 0 {
+		t.Fatalf("nil sandbox produced forwards %+v", none.Forwards)
+	}
+}

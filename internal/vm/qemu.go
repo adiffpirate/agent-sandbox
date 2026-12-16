@@ -23,6 +23,10 @@ type RunConfig struct {
 	CPUModel string
 	Restrict bool
 	WebPipe  int // host-side webpipe port; 0 = no web guestfwd segment
+	// Forwards are the sandbox's declared port forwards, resolved onto the
+	// slot's reserved host family. The netdev forward table is frozen at
+	// boot: an empty list renders the pre-forwards netdev byte-identically.
+	Forwards []sandbox.ForwardPort
 }
 
 // QEMUArgv builds the complete qemu command line in the exact order used by
@@ -34,11 +38,16 @@ func QEMUArgv(p Paths, ports sandbox.Ports, cfg RunConfig) []string {
 	}
 	netdev := fmt.Sprintf("user,id=host,restrict=%s,"+
 		"hostfwd=tcp:127.0.0.1:%d-:22,"+
-		"hostfwd=tcp:127.0.0.1:%d-:%d,"+
-		"guestfwd=tcp:10.0.2.100:11434-cmd:socat - TCP:127.0.0.1:%d,"+
+		"hostfwd=tcp:127.0.0.1:%d-:%d",
+		restrict, ports.SSH, ports.AgentVM, ports.AgentVM)
+	// Declared forwards ride between the fixed hostfwd pair and the
+	// guestfwds; the loopback-only bind is the appliance's exposure rule.
+	for _, f := range cfg.Forwards {
+		netdev += fmt.Sprintf(",hostfwd=tcp:127.0.0.1:%d-:%d", f.Host, f.Guest)
+	}
+	netdev += fmt.Sprintf(",guestfwd=tcp:10.0.2.100:11434-cmd:socat - TCP:127.0.0.1:%d,"+
 		"guestfwd=tcp:10.0.2.100:5000-cmd:socat - TCP:127.0.0.1:%d,"+
 		"guestfwd=tcp:10.0.2.100:%d-cmd:socat - TCP:127.0.0.1:%d",
-		restrict, ports.SSH, ports.AgentVM, ports.AgentVM,
 		ports.LLMProxy, ports.Registry, ports.HostProxy, ports.HostProxy)
 	if cfg.WebPipe != 0 {
 		netdev += fmt.Sprintf(",guestfwd=tcp:10.0.2.100:%d-cmd:socat - TCP:127.0.0.1:%d",
