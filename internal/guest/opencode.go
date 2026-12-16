@@ -160,6 +160,8 @@ const installChain = `mkdir -p /home/agent/.config/opencode /home/agent/.local/s
 && chown agent:agent /home/agent/.config /home/agent/.local /home/agent/.config/opencode /home/agent/.local/state /home/agent/.local/share /home/agent/.local/state/opencode /home/agent/.local/share/opencode
 && printf '%s' '__CONFIG_B64__' | base64 -d > /home/agent/.config/opencode/opencode.json
 && chown agent:agent /home/agent/.config/opencode/opencode.json
+&& printf '%s' '__NOTICE_B64__' | base64 -d > /home/agent/.config/opencode/AGENTS.md
+&& chown agent:agent /home/agent/.config/opencode/AGENTS.md
 __WEB_STEP__
 && install -d -m 0755 /etc/opencode
 && ( umask 077; printf '%s' '__ENV_B64__' | base64 -d > /etc/opencode/server.env )
@@ -201,6 +203,7 @@ func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *
 		"__CONFIG_B64__", encode(OpenCodeConfigJSON(model, ctxSize, apiKey, web.Enabled)),
 		"__ENV_B64__", encode(OpenCodeEnvText(pw)),
 		"__UNIT_B64__", encode(OpenCodeUnit(ports.AgentVM)),
+		"__NOTICE_B64__", encode(SandboxNoticeMd),
 		"__WEB_STEP__", webStep,
 	).Replace(installChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {
