@@ -303,6 +303,7 @@ func cloneSandbox(sb *Sandbox) *Sandbox {
 func cloneSettings(s Settings) Settings {
 	c := s
 	c.Domains = append([]string(nil), s.Domains...)
+	c.Forwards = append([]int(nil), s.Forwards...)
 	if s.Addons != nil {
 		c.Addons = make(map[string]Addon, len(s.Addons))
 		for name, addon := range s.Addons {

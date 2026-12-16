@@ -275,3 +275,12 @@ func TestAddonIgnoresStaleProviderRow(t *testing.T) {
 		t.Fatalf("stale web row decoded as %+v, want %+v", s.Addons["web"], want)
 	}
 }
+
+func TestCloneSettingsCopiesForwards(t *testing.T) {
+	s := Settings{Forwards: []int{3000, 5173}}
+	c := cloneSettings(s)
+	c.Forwards[0] = 9999
+	if s.Forwards[0] != 3000 {
+		t.Fatalf("clone aliased the Forwards slice: original now %v", s.Forwards)
+	}
+}

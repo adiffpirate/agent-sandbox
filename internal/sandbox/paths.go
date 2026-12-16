@@ -107,6 +107,34 @@ func PortsForSlot(slot int) Ports {
 	}
 }
 
+// ForwardPort is one declared port forward: the guest port the operator
+// listed and the host port this slot's reserved family assigns to it.
+type ForwardPort struct {
+	Host  int `json:"host"`
+	Guest int `json:"guest"`
+}
+
+// forwardHostBase opens the reserved host family for sandbox port forwards.
+// Every other family tops out at the webpipe's 15000 + slot*10 and the
+// default server-config ports (panel 7678, model 8080, searxng 8888, tor
+// 9050, reader 8081) all sit below it, so the family is collision-free by
+// construction under default server config — the same accepted risk every
+// fixed family carries.
+const forwardHostBase = 20000
+
+// ForwardHostPorts maps the sandbox's declared guest ports — declaration
+// order preserved — onto this slot's reserved forward family:
+// 20000 + slot*10 + index. The slot is derived from the SSH port because
+// PortsForSlot is the only producer of Ports (SSH = 2222 + slot*10).
+func ForwardHostPorts(ports Ports, guestPorts []int) []ForwardPort {
+	slot := (ports.SSH - 2222) / portStride
+	out := make([]ForwardPort, 0, len(guestPorts))
+	for i, guest := range guestPorts {
+		out = append(out, ForwardPort{Host: forwardHostBase + slot*portStride + i, Guest: guest})
+	}
+	return out
+}
+
 // Paths lists the host-side files belonging to one sandbox instance. The file
 // names match the bash reference implementation.
 type Paths struct {

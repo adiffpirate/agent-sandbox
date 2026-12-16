@@ -17,6 +17,7 @@ type Settings struct {
 	Memory      string           `json:"memory"`
 	NetworkMode string           `json:"network_mode"`
 	Domains     []string         `json:"domains"`
+	Forwards    []int            `json:"forwards"`
 	WorkdirRO   bool             `json:"workdir_ro"`
 	Addons      map[string]Addon `json:"addons"`
 }
