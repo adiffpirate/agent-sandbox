@@ -2,16 +2,20 @@ package guest
 
 // SandboxNoticeMd is the standing notice installed into BOTH guest agents at
 // every boot (OpenCode: ~/.config/opencode/AGENTS.md, the documented global-
-// rules file, combined with any project AGENTS.md; Hermes: ~/.hermes/SOUL.md,
-// the documented standing-behavior surface loaded from HERMES_HOME). It tells
-// the model it runs inside a sandbox VM whose policy the USER changes via the
-// panel. It never claims enforcement — enforcement is the boot-time netdev
-// plus the in-guest firewall; the notice only keeps the agent from pretending
-// it can change policy from inside, and points it at the right panel surface.
+// rules file, combined with any project AGENTS.md; Hermes: /home/agent/
+// AGENTS.md, the documented project-context file Hermes loads from the
+// agent's working directory — the hermes-webui unit's WorkingDirectory). It
+// tells the model it runs inside a sandbox VM whose policy the USER changes
+// via the panel. It never claims enforcement — enforcement is the boot-time
+// netdev plus the in-guest firewall; the notice only keeps the agent from
+// pretending it can change policy from inside, and points it at the right
+// panel surface.
 //
-// The text is appliance-owned and rewritten at every boot: a user's own
-// edits to either file do not survive a restart. It carries no secrets and
-// interpolates no user input; keep it that way.
+// Hermes' SOUL.md is deliberately NOT touched: it is the user's persona file
+// and changes a lot; the appliance never overwrites it (operator ruling,
+// 2026-12-16). The notice file is appliance-owned and rewritten at every
+// boot: a user's own edits to either AGENTS.md do not survive a restart. It
+// carries no secrets and interpolates no user input; keep it that way.
 const SandboxNoticeMd = `# You are running inside an agent-sandbox VM
 
 You are an assistant running inside a disposable sandbox VM managed by

@@ -575,8 +575,8 @@ const hermesInstallChain = `install -d -m 0755 /etc/hermes
 && chown -R agent:agent /home/agent/.local /home/agent/.local/state /home/agent/.local/state/hermes-webui
 && printf '%s' '__CONFIG_B64__' | base64 -d | '__AGENT_PYTHON__' - '/home/agent/.hermes/config.yaml'
 && chown agent:agent /home/agent/.hermes/config.yaml
-&& printf '%s' '__SOUL_B64__' | base64 -d > /home/agent/.hermes/SOUL.md
-&& chown agent:agent /home/agent/.hermes/SOUL.md
+&& printf '%s' '__AGENTS_B64__' | base64 -d > /home/agent/AGENTS.md
+&& chown agent:agent /home/agent/AGENTS.md
 __WEB_STEP__
 && printf '%s' '__UNIT_B64__' | base64 -d > /etc/systemd/system/hermes-webui.service
 && chmod 0644 /etc/systemd/system/hermes-webui.service
@@ -622,7 +622,7 @@ func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, we
 		"__CONFIG_B64__", encode(HermesConfigPatchPy(model, web.Enabled)),
 		"__AGENT_PYTHON__", agentPython,
 		"__UNIT_B64__", encode(HermesUnit(agentPython)),
-		"__SOUL_B64__", encode(SandboxNoticeMd),
+		"__AGENTS_B64__", encode(SandboxNoticeMd),
 		"__WEB_STEP__", webStep,
 	).Replace(hermesInstallChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {

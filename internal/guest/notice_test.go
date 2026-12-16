@@ -76,8 +76,10 @@ func TestOpenCodeInstallsNotice(t *testing.T) {
 }
 
 // TestHermesInstallsNotice pins the Hermes side of the notice: the install
-// chain writes the SAME notice text to ~/.hermes/SOUL.md (base64-decoded),
-// owned by agent — one constant, two doors.
+// chain writes the SAME notice text to /home/agent/AGENTS.md (the context
+// file Hermes loads from the agent's working directory — the hermes-webui
+// unit's WorkingDirectory), base64-decoded and owned by agent: one constant,
+// two doors. SOUL.md stays the user's: the appliance never writes it.
 func TestHermesInstallsNotice(t *testing.T) {
 	stubHermesSleep(t)
 	ports := healthServer(t, nil)
@@ -94,19 +96,22 @@ func TestHermesInstallsNotice(t *testing.T) {
 	if chain == "" {
 		t.Fatalf("no install chain ran: %+v", r.calls)
 	}
-	re := regexp.MustCompile(`printf '%s' '([^']+)' \| base64 -d > /home/agent/\.hermes/SOUL\.md`)
+	re := regexp.MustCompile(`printf '%s' '([^']+)' \| base64 -d > /home/agent/AGENTS\.md`)
 	m := re.FindStringSubmatch(chain)
 	if m == nil {
-		t.Fatalf("install chain does not write SOUL.md:\n%s", chain)
+		t.Fatalf("install chain does not write /home/agent/AGENTS.md:\n%s", chain)
 	}
 	got, err := base64.StdEncoding.DecodeString(m[1])
 	if err != nil {
-		t.Fatalf("SOUL.md blob is not base64: %v", err)
+		t.Fatalf("AGENTS.md blob is not base64: %v", err)
 	}
 	if string(got) != SandboxNoticeMd {
-		t.Fatalf("installed SOUL.md differs from the notice:\n%s\n---\n%s", got, SandboxNoticeMd)
+		t.Fatalf("installed AGENTS.md differs from the notice:\n%s\n---\n%s", got, SandboxNoticeMd)
 	}
-	if !strings.Contains(chain, "chown agent:agent /home/agent/.hermes/SOUL.md") {
+	if !strings.Contains(chain, "chown agent:agent /home/agent/AGENTS.md") {
 		t.Fatalf("install chain does not own the notice file:\n%s", chain)
+	}
+	if strings.Contains(chain, "SOUL.md") {
+		t.Fatalf("the install chain must not touch SOUL.md (the user's persona file):\n%s", chain)
 	}
 }
