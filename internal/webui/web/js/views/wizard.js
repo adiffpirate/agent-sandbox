@@ -11,12 +11,14 @@
    spec §Shape: "Nothing but the model (default)" / "Only these sites" /
    "Everything".
 
-   Payload (POST /api/sandboxes — createSandboxRequest, sandbox_routes.go
-   :281-291): every choice is sent explicitly. folder and context are left
-   out on purpose: empty folder means the server's own per-sandbox default
-   (<stateDir>/projects/<id>, createSandbox:405-407) and context 0 becomes
-   124000 (createSandbox:362-365); the mockups expose neither, so the
-   wizard does not either. The server is the authority: its 400/409
+   Payload (POST /api/sandboxes — createSandboxRequest, sandbox_routes.go):
+   every choice is sent explicitly. folder is left out on purpose: empty folder
+   means the server's own per-sandbox default (<stateDir>/projects/<id>); the
+   mockups expose no folder control, so the wizard does not either. Context IS
+   sent now: the Sizing step's "Context window" field carries a number, or 0
+   when left blank — 0 means "detect the model's real window from the model
+   server, else 256000" (resolveContextSize, the old hardcoded 124000 is gone).
+   The server is the authority: its 400/409
    sentences (bad_name, name_taken, no_slots, invalid_agent,
    invalid_network_mode, invalid_memory, invalid_context, bad_request)
    surface verbatim in the step's error line.
@@ -131,6 +133,7 @@ export function renderWizard(ctx, root, hooks = {}) {
     networkMode: "model-only",
     domains: [],
     model: "",
+    context: 0, // 0 = "detect from the model server"; a positive number overrides
     memory: "4G",
     workdirRO: false,
     docker: false,
@@ -284,6 +287,28 @@ export function renderWizard(ctx, root, hooks = {}) {
         (modelProbe.note || "The model endpoint did not offer a list.") +
         " Type the model name here."));
     }
+
+    // Context window: the token window OpenCode is configured with. Blank
+    // means "detect it from the model server" — the server resolves
+    // manual → detected → 256000 (resolveContextSize) — and a number overrides
+    // detection. The wizard owns no detection logic; the helper line states the
+    // contract honestly. A number input, blank by default.
+    const ctxField = el("label", "field");
+    ctxField.appendChild(el("span", "field-label", "Context window"));
+    const ctxInput = document.createElement("input");
+    ctxInput.type = "number";
+    ctxInput.min = "0";
+    ctxInput.step = "1";
+    ctxInput.placeholder = "auto";
+    ctxInput.autocomplete = "off";
+    if (draft.context > 0) ctxInput.value = String(draft.context);
+    ctxInput.addEventListener("input", () => {
+      draft.context = ctxInput.value === "" ? 0 : (parseInt(ctxInput.value, 10) || 0);
+    });
+    ctxField.appendChild(ctxInput);
+    panel.appendChild(ctxField);
+    panel.appendChild(el("p", "panel-note",
+      "Leave blank to detect it from the model server; 256000 is used when detection fails."));
 
     panel.appendChild(selectField(
       "Folder writes",
@@ -500,6 +525,7 @@ export function renderWizard(ctx, root, hooks = {}) {
       name: draft.name,
       agent: draft.agent,
       model: draft.model,
+      context: draft.context,
       memory: draft.memory,
       networkMode: draft.networkMode,
       domains: draft.networkMode === "sites" ? draft.domains : [],

@@ -263,6 +263,17 @@ func TestCreateWizardLive(t *testing.T) {
 	if got := tab.jsStr(`fieldValue('Folder writes')`); got != "rw" {
 		t.Fatalf("folder writes default = %q, want rw (assistant may change files)", got)
 	}
+	// The Context window field: a number input, BLANK by default (blank =
+	// "detect from the model server"), and it takes the manual override. The
+	// helper line is pinned verbatim (wizard.js owns the honest sentence).
+	if got := tab.jsStr(`(function(){var l=fieldNode('Context window');if(!l)return 'NOFIELD';var inp=l.querySelector('input');if(!inp)return 'NOINPUT';if(inp.type!=='number')return 'TYPE:'+inp.type;if(inp.value!=='')return 'DEFAULT:'+inp.value;return 'OK';})()`); got != "OK" {
+		t.Fatalf("context window field = %s, want OK (a number input, blank by default)", got)
+	}
+	tab.wantText("Leave blank to detect it from the model server; 256000 is used when detection fails.", "b-context-help")
+	tab.setField("Context window", "512000")
+	if got := tab.jsStr(`fieldValue('Context window')`); got != "512000" {
+		t.Fatalf("context window after set = %q, want 512000", got)
+	}
 	tab.shot("b05-sizing")
 	tab.clickText("button", "Next", "b-step4-next")
 
