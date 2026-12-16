@@ -66,8 +66,13 @@ func newTestService(t *testing.T) (*sandboxService, http.Handler, *testOps, stri
 	}
 	t.Cleanup(func() { _ = reg.Close() })
 	mgr := jobs.NewManager()
+	// One config instance for both the service and the handler: in production
+	// they are the same pointer (fillDefaults wires srv.cfg from deps.Cfg), and
+	// sharing it here lets a test aim the model endpoint (svc.cfg) at a stub and
+	// have createSandbox — which reads the handler's cfg — see it.
+	cfg := &config.ServerConfig{}
 	svc := newSandboxService(Deps{
-		Cfg:      &config.ServerConfig{},
+		Cfg:      cfg,
 		Reg:      reg,
 		StateDir: dir,
 		Jobs:     mgr,
@@ -117,7 +122,7 @@ func newTestService(t *testing.T) (*sandboxService, http.Handler, *testOps, stri
 		return nil
 	}
 	h := NewHandler(Deps{
-		Cfg:      &config.ServerConfig{},
+		Cfg:      cfg,
 		Reg:      reg,
 		StateDir: dir,
 		Jobs:     mgr,

@@ -532,13 +532,19 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid JSON body: "+err.Error())
 		return
 	}
-	contextSize := body.Context
-	if contextSize == 0 {
-		contextSize = 124000
+	// The context window is resolved dynamically: an explicit manual value
+	// from the request wins, else the model server's published window is
+	// detected, else defaultContextSize. The old hardcoded 124000 is gone —
+	// it silently capped every OpenCode sandbox regardless of the model.
+	model := orDefault(body.Model, "code")
+	cfg := h.srv.cfg
+	if cfg == nil {
+		cfg = h.deps.Cfg
 	}
+	contextSize := resolveContextSize(r.Context(), cfg, model, body.Context)
 	settings := sandbox.Settings{
 		Agent:       orDefault(body.Agent, "opencode"),
-		Model:       orDefault(body.Model, "code"),
+		Model:       model,
 		ContextSize: contextSize,
 		Memory:      orDefault(body.Memory, "4G"),
 		NetworkMode: orDefault(body.NetworkMode, "model-only"),

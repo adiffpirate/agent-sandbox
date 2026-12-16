@@ -2,12 +2,17 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/adiffpirate/agent-sandbox/internal/config"
+	"github.com/adiffpirate/agent-sandbox/internal/jobs"
+	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
 // splitHostPort pulls the host and numeric port out of an httptest URL so a
@@ -188,6 +193,49 @@ func TestDetectModelContextCancelled(t *testing.T) {
 	}
 }
 
+func TestCreateSandboxResolvesContext(t *testing.T) {
+	srv := httptest.NewServer(pathHandler(map[string]string{
+		"/v1/models": `{"data":[{"id":"m1","max_model_len":512000}]}`,
+	}))
+	defer srv.Close()
+	host, port := splitHostPort(t, srv.URL)
+
+	svc, h, _, _ := newTestService(t)
+	// Aim the shared model config at the stub: createSandbox reads the handler's
+	// cfg, which newTestService now shares with svc.cfg.
+	svc.cfg.ModelHost = host
+	svc.cfg.ModelPort = port
+
+	create := func(name string, extra map[string]any) int {
+		body := map[string]any{"name": name, "agent": "opencode", "model": "m1"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		code, raw := doRequest(t, h, http.MethodPost, "/api/sandboxes", body)
+		if code != http.StatusOK {
+			t.Fatalf("create %s = %d: %s", name, code, raw)
+		}
+		var resp struct {
+			Sandbox sandbox.Sandbox `json:"sandbox"`
+			Job     jobs.Snapshot   `json:"job"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		waitRouteJob(t, svc, resp.Job.ID)
+		return resp.Sandbox.Settings.ContextSize
+	}
+
+	// No context in the request → the endpoint's published window is detected.
+	if got := create("detect-me", nil); got != 512000 {
+		t.Fatalf("no context → context_size = %d, want detected 512000", got)
+	}
+	// An explicit context wins over detection.
+	if got := create("manual-me", map[string]any{"context": 999999}); got != 999999 {
+		t.Fatalf("manual context → context_size = %d, want 999999", got)
+	}
+}
+
 func TestContextSanityOK(t *testing.T) {
 	if !contextSanityOK(512000) {
 		t.Error("512000 should be sane")
@@ -200,6 +248,38 @@ func TestContextSanityOK(t *testing.T) {
 	}
 	if !contextSanityOK(100_000_000) {
 		t.Error("the cap itself should be sane")
+	}
+}
+
+func TestResolveContextSize(t *testing.T) {
+	srv := httptest.NewServer(pathHandler(map[string]string{
+		"/v1/models": `{"data":[{"id":"m1","max_model_len":512000}]}`,
+	}))
+	defer srv.Close()
+	host, port := splitHostPort(t, srv.URL)
+	live := &config.ServerConfig{ModelHost: host, ModelPort: port}
+
+	// A manual value wins over everything — detection is not even consulted.
+	if got := resolveContextSize(context.Background(), live, "m1", 999999); got != 999999 {
+		t.Fatalf("manual = %d, want 999999", got)
+	}
+	// No manual value + a server that publishes one → the detected window.
+	if got := resolveContextSize(context.Background(), live, "m1", 0); got != 512000 {
+		t.Fatalf("detected = %d, want 512000", got)
+	}
+	// No manual value + an endpoint that cannot be reached → the default, and
+	// crucially the create still gets a positive size (validation would refuse 0).
+	dead := &config.ServerConfig{ModelHost: "127.0.0.1", ModelPort: findClosedPort(t)}
+	if got := resolveContextSize(context.Background(), dead, "m1", 0); got != defaultContextSize {
+		t.Fatalf("unreachable fallback = %d, want %d", got, defaultContextSize)
+	}
+	// No config at all (first-run, model server never armed) → the default.
+	if got := resolveContextSize(context.Background(), nil, "m1", 0); got != defaultContextSize {
+		t.Fatalf("nil cfg = %d, want %d", got, defaultContextSize)
+	}
+	// A non-positive manual value is not honoured as one.
+	if got := resolveContextSize(context.Background(), live, "m1", -5); got != 512000 {
+		t.Fatalf("negative manual = %d, want detected 512000", got)
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/adiffpirate/agent-sandbox/internal/config"
 )
 
 // defaultContextSize is the context window an OpenCode sandbox is given when
@@ -67,6 +69,32 @@ func detectModelContext(ctx context.Context, host string, port int, key, model s
 		return n, true
 	}
 	return 0, false
+}
+
+// resolveContextSize picks the context window a new sandbox is created with:
+// an explicit manual value (>0) wins; else the model server's detected window;
+// else defaultContextSize. It is the single place the hardcoded 124000 used to
+// live, now dynamic.
+//
+// The endpoint is snapshotted under cfgMu and detection then runs UNLOCKED —
+// detection does network I/O and must never hold the config leaf mutex across
+// it. Fail-safe by contract: detectModelContext never errors, so this always
+// returns a positive size and a create can never fail over detection. A nil
+// cfg (first run, model server never armed) resolves to the default.
+func resolveContextSize(ctx context.Context, cfg *config.ServerConfig, model string, manual int) int {
+	if manual > 0 {
+		return manual
+	}
+	if cfg == nil {
+		return defaultContextSize
+	}
+	cfgMu.Lock()
+	host, port, key := cfg.ModelHost, cfg.ModelPort, cfg.ModelKey
+	cfgMu.Unlock()
+	if n, ok := detectModelContext(ctx, host, port, key, model); ok {
+		return n
+	}
+	return defaultContextSize
 }
 
 // probeModelsList reads the model's context window from an OpenAI-shaped
