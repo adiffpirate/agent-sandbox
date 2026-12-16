@@ -1,0 +1,217 @@
+package api
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// splitHostPort pulls the host and numeric port out of an httptest URL so a
+// test can drive detectModelContext the same way the daemon does (host, port,
+// key, model) rather than a full base URL.
+func splitHostPort(t *testing.T, rawURL string) (string, int) {
+	t.Helper()
+	host, portStr, err := net.SplitHostPort(strings.TrimPrefix(rawURL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host, port
+}
+
+// jsonHandler answers a fixed body for any path; used for the "one shape,
+// every endpoint" cases.
+func jsonHandler(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func TestDetectModelContext(t *testing.T) {
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		model   string
+		key     string
+		wantOK  bool
+		want    int
+	}{
+		{
+			name: "vllm max_model_len in /v1/models",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"m1","max_model_len":512000}]}`,
+			}),
+			model: "m1", wantOK: true, want: 512000,
+		},
+		{
+			name: "generic context_length",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"m1","context_length":200000}]}`,
+			}),
+			model: "m1", wantOK: true, want: 200000,
+		},
+		{
+			name: "context_window key",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"m1","context_window":131072}]}`,
+			}),
+			model: "m1", wantOK: true, want: 131072,
+		},
+		{
+			name: "llama.cpp meta.n_ctx in /v1/models",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"m1","meta":{"n_ctx":65536,"n_ctx_train":999999}}]}`,
+			}),
+			model: "m1", wantOK: true, want: 65536,
+		},
+		{
+			name: "llama.cpp /props n_ctx when /v1/models is bare",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"m1"}]}`,
+				"/props":     `{"default_generation_settings":{"n_ctx":32768}}`,
+			}),
+			model: "m1", wantOK: true, want: 32768,
+		},
+		{
+			name: "absurd /v1/models value rejected, /props sane value used",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"m1","max_model_len":99999999999}]}`,
+				"/props":     `{"default_generation_settings":{"n_ctx":16384}}`,
+			}),
+			model: "m1", wantOK: true, want: 16384,
+		},
+		{
+			name: "only an absurd value anywhere is not a result",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"m1","max_model_len":99999999999}]}`,
+			}),
+			model: "m1", wantOK: false, want: 0,
+		},
+		{
+			name: "unique-model fallback when the name does not match",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"qwen-3.5","context_length":262144}]}`,
+			}),
+			model: "code", wantOK: true, want: 262144,
+		},
+		{
+			name: "no exact match among several models is not guessed",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[{"id":"a","context_length":1000},{"id":"b","context_length":2000}]}`,
+			}),
+			model: "code", wantOK: false, want: 0,
+		},
+		{
+			name:    "server error is not a result",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "boom", http.StatusInternalServerError) }),
+			model:   "m1", wantOK: false, want: 0,
+		},
+		{
+			name: "empty model list is not a result",
+			handler: pathHandler(map[string]string{
+				"/v1/models": `{"data":[]}`,
+			}),
+			model: "m1", wantOK: false, want: 0,
+		},
+		{
+			name: "bearer key is sent and honoured",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer secret" {
+					http.Error(w, "no auth", http.StatusUnauthorized)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"id":"m1","max_model_len":512000}]}`))
+			},
+			model: "m1", key: "secret", wantOK: true, want: 512000,
+		},
+		{
+			name: "wrong key gets 401 and is not a result",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer secret" {
+					http.Error(w, "no auth", http.StatusUnauthorized)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"id":"m1","max_model_len":512000}]}`))
+			},
+			model: "m1", key: "wrong", wantOK: false, want: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			host, port := splitHostPort(t, srv.URL)
+			got, ok := detectModelContext(context.Background(), host, port, tc.key, tc.model)
+			if ok != tc.wantOK {
+				t.Fatalf("detectModelContext ok = %v, want %v (got %d)", ok, tc.wantOK, got)
+			}
+			if tc.wantOK && got != tc.want {
+				t.Fatalf("detectModelContext = %d, want %d", got, tc.want)
+			}
+			if !tc.wantOK && got != 0 {
+				t.Fatalf("detectModelContext on failure = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func TestDetectModelContextUnreachable(t *testing.T) {
+	// A closed port: connect is refused, the probe must report "no result"
+	// promptly rather than hang or error the caller.
+	port := findClosedPort(t)
+	got, ok := detectModelContext(context.Background(), "127.0.0.1", port, "", "m1")
+	if ok || got != 0 {
+		t.Fatalf("detectModelContext on unreachable = (%d,%v), want (0,false)", got, ok)
+	}
+}
+
+func TestDetectModelContextCancelled(t *testing.T) {
+	srv := httptest.NewServer(jsonHandler(`{"data":[{"id":"m1","max_model_len":512000}]}`))
+	defer srv.Close()
+	host, port := splitHostPort(t, srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, ok := detectModelContext(ctx, host, port, "", "m1")
+	if ok || got != 0 {
+		t.Fatalf("detectModelContext on cancelled ctx = (%d,%v), want (0,false)", got, ok)
+	}
+}
+
+func TestContextSanityOK(t *testing.T) {
+	if !contextSanityOK(512000) {
+		t.Error("512000 should be sane")
+	}
+	if contextSanityOK(0) || contextSanityOK(-1) {
+		t.Error("zero/negative must not be sane")
+	}
+	if contextSanityOK(100_000_001) {
+		t.Error("above the cap must not be sane")
+	}
+	if !contextSanityOK(100_000_000) {
+		t.Error("the cap itself should be sane")
+	}
+}
+
+// pathHandler answers each path with its own canned body and 404s the rest, so
+// a case can pin exactly which endpoint supplied the answer.
+func pathHandler(bodies map[string]string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if body, ok := bodies[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		http.NotFound(w, r)
+	}
+}
