@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -439,6 +440,39 @@ func validateSettings(s sandbox.Settings) (string, string) {
 	return "", ""
 }
 
+// maxForwards caps the declared list; the 20000+slot*10 family has ten
+// positions per slot and the headroom is deliberate.
+const maxForwards = 8
+
+// validateForwards refuses anything the boot could not wire honestly: ports
+// outside 1024-65535, duplicates, the web pipe's fixed 8444 endpoint, and
+// the box's OWN agent port (slot-dependent: ports.AgentVM, not a literal
+// 19090 — another slot's agent port is not this box's service). It is called
+// from the settings PATCH only: the create route carries no forwards, so
+// there is nothing there to refuse.
+func validateForwards(forwards []int, ports sandbox.Ports) (string, string) {
+	if len(forwards) > maxForwards {
+		return "invalid_forwards", fmt.Sprintf("At most %d port forwards per sandbox.", maxForwards)
+	}
+	seen := map[int]bool{}
+	for _, port := range forwards {
+		if port < 1024 || port > 65535 {
+			return "invalid_forwards", fmt.Sprintf("Port %d is out of range: forwarded ports must be between 1024 and 65535.", port)
+		}
+		if seen[port] {
+			return "invalid_forwards", fmt.Sprintf("Port %d is listed twice.", port)
+		}
+		seen[port] = true
+		if port == 8444 {
+			return "invalid_forwards", "Port 8444 is reserved by the sandbox's web pipe."
+		}
+		if port == ports.AgentVM {
+			return "invalid_forwards", fmt.Sprintf("Port %d is this sandbox's own agent port.", port)
+		}
+	}
+	return "", ""
+}
+
 // knownAddons are the add-ons this daemon understands; the settings API
 // refuses anything else so a typo can never look like a saved success.
 // The web add-on is legal in EVERY network mode (partner ruling): the host
@@ -619,6 +653,10 @@ type sandboxDetailView struct {
 	Agent        string           `json:"agent"`
 	AgentWebPort int              `json:"agentWebPort"`
 	Settings     sandbox.Settings `json:"settings"`
+	// ForwardPorts resolves the settings' declared guest ports onto the
+	// slot's reserved host family, server-side: the panel displays these
+	// and never re-derives the family formula itself.
+	ForwardPorts []sandbox.ForwardPort `json:"forwardPorts"`
 }
 
 // sandboxDetail answers the sandbox page's demand for the whole settings
@@ -640,6 +678,7 @@ func (h *handler) sandboxDetail(w http.ResponseWriter, r *http.Request) {
 		Agent:        sb.Settings.Agent,
 		AgentWebPort: sb.Ports.AgentWeb,
 		Settings:     sb.Settings,
+		ForwardPorts: sandbox.ForwardHostPorts(sb.Ports, sb.Settings.Forwards),
 	})
 }
 
@@ -841,6 +880,7 @@ type patchSettingsRequest struct {
 	Memory      *string                   `json:"memory"`
 	NetworkMode *string                   `json:"networkMode"`
 	Domains     *[]string                 `json:"domains"`
+	Forwards    *[]int                    `json:"forwards"`
 	WorkdirRO   *bool                     `json:"workdirRO"`
 	Addons      *map[string]sandbox.Addon `json:"addons"`
 }
@@ -886,6 +926,15 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		settings.WorkdirRO = *body.WorkdirRO
 		bounce = true
 	}
+	if body.Forwards != nil {
+		// The netdev forward table is frozen at boot, so a CHANGED list
+		// rides the bounce ladder; an unchanged save never restarts a live
+		// box (the web-row precedent).
+		if !slices.Equal(settings.Forwards, *body.Forwards) {
+			bounce = true
+		}
+		settings.Forwards = *body.Forwards
+	}
 	if body.Addons != nil {
 		// The docker row deliberately never bounces: add-on selection
 		// only takes effect at the next boot (the sync step inside Run).
@@ -903,6 +952,10 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		settings.Model = "code"
 	}
 	if code, message := validateSettings(settings); code != "" {
+		WriteError(w, http.StatusBadRequest, code, message)
+		return
+	}
+	if code, message := validateForwards(settings.Forwards, sb.Ports); code != "" {
 		WriteError(w, http.StatusBadRequest, code, message)
 		return
 	}
