@@ -236,6 +236,34 @@ func TestCreateSandboxResolvesContext(t *testing.T) {
 	}
 }
 
+func TestDetectModelContextRefusesRedirect(t *testing.T) {
+	// A redirecting endpoint is treated as "no result" (fail-safe), never
+	// followed: a compromised or misconfigured model server must not be able to
+	// turn the daemon into a blind SSRF proxy into the host network. The target
+	// records whether it was ever reached.
+	var targetHit bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHit = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1","max_model_len":512000}]}`))
+	}))
+	defer target.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v1/models", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	host, port := splitHostPort(t, srv.URL)
+	got, ok := detectModelContext(context.Background(), host, port, "", "m1")
+	if ok || got != 0 {
+		t.Fatalf("redirecting endpoint = (%d,%v), want (0,false)", got, ok)
+	}
+	if targetHit {
+		t.Fatal("the probe followed the redirect to the target server (SSRF vector)")
+	}
+}
+
 func TestContextSanityOK(t *testing.T) {
 	if !contextSanityOK(512000) {
 		t.Error("512000 should be sane")

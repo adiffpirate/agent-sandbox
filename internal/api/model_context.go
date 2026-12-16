@@ -208,7 +208,17 @@ func probeGet(ctx context.Context, url, key string) ([]byte, bool) {
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := (&http.Client{Timeout: contextProbeTimeout}).Do(req)
+	// A /v1/models or /props endpoint has no business redirecting, so a redirect
+	// is treated as "no result" (fail-safe) instead of being followed. This keeps
+	// a compromised or misconfigured model server from turning the daemon into a
+	// blind SSRF proxy into the host network — deliberately stricter than
+	// probeModels, because detection is best-effort: a refused redirect only costs
+	// the fallback (256000 or the operator's manual value), never a create.
+	client := &http.Client{
+		Timeout:       contextProbeTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, false
 	}
