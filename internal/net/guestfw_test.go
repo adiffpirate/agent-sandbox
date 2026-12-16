@@ -24,12 +24,12 @@ func fixtureString(t *testing.T, name string) string {
 // heredoc captured with the slot-0 ports (host proxy 14000, agent VM 19090).
 func TestFirewallNFTFixture(t *testing.T) {
 	ports := sandbox.PortsForSlot(0)
-	if got, want := FirewallNFT(ports), fixtureString(t, "firewall.nft"); got != want {
+	if got, want := FirewallNFT(ports, nil), fixtureString(t, "firewall.nft"); got != want {
 		t.Fatalf("FirewallNFT differs from bash fixture:\n got:\n%s\nwant:\n%s", got, want)
 	}
 
 	// Other slots must substitute both ports, not reuse the fixture values.
-	got := FirewallNFT(sandbox.PortsForSlot(1))
+	got := FirewallNFT(sandbox.PortsForSlot(1), nil)
 	if !strings.Contains(got, "10.0.2.100:14010") || !strings.Contains(got, "tcp dport 19100 accept") {
 		t.Fatalf("FirewallNFT did not substitute the slot-1 ports:\n%s", got)
 	}
@@ -162,5 +162,29 @@ func TestStartHostProxyDeadProcessFailsClosed(t *testing.T) {
 	err := StartHostProxy(p, sandbox.Ports{HostProxy: freePort(t)}, nil)
 	if err == nil || !strings.Contains(err.Error(), "failed to start") || !strings.Contains(err.Error(), p.HostProxyLog) {
 		t.Fatalf("dead process error = %v", err)
+	}
+}
+
+// TestFirewallNFTForwards pins the declared-forward accepts: one slirp-
+// gateway accept line per declared guest port, declaration order, sitting
+// between the AgentVM accept and the chain close; the no-forward rendering
+// stays the fixture itself.
+func TestFirewallNFTForwards(t *testing.T) {
+	ports := sandbox.PortsForSlot(0)
+	base := FirewallNFT(ports, nil)
+	if base != fixtureString(t, "firewall.nft") {
+		t.Fatal("nil-forward rendering is no longer the fixture")
+	}
+	got := FirewallNFT(ports, []int{3000, 5173})
+	for _, want := range []string{
+		"    ip saddr 10.0.2.2 tcp dport 3000 accept\n",
+		"    ip saddr 10.0.2.2 tcp dport 5173 accept\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("FirewallNFT(forwards) missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "tcp dport 3000 accept") > strings.Index(got, "tcp dport 5173 accept") {
+		t.Fatal("accept lines are not in declaration order")
 	}
 }

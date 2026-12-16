@@ -71,7 +71,7 @@ func inactiveRunner() *firewallRunner {
 func TestSetupFirewallFailClosed(t *testing.T) {
 	p := sandbox.PathsFor(t.TempDir(), "inst-1")
 	r := inactiveRunner()
-	err := SetupVMFirewall(r, p, sandbox.PortsForSlot(0), nil)
+	err := SetupVMFirewall(r, p, sandbox.PortsForSlot(0), nil, nil)
 	if !errors.Is(err, ErrFirewallApply) {
 		t.Fatalf("SetupVMFirewall error = %v, want ErrFirewallApply", err)
 	}
@@ -119,7 +119,7 @@ func TestSetupFirewallCopiesFiveArtifacts(t *testing.T) {
 	p := sandbox.PathsFor(t.TempDir(), "inst-1")
 	ports := sandbox.PortsForSlot(0)
 	r := &firewallRunner{}
-	if err := SetupVMFirewall(r, p, ports, nil); err != nil {
+	if err := SetupVMFirewall(r, p, ports, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []fwCopy{
@@ -253,5 +253,56 @@ func TestNetworkForModes(t *testing.T) {
 				t.Fatal("teardown did not probe the installed guest script")
 			}
 		})
+	}
+}
+
+// TestSetupVMFirewallForwards pins the threading: declared guest ports reach
+// the rendered /etc/sandbox/firewall.nft as slirp-gateway accepts.
+func TestSetupVMFirewallForwards(t *testing.T) {
+	p := sandbox.PathsFor(t.TempDir(), "inst-1")
+	r := &firewallRunner{}
+	if err := SetupVMFirewall(r, p, sandbox.PortsForSlot(0), []int{3000, 5173}, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(p.Dir, "firewall.nft"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ip saddr 10.0.2.2 tcp dport 3000 accept",
+		"ip saddr 10.0.2.2 tcp dport 5173 accept",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("firewall.nft missing %q:\n%s", want, data)
+		}
+	}
+}
+
+// TestNetworkForForwardsSites pins the closure capture: a sites sandbox with
+// declared forwards renders them into the ruleset its setup installs.
+func TestNetworkForForwardsSites(t *testing.T) {
+	oldWrite, oldProxy := writeWhitelist, startHostProxy
+	t.Cleanup(func() { writeWhitelist, startHostProxy = oldWrite, oldProxy })
+	writeWhitelist = func(sandbox.Paths, []string) error { return nil }
+	startHostProxy = func(sandbox.Paths, sandbox.Ports, func(string)) error { return nil }
+
+	sb := &sandbox.Sandbox{ID: "fwd", Settings: sandbox.Settings{
+		NetworkMode: "sites", Domains: []string{"github.com"}, Forwards: []int{3000},
+	}}
+	setup, _ := NetworkFor(sb)
+	if setup == nil {
+		t.Fatal("sites mode has no setup closure")
+	}
+	p := sandbox.PathsFor(t.TempDir(), "fwd")
+	r := &firewallRunner{}
+	if err := setup(r, p, sandbox.PortsForSlot(0), nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(p.Dir, "firewall.nft"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "ip saddr 10.0.2.2 tcp dport 3000 accept") {
+		t.Fatalf("sites setup did not render the declared forward:\n%s", data)
 	}
 }

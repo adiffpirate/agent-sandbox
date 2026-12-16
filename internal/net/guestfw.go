@@ -211,7 +211,7 @@ table ip sandbox_filter {
     # SSH, plus the OpenCode port that HAProxy on the host connects to.
     ip saddr 10.0.2.2 tcp dport 22 accept
     ip saddr 10.0.2.2 tcp dport <AgentVM> accept
-  }
+<ForwardAccepts>  }
 }
 `
 
@@ -227,11 +227,19 @@ func DnsProxyUnit() string { return dnsProxyUnit }
 // FirewallUnit returns the sandbox-firewall systemd unit verbatim.
 func FirewallUnit() string { return firewallUnit }
 
-// FirewallNFT renders the nft ruleset for one port family. Only the host proxy
-// destination and the guest agent's accepted port vary per sandbox slot.
-func FirewallNFT(ports sandbox.Ports) string {
+// FirewallNFT renders the nft ruleset for one port family plus the sandbox's
+// declared forward guest ports. Only the host proxy destination, the guest
+// agent's accepted port and the declared accepts vary per sandbox slot and
+// settings; an empty forward list renders the fixture byte-identically (the
+// placeholder line collapses to the chain close).
+func FirewallNFT(ports sandbox.Ports, guestPorts []int) string {
+	var accepts strings.Builder
+	for _, port := range guestPorts {
+		accepts.WriteString("    ip saddr 10.0.2.2 tcp dport " + strconv.Itoa(port) + " accept\n")
+	}
 	return strings.NewReplacer(
 		"<HostProxyPort>", strconv.Itoa(ports.HostProxy),
 		"<AgentVM>", strconv.Itoa(ports.AgentVM),
+		"<ForwardAccepts>", accepts.String(),
 	).Replace(firewallNFTTemplate)
 }
