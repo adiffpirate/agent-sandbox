@@ -122,6 +122,9 @@ func TestDefaultPortsAreUnprivileged(t *testing.T) {
 		{"../../internal/config/config.go", regexp.MustCompile(`TorSocksPort:\s*(\d+)`)},
 		{"../../internal/config/config.go", regexp.MustCompile(`ReaderPort:\s*(\d+)`)},
 		{"../../internal/sandbox/paths.go", regexp.MustCompile(`WebPipe:\s*(\d+)`)},
+		// The declared-forward host family (20000 + slot*10 + index) is a
+		// published port too: QEMU hostfwd binds it on the host.
+		{"../../internal/sandbox/paths.go", regexp.MustCompile(`forwardHostBase\s*=\s*(\d+)`)},
 	}
 	for _, p := range pins {
 		data, err := os.ReadFile(p.path)
