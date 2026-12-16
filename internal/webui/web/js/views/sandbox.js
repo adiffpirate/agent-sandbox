@@ -563,6 +563,21 @@ export function renderSandbox(ctx, params) {
     addressCard.card.appendChild(copyAddress);
     cards.appendChild(addressCard.card);
 
+    // 3b · Port forwarding — the declared guest ports with their SERVER-
+    // RESOLVED host mappings (detail.forwardPorts); the family arithmetic
+    // never lives in the browser, so a future family change cannot make
+    // this card lie.
+    const fwd = (detail && detail.forwardPorts) || [];
+    const fwdDesc = fwd.length
+      ? fwd.map((f) => f.guest + " \u2192 localhost:" + f.host).join(" \u00b7 ")
+      : "None";
+    cards.appendChild(mgmtCard({
+      icon: "forward",
+      title: "Port forwarding",
+      desc: fwdDesc,
+      actions: [actionButton("Manage", () => modals.ports(), busy || !ready)],
+    }).card);
+
     // 4 · Password.
     cards.appendChild(passwordCard(busy));
 

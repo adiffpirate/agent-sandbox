@@ -440,6 +440,129 @@ export function createSandboxModals(page) {
     })();
   }
 
+  /* ---- Card 3b: Port forwarding (draft walk over settings().forwards) ----
+     The server resolves the host side (detail.forwardPorts) and owns the
+     validation; this modal is the draft walk only. The restart note follows
+     the addons-modal rule: shown only while the box is LIVE and the draft
+     differs from the saved list — the PATCH bounces only on a real change.
+     The client checks below MIRROR the route's invalid_forwards sentences
+     (server stays authoritative); DOM through el()/textContent, numeric
+     input only. */
+  const maxForwards = 8;
+
+  function ports() {
+    const draft = [...(page.settings().forwards || [])];
+    const note = el("p", "panel-note",
+      "Forwarded ports are reachable only from this server.");
+    const bindNote = el("p", "panel-note",
+      "The app inside the sandbox must listen on all interfaces (for example --host 0.0.0.0). A server bound only to the sandbox's own 127.0.0.1 is not reachable.");
+    const restartNote = el("p", "panel-note",
+      "This restarts the sandbox to apply the change.");
+    restartNote.hidden = true;
+    const line = errorLine();
+    const bodyBox = el("div");
+    let handle = null;
+
+    // The persistent input row: a labelled number field + Add, the
+    // sitesEditor anatomy (label.field + .field-label is what the browser
+    // harness's fieldNode matches on). Enter adds, like the button. Blur
+    // deliberately does NOT auto-add: a half-typed port must never become a
+    // chip on its own.
+    const row = el("div", "wiz-inline");
+    const field = el("label", "field");
+    field.appendChild(el("span", "field-label", "Port"));
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = "1024";
+    input.max = "65535";
+    input.step = "1";
+    input.placeholder = "e.g. 3000";
+    input.autocomplete = "off";
+    field.appendChild(input);
+    row.appendChild(field);
+    const add = el("button", "btn btn-outline", "+ add port");
+    add.type = "button";
+    row.appendChild(add);
+
+    const savedList = () => page.settings().forwards || [];
+    function differs() {
+      const saved = savedList();
+      return saved.length !== draft.length || saved.some((v, i) => v !== draft[i]);
+    }
+    function refuse(message) {
+      line.textContent = message;
+      line.hidden = false;
+    }
+
+    function redraw() {
+      // Only while mounted.
+      if (!handle || !handle.node.isConnected) return;
+      clear(bodyBox);
+      bodyBox.appendChild(row);
+      const chips = el("div", "chip-list");
+      draft.forEach((port) => {
+        const chip = el("span", "chip-item", String(port));
+        const remove = el("button", "chip-x", "\u00d7");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove port " + port);
+        remove.addEventListener("click", () => {
+          const at = draft.indexOf(port);
+          if (at !== -1) draft.splice(at, 1);
+          line.hidden = true;
+          redraw();
+        });
+        chip.appendChild(remove);
+        chips.appendChild(chip);
+      });
+      bodyBox.appendChild(chips);
+      restartNote.hidden = !(page.isRunning() && differs());
+    }
+
+    function addPort() {
+      if (!row.isConnected) return;
+      const raw = String(input.value).trim();
+      if (raw === "") {
+        refuse("Type a port number first.");
+        return;
+      }
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < 1024 || value > 65535) {
+        refuse("Ports must be between 1024 and 65535.");
+        return;
+      }
+      if (draft.includes(value)) {
+        refuse("Port " + value + " is already listed.");
+        return;
+      }
+      if (draft.length >= maxForwards) {
+        refuse("At most " + maxForwards + " port forwards per sandbox.");
+        return;
+      }
+      draft.push(value);
+      input.value = "";
+      line.hidden = true;
+      redraw();
+    }
+    add.addEventListener("click", addPort);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); addPort(); }
+    });
+
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const save = button("Save", "btn-outline");
+    save.addEventListener("click", () => {
+      save.disabled = true;
+      page.patch({ forwards: draft }, handle, line, save);
+    });
+    handle = openModal({
+      title: "Port forwarding",
+      body: [note, bindNote, restartNote, bodyBox, line],
+      actions: [cancel, save],
+    });
+    redraw();
+  }
+
   /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ---------- */
   function stop() {
     const line = errorLine();
@@ -662,5 +785,5 @@ export function createSandboxModals(page) {
     newField.input.focus();
   }
 
-  return { internet, assistant, addons, stop, reset, backups, delete: remove, password, savedForNextStart };
+  return { internet, assistant, addons, ports, stop, reset, backups, delete: remove, password, savedForNextStart };
 }
