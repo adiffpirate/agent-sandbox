@@ -449,6 +449,9 @@ export function createSandboxModals(page) {
      (server stays authoritative); DOM through el()/textContent, numeric
      input only. */
   const maxForwards = 8;
+  // Mirrors the route's maxInstructionsRunes (internal/api/sandbox_routes.go);
+  // the server stays authoritative — a future cap change must touch both.
+  const maxInstructions = 8000;
 
   function ports() {
     const draft = [...(page.settings().forwards || [])];
@@ -561,6 +564,67 @@ export function createSandboxModals(page) {
       actions: [cancel, save],
     });
     redraw();
+  }
+
+  /* ---- Card 3c: Global instructions (textarea over settings().instructions) ----
+     The operator's optional text rides UNDER the appliance's standing notice
+     in both agents' instruction files at every boot (guest.RenderNotice):
+     blank = the notice alone. The restart note follows the changed-only rule
+     (the forwards/web-row precedent): shown only while the box is LIVE and
+     the text differs from the saved one. The client cap mirrors the route's
+     (server stays authoritative); DOM through el()/textContent only. */
+  function instructions() {
+    const saved = page.settings().instructions || "";
+    let draft = saved;
+    let handle = null;
+    const note = el("p", "panel-note",
+      "These instructions are added to the sandbox's standing notice — the agent is told it runs inside a sandbox VM and that configuration changes are yours to make in the panel. Leave blank for the notice alone.");
+    const restartNote = el("p", "panel-note",
+      "This restarts the sandbox to apply the change.");
+    const line = errorLine();
+    const field = el("label", "field");
+    field.appendChild(el("span", "field-label", "Instructions"));
+    const input = document.createElement("textarea");
+    input.rows = 6;
+    input.autocomplete = "off";
+    input.value = saved;
+    field.appendChild(input);
+
+    function tooLong() {
+      return draft.length > maxInstructions;
+    }
+    function syncNote() {
+      restartNote.hidden = !(page.isRunning() && draft !== saved);
+    }
+    input.addEventListener("input", () => {
+      draft = input.value;
+      if (tooLong()) {
+        line.textContent = "Global instructions are limited to " + maxInstructions + " characters.";
+        line.hidden = false;
+      } else {
+        line.hidden = true;
+      }
+      syncNote();
+    });
+
+    const cancel = button("Cancel", "btn-outline");
+    cancel.addEventListener("click", () => handle.close());
+    const save = button("Save", "btn-outline");
+    save.addEventListener("click", () => {
+      if (tooLong()) {
+        line.textContent = "Global instructions are limited to " + maxInstructions + " characters.";
+        line.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      page.patch({ instructions: draft }, handle, line, save);
+    });
+    handle = openModal({
+      title: "Global instructions",
+      body: [note, restartNote, field, line],
+      actions: [cancel, save],
+    });
+    syncNote();
   }
 
   /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ---------- */
@@ -785,5 +849,5 @@ export function createSandboxModals(page) {
     newField.input.focus();
   }
 
-  return { internet, assistant, addons, ports, stop, reset, backups, delete: remove, password, savedForNextStart };
+  return { internet, assistant, addons, ports, instructions, stop, reset, backups, delete: remove, password, savedForNextStart };
 }

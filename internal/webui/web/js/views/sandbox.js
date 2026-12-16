@@ -578,6 +578,17 @@ export function renderSandbox(ctx, params) {
       actions: [actionButton("Manage", () => modals.ports(), busy || !ready)],
     }).card);
 
+    // 3c · Global instructions — the operator's optional text that rides
+    // under the agent's standing notice at every boot (settings.instructions;
+    // the server renders the file, the card only shows whether any exists).
+    const instrDesc = (st.instructions || "") === "" ? "None" : "Custom";
+    cards.appendChild(mgmtCard({
+      icon: "info",
+      title: "Global instructions",
+      desc: instrDesc,
+      actions: [actionButton("Manage", () => modals.instructions(), busy || !ready)],
+    }).card);
+
     // 4 · Password.
     cards.appendChild(passwordCard(busy));
 

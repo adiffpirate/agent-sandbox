@@ -941,6 +941,47 @@ func TestSandboxPageFlows(t *testing.T) {
 		t.Fatalf("Port forwarding card desc after Cancel = %q, want None (the Cancel persisted nothing)", got)
 	}
 
+	// Global instructions card + modal: the card shows the honest "None"
+	// (this fixture box has no instructions), and the modal's textarea walks
+	// the draft WITHOUT saving — an instructions PATCH on this LIVE box would
+	// bounce it and derail the Add-ons web-off pin right after (same
+	// reasoning as the two pins above). The restart note is gated on
+	// live-AND-differs, the changed-only rule.
+	instrCardDesc := func() string {
+		return tab.jsStr(`(function(){var c=all('.card.mgmt-card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='Global instructions';});if(!c)return 'NOCARD';var d=c.querySelector('.card-desc');return d?norm(d.textContent):'NODESC';})()`)
+	}
+	if got := instrCardDesc(); got != "None" {
+		t.Fatalf("Global instructions card desc = %q, want None (the fixture box has no instructions)", got)
+	}
+	instrRestartNote := func() string {
+		return tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var n=Array.from(m.querySelectorAll('p.panel-note')).find(function(x){return norm(x.textContent).indexOf('This restarts the sandbox')===0;});if(!n)return 'NONOTE';return n.hidden?'HIDDEN':'VISIBLE';})()`)
+	}
+	tab.cardAction("Global instructions", "Manage", "c-open-instructions-modal")
+	tab.wantText("These instructions are added to the sandbox's standing notice", "c-instructions-note")
+	if got := instrRestartNote(); got != "HIDDEN" {
+		t.Fatalf("instructions modal restart note with an unchanged draft = %s, want HIDDEN (the PATCH bounces only on a real change)", got)
+	}
+	// Typing a changed text on the live box arms the restart note.
+	tab.setField("Instructions", "Always answer in haiku.")
+	if got := instrRestartNote(); got != "VISIBLE" {
+		t.Fatalf("instructions modal restart note after typing on a live box = %s, want VISIBLE", got)
+	}
+	tab.shot("c16d-instructions-modal")
+	tab.modalClick("Cancel", "c-close-instructions-modal")
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-instructions-modal-open")
+			t.Fatal("the Global instructions modal did not close on Cancel")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if got := instrCardDesc(); got != "None" {
+		t.Fatalf("Global instructions card desc after Cancel = %q, want None (the Cancel persisted nothing)", got)
+	}
+
 	// Toggle web browse OFF in the Add-ons modal and SAVE: re-opening first
 	// pins that the earlier Cancel left the draft untouched (pill still
 	// "On ▾"). The toggle re-render mounts no tiles (the pipe era has none
