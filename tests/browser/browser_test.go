@@ -849,6 +849,39 @@ func TestSandboxPageFlows(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// Assistant modal: the Context window field is the existing-box PATCH
+	// surface for the model's token window — the create wizard's field (pinned
+	// in (b)) is the other half. (b) created this box with context 512000 (its
+	// wizard pin set the field), so the modal PREFILLS that stored value and
+	// lets the operator correct it; the old hardcoded 124000 had no UI to fix
+	// one. Cancel, never Save: a context PATCH bounces the live box and would
+	// derail the Add-ons web-off pin right after this.
+	tab.cardAction("Assistant", "Change", "c-open-assistant-modal")
+	if got := tab.jsStr(`(function(){var l=fieldNode('Context window');if(!l)return 'NOFIELD';var inp=l.querySelector('input');if(!inp)return 'NOINPUT';if(inp.type!=='number')return 'TYPE:'+inp.type;if(inp.min!=='1')return 'MIN:'+inp.min;return 'OK';})()`); got != "OK" {
+		t.Fatalf("context window field in the Assistant modal = %s, want OK (a number input, min 1)", got)
+	}
+	if got := tab.jsStr(`fieldValue('Context window')`); got != "512000" {
+		t.Fatalf("context window prefill = %q, want 512000 (the context_size (b) created this box with)", got)
+	}
+	// Editable: a new number takes (draft state; Cancel discards it).
+	tab.setField("Context window", "262144")
+	if got := tab.jsStr(`fieldValue('Context window')`); got != "262144" {
+		t.Fatalf("context window after set = %q, want 262144", got)
+	}
+	tab.wantText("The model's context window, in tokens.", "c-context-help")
+	tab.shot("c16b-assistant-modal")
+	tab.modalClick("Cancel", "c-close-assistant-modal")
+	for goneAt := time.Now().Add(10 * time.Second); ; {
+		if tab.js(`!document.querySelector('.modal')`) == true {
+			break
+		}
+		if time.Now().After(goneAt) {
+			tab.shot("FAILED-c-assistant-modal-open")
+			t.Fatal("the Assistant modal did not close on Cancel")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
 	// Toggle web browse OFF in the Add-ons modal and SAVE: re-opening first
 	// pins that the earlier Cancel left the draft untouched (pill still
 	// "On ▾"). The toggle re-render mounts no tiles (the pipe era has none

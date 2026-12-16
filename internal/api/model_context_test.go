@@ -236,6 +236,68 @@ func TestCreateSandboxResolvesContext(t *testing.T) {
 	}
 }
 
+// TestPatchContextUpdatesAndBounces pins the existing-sandbox PATCH path the
+// Assistant modal's Context window field rides: a positive context on a LIVE
+// box persists the new ContextSize and bounces (the restart job re-runs
+// StartOpenCode, so the guest's opencode.json is rewritten with the new
+// window at boot). A non-positive context is refused invalid_context with the
+// stored value untouched — the modal's client-side guard keeps that off the
+// wire, but the route must hold on its own.
+func TestPatchContextUpdatesAndBounces(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("patch ctx", "", sandbox.Settings{
+		Agent: "opencode", Model: "code", ContextSize: 124000,
+		Memory: "4G", NetworkMode: "model-only",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true // live instance
+	url := "/api/sandboxes/" + sb.ID + "/settings"
+
+	// A positive context on a live box: persist + bounce.
+	code, raw := doRequest(t, h, http.MethodPatch, url, map[string]any{"context": 512000})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH context = %d %s, want 200", code, raw)
+	}
+	var resp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Restart || resp.Job.Kind != "restart" || resp.Job.ID == "" {
+		t.Fatalf("PATCH context response = %s, want restart:true with a restart job", raw)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("restart job = %#v", snap)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.ContextSize != 512000 {
+		t.Fatalf("context_size after PATCH = %d, want 512000", got.Settings.ContextSize)
+	}
+	if ops.stops != 1 || ops.runs != 1 {
+		t.Errorf("bounce lifecycle: stops=%d runs=%d, want 1/1", ops.stops, ops.runs)
+	}
+
+	// A non-positive context is refused and leaves the stored value alone.
+	code, raw = doRequest(t, h, http.MethodPatch, url, map[string]any{"context": 0})
+	if code != http.StatusBadRequest || !strings.Contains(string(raw), "invalid_context") {
+		t.Fatalf("PATCH context 0 = %d %s, want 400 invalid_context", code, raw)
+	}
+	got, err = svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.ContextSize != 512000 {
+		t.Fatalf("context_size after the refused PATCH = %d, want the untouched 512000", got.Settings.ContextSize)
+	}
+}
+
 func TestDetectModelContextRefusesRedirect(t *testing.T) {
 	// A redirecting endpoint is treated as "no result" (fail-safe), never
 	// followed: a compromised or misconfigured model server must not be able to

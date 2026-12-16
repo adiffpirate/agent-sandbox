@@ -160,11 +160,12 @@ export function createSandboxModals(page) {
     redraw();
   }
 
-  /* ----------------- Card 2: Assistant (agent + model) ------------------- */
+  /* ----------------- Card 2: Assistant (agent + model + context) ---------- */
   function assistant() {
     const draft = {
       agent: page.settings().agent || "opencode",
       model: page.settings().model || "",
+      context: page.settings().context_size || 0,
     };
     const note = el("p", "panel-note", "You can switch assistants later \u2014 the folder stays.");
     const restartNote = el("p", "panel-note", "This restarts the sandbox to apply the change.");
@@ -221,12 +222,39 @@ export function createSandboxModals(page) {
         line.hidden = false;
         return;
       }
+      // An existing sandbox always carries a concrete window — unlike the
+      // create wizard, where blank means "detect from the model server". So
+      // blank/0/negative is refused here before the PATCH: the route answers
+      // invalid_context anyway, but the honest sentence belongs in the modal.
+      if (!(draft.context > 0)) {
+        line.textContent = "Context window must be a positive number of tokens.";
+        line.hidden = false;
+        return;
+      }
       save.disabled = true;
-      page.patch({ agent: draft.agent, model: draft.model }, handle, line, save);
+      page.patch({ agent: draft.agent, model: draft.model, context: draft.context }, handle, line, save);
     });
+    // Context window: the model's token window, prefilled with the stored
+    // context_size so the operator can correct a bad one — the old hardcoded
+    // 124000 had no UI to fix it. Lives OUTSIDE bodyBox on purpose: it does
+    // not depend on the model-list probe, so the late probe re-render (which
+    // clears bodyBox) must not wipe it. DOM via el()/createElement only.
+    const ctxField = el("label", "field");
+    ctxField.appendChild(el("span", "field-label", "Context window"));
+    const ctxInput = document.createElement("input");
+    ctxInput.type = "number";
+    ctxInput.min = "1";
+    ctxInput.step = "1";
+    ctxInput.autocomplete = "off";
+    if (draft.context > 0) ctxInput.value = String(draft.context);
+    ctxInput.addEventListener("input", () => {
+      draft.context = ctxInput.value === "" ? 0 : (parseInt(ctxInput.value, 10) || 0);
+    });
+    ctxField.appendChild(ctxInput);
+    const ctxHelp = el("p", "panel-note", "The model's context window, in tokens.");
     handle = openModal({
       title: "Assistant",
-      body: [note, restartNote, bodyBox, line],
+      body: [note, restartNote, bodyBox, ctxField, ctxHelp, line],
       actions: [cancel, save],
     });
     assistantRedraw = redraw;
