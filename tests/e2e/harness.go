@@ -108,6 +108,7 @@ type liveSandbox struct {
 	Settings struct {
 		Agent       string                   `json:"agent"`
 		Memory      string                   `json:"memory"`
+		ContextSize int                      `json:"context_size"`
 		NetworkMode string                   `json:"networkMode"`
 		Domains     []string                 `json:"domains"`
 		Addons      map[string]sandbox.Addon `json:"addons"`
@@ -122,6 +123,7 @@ type sandboxOptions struct {
 	Domains     []string
 	Folder      string
 	Model       string
+	Context     int
 	Addons      map[string]sandbox.Addon
 }
 
@@ -533,7 +535,7 @@ func createSandboxWithJob(t *testing.T, opts sandboxOptions) (liveSandbox, jobSn
 	code, raw := request(context.Background(), authClient, http.MethodPost, "/api/sandboxes", map[string]any{
 		"name": opts.Name, "agent": opts.Agent, "model": model, "memory": opts.Memory,
 		"networkMode": opts.NetworkMode, "domains": opts.Domains, "folder": opts.Folder,
-		"addons": opts.Addons,
+		"addons": opts.Addons, "context": opts.Context,
 	})
 	var resp struct {
 		Sandbox liveSandbox `json:"sandbox"`

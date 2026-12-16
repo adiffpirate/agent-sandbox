@@ -45,8 +45,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.rstrip("/").endswith("/models"):
+            # context_length is published so the appliance's context detection
+            # (internal/api/model_context.go) has a real value to find — the
+            # same field vLLM/generic OpenAI-compatible servers return. It is
+            # additive: model-id consumers (probeModels, the wizard list) are
+            # unaffected.
             self._send_json({"object": "list",
-                             "data": [{"id": MODEL, "object": "model", "owned_by": "stub"}]})
+                             "data": [{"id": MODEL, "object": "model", "owned_by": "stub",
+                                       "context_length": 512000}]})
         elif self.path == "/health":
             self._send_json({"ok": True})
         else:
