@@ -904,6 +904,25 @@ func (h *handler) password(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"password": secret})
 }
 
+// sandboxNotice handles GET /api/sandboxes/{id}/notice: the FIXED part of the
+// instruction file this box's agent receives — the standing notice plus the
+// injected mapping section, rendered with this box's resolved forwards, LAN
+// toggle and the host address the daemon sees. The operator's editable part
+// is deliberately absent: the modal shows it in the textarea. The notice
+// carries only the host LAN address and port mappings — no secrets.
+func (h *handler) sandboxNotice(w http.ResponseWriter, r *http.Request) {
+	sb, ok := h.sandboxOr404(w, r)
+	if !ok {
+		return
+	}
+	notice := guest.RenderNotice(guest.NoticeContext{
+		Forwards: sandbox.ForwardHostPorts(sb.Ports, sb.Settings.Forwards),
+		LAN:      sb.Settings.ForwardsLAN,
+		LANIP:    h.svc.lanIP(),
+	})
+	writeJSON(w, http.StatusOK, map[string]string{"notice": notice})
+}
+
 type patchSettingsRequest struct {
 	Agent        *string                   `json:"agent"`
 	Model        *string                   `json:"model"`
@@ -980,18 +999,13 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Instructions != nil {
 		// The instruction file installs at agent start, so a CHANGED text
 		// rides the same changed-only ladder; an unchanged save never
-		// restarts a live box. Saving the appliance notice verbatim
-		// normalizes to the empty string: the sandbox keeps FOLLOWING the
-		// appliance default instead of pinning a stale copy (the effective
-		// content is identical, so the panel still shows the notice).
-		text := *body.Instructions
-		if strings.TrimSpace(text) == strings.TrimSpace(guest.SandboxNoticeMd) {
-			text = ""
-		}
-		if settings.Instructions != text {
+		// restarts a live box. The setting stores the operator's editable
+		// part verbatim: the fixed part (and the injected mapping) renders
+		// server-side at boot, so there is nothing to keep in sync.
+		if settings.Instructions != *body.Instructions {
 			bounce = true
 		}
-		settings.Instructions = text
+		settings.Instructions = *body.Instructions
 	}
 	if body.Addons != nil {
 		// The docker row deliberately never bounces: add-on selection
