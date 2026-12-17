@@ -1,14 +1,26 @@
 // Hermes web-asset vendoring for the golden image (Task 2.1, spike 0.2
-// sections 2.1/2.2 in .superpowers/spikes/homebase-hermes.md).
+// sections 2.1/2.2 in .superpowers/spikes/homebase-hermes.md; Task 2.2
+// documented the build invariant here).
 //
-// The pinned hermes-webui UI loads its terminal and syntax-highlighting
-// assets from cdn.jsdelivr.net. The appliance runs browser air-gapped and
-// frames the UI, so the golden image must not depend on any external origin:
-// hermesVendorAssets pins the 8 CDN files (7 referenced by static/index.html
-// plus the light Prism theme that static/boot.js re-swaps at runtime), and
-// the Python script rendered below installs them under
-// /opt/hermes-webui/static/vendor/ and rewrites both files to root-relative
-// /static/vendor/<file> paths — failing the build loudly on any drift.
+// Why vendoring exists: the appliance runs browser air-gapped and frames the
+// agent UI in an iframe inside Homebase, so the Hermes UI must make zero
+// off-origin requests — no CDN may load at run time. The pinned
+// hermes-webui UI loads its terminal and syntax-highlighting assets from
+// cdn.jsdelivr.net, so hermesVendorAssets pins the 8 CDN files (7 referenced
+// by static/index.html plus the light Prism theme that static/boot.js
+// re-swaps at runtime), and the Python script rendered below installs them
+// under /opt/hermes-webui/static/vendor/ and rewrites both files to
+// root-relative /static/vendor/<file> paths. The step runs after
+// agent-sandbox-install-hermes.sh and before the image slim-down.
+//
+// Drift contract: the table is pinned against hermes-webui v0.52.735 (the
+// fixture index.html/boot.js hashes in hermes_vendor_test.go pin the exact
+// UI it was read from). Bumping that pin REQUIRES re-pinning this table (and
+// the fixtures) or the golden build fails loudly at the vendor step: a
+// manifest URL the UI no longer references, a leftover external asset tag,
+// or a SHA-256 mismatch exits 1 — cloud-init's 'set -e' then fails the
+// image — and a clean run logs 'HERMES-VENDORED assets=8 index.html=7
+// boot.js=2' to the build log.
 package build
 
 import (
@@ -25,13 +37,16 @@ type hermesAsset struct {
 	SHA256 string // lowercase 64-hex SHA-256 of fetched bytes
 }
 
-// hermesVendorAssets is the authoritative pin (spike 0.2 tables 2.1/2.2,
-// fetched 2026-12-17 from the versions named in each URL; the six SRI pins
-// in the tag's HTML cross-checked the digests where present — the theme CSS
-// has no upstream SRI on purpose, so this SHA-256 pin is its only integrity
-// guarantee). Bumping the hermes-webui pin REQUIRES re-pinning this table or
-// the golden build fails: the script aborts when a URL is no longer
-// referenced by the UI (drift guard).
+// hermesVendorAssets is the authoritative pin against hermes-webui
+// v0.52.735 (spike 0.2 tables 2.1/2.2, fetched 2026-12-17 from the versions
+// named in each URL; the six SRI pins in the tag's HTML cross-checked the
+// digests where present — the theme CSS has no upstream SRI on purpose, so
+// this SHA-256 pin is its only integrity guarantee; the fixture index.html /
+// boot.js hashes in hermes_vendor_test.go pin the exact UI these were read
+// from). Bumping the hermes-webui pin REQUIRES re-pinning this table (and
+// the fixtures) or the golden build fails loudly: the script exits 1 when a
+// manifest URL is no longer referenced by the UI, when a leftover external
+// asset tag survives the rewrite, or on any SHA-256 mismatch (drift guard).
 var hermesVendorAssets = []hermesAsset{
 	{URL: "https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css", Local: "xterm.css", SHA256: "832f3f2c603b43ad4351ff04970150cc7a873014276db126a6065c6dd81e4872"},
 	{URL: "https://cdn.jsdelivr.net/npm/prismjs@1.29.0/themes/prism-tomorrow.min.css", Local: "prism-tomorrow.min.css", SHA256: "1b15fe2971998a048aebb60f26f6eed76122071db9ef3b995abd003224f52a98"},
@@ -154,9 +169,10 @@ BOOT_THEME_URLS = (
     "https://cdn.jsdelivr.net/npm/prismjs@1.29.0/themes/prism.min.css",
 )
 # External asset references that must not survive the rewrite: <script
-# src="http..">, <link href="//..">, protocol-relative included.
+# src="http..">, <link href='//..'>, unquoted attribute values and
+# protocol-relative URLs included.
 EXTERNAL_ASSET_RE = re.compile(
-    r'''<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'](?:https?:)?//''',
+    r'''<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["']?(?:https?:)?//''',
     re.IGNORECASE,
 )
 DOWNLOAD_ATTEMPTS = 3

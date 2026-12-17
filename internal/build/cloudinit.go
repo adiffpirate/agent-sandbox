@@ -195,9 +195,16 @@ runcmd:
   - opencode --version
   # --- The second agent: Hermes Agent + hermes-webui (community web UI) ---
   - agent-sandbox-install-hermes.sh "{{HERMES_REF}}" "{{WEBUI}}" "{{MODE}}"
-  # --- Vendor the pinned web assets: the UI must not reference
-  # cdn.jsdelivr.net at runtime (browser air-gap). The script verifies
-  # every SHA-256 pin and fails the golden build on any drift. ---
+  # --- Vendor the pinned web assets. The browser air-gap rule and the
+  # framed agent UI (assistant iframe inside Homebase) require the Hermes UI
+  # to make zero off-origin/CDN requests, so this step -- after the install
+  # above, before the slim-down -- rewrites every cdn.jsdelivr.net reference
+  # to a root-relative /static/vendor/ path and verifies each SHA-256 pin.
+  # Bumping the hermes-webui pin (v0.52.735 today) requires updating
+  # hermesVendorAssets in internal/build/hermes_vendor.go (and the pinned
+  # fixtures) or this step exits 1 -- drift, leftover external references,
+  # or checksum mismatch -- and 'set -e' fails the build; success logs
+  # 'HERMES-VENDORED assets=8 index.html=7 boot.js=2' to the build log. ---
   - {{HERMES_VENDOR_STEP}}
   # --- Slim down the base image ---
   - apt-get purge -y --auto-remove snapd || true

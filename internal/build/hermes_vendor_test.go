@@ -34,8 +34,10 @@ const (
 var hermesHex64RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // externalAssetRE mirrors the script's post-rewrite guard: external <script
-// src> / <link href> references, http/https/protocol-relative included.
-var externalAssetRE = regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'](?:https?:)?//`)
+// src> / <link href> references with double-quoted, single-quoted, or
+// UNQUOTED attribute values, http/https/protocol-relative included
+// (case-insensitive; <a href> anchors are not asset tags and never match).
+var externalAssetRE = regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["']?(?:https?:)?//`)
 
 func hermesVendorFixtureDir() string {
 	return filepath.Join("..", "..", "tests", "fixtures", "hermes-vendor")
@@ -152,6 +154,68 @@ func TestHermesWebuiFixtureCDNReferences(t *testing.T) {
 	}
 }
 
+// TestExternalAssetRE pins the Go mirror of the script's post-rewrite
+// guard: it must catch external <script src> / <link href> references in
+// EVERY quoting form (double-quoted, single-quoted, unquoted) and both URL
+// forms (https and protocol-relative), case-insensitively — and must NOT
+// match legitimate non-asset references: the <a href="https://github.com/...">
+// help anchors the pinned fixture ships, or the root-relative
+// /static/vendor/ paths the rewrite produces.
+func TestExternalAssetRE(t *testing.T) {
+	matches := []string{
+		`<script src="https://cdn.jsdelivr.net/npm/x@1.0.0/x.js"></script>`,
+		`<link id="t" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/themes/prism.min.css">`,
+		`<script src='https://evil.example/x.js'></script>`,
+		`<script src=https://evil.example/x.js></script>`,
+		`<script src=//evil.example/x.js></script>`,
+		`<link href=//evil.example/x.css rel=stylesheet>`,
+		`<link href="//evil.example/x.css" rel="stylesheet">`,
+		`<SCRIPT SRC="HTTPS://evil.example/x.js"></SCRIPT>`,
+		`<link HREF="HTTPS://evil.example/x.css">`,
+		"<script\n  src\n  =\n  \"https://evil.example/x.js\">",
+	}
+	for _, s := range matches {
+		if m := externalAssetRE.FindString(s); m == "" {
+			t.Errorf("externalAssetRE missed an external asset tag: %q", s)
+		}
+	}
+	noMatch := []string{
+		`<a href="https://github.com/nesquena/hermes-webui/issues" target="_blank">issues</a>`,
+		`<a href="//github.com/nesquena/hermes-webui">x</a>`,
+		`<script src="/static/vendor/xterm.js"></script>`,
+		`<link rel="stylesheet" href="/static/vendor/prism-tomorrow.min.css">`,
+		`<script>var note = "//cdn.example.com/x";</script>`,
+	}
+	for _, s := range noMatch {
+		if m := externalAssetRE.FindString(s); m != "" {
+			t.Errorf("externalAssetRE matched a non-asset reference %q: %q", s, m)
+		}
+	}
+	// The pinned fixture's own github help anchor must not trip the guard,
+	// while every pre-rewrite CDN asset tag in it must.
+	index := string(readFixture(t, "hermes-webui-index.html"))
+	anchor := `<a href="https://github.com/nesquena/hermes-webui/issues"`
+	at := strings.Index(index, anchor)
+	if at < 0 {
+		t.Fatal("pinned fixture lost its github help anchor")
+	}
+	if m := externalAssetRE.FindString(index[at : at+len(anchor)]); m != "" {
+		t.Errorf("externalAssetRE matched the fixture's legitimate anchor: %q", m)
+	}
+	matched := 0
+	for _, a := range hermesVendorAssets {
+		for _, line := range strings.Split(index, "\n") {
+			if strings.Contains(line, a.URL) && externalAssetRE.MatchString(line) {
+				matched++
+				break
+			}
+		}
+	}
+	if matched != 7 {
+		t.Errorf("externalAssetRE matched %d of the 7 fixture CDN asset-tag lines, want 7", matched)
+	}
+}
+
 // TestHermesVendorScriptRendersProductionManifest: the shipped script must
 // embed every production manifest entry and a python3 shebang.
 func TestHermesVendorScriptRendersProductionManifest(t *testing.T) {
@@ -243,8 +307,11 @@ func TestHermesVendorScriptRewritesPinnedFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vendor script failed: %v\noutput:\n%s", err, out)
 	}
-	if !strings.Contains(out, "HERMES-VENDORED") {
-		t.Errorf("success output lacks the HERMES-VENDORED marker:\n%s", out)
+	// The exact build-log contract: one trimmed line with the pinned counts
+	// (8 manifest assets; 7 URL rewrites in index.html, 2 in boot.js). The
+	// golden build and the operator grep the serial log for this marker.
+	if want := "HERMES-VENDORED assets=8 index.html=7 boot.js=2"; strings.TrimSpace(out) != want {
+		t.Errorf("success marker line = %q, want %q", strings.TrimSpace(out), want)
 	}
 	if strings.Contains(out, "cdn.jsdelivr.net") {
 		t.Errorf("script output leaked a CDN URL:\n%s", out)
@@ -342,6 +409,15 @@ func TestHermesVendorScriptRewritesPinnedFixture(t *testing.T) {
 	if m := externalAssetRE.FindString(string(gotIndex)); m != "" {
 		t.Errorf("rewritten index.html still carries an external asset tag: %s", m)
 	}
+	if m := externalAssetRE.FindString(string(gotBoot)); m != "" {
+		t.Errorf("rewritten boot.js still carries an external asset tag: %s", m)
+	}
+	// The fixture's legitimate <a href="https://github.com/..."> help
+	// anchors are not asset references: they must survive the rewrite
+	// byte-for-byte (implied by the equality above; pinned for clarity).
+	if !strings.Contains(string(gotIndex), `<a href="https://github.com/nesquena/hermes-webui/issues"`) {
+		t.Error("rewritten index.html lost the fixture's github help anchor")
+	}
 
 	// Atomic replace left no temp files behind in static/.
 	staticEntries, err := os.ReadDir(filepath.Join(root, "static"))
@@ -410,6 +486,42 @@ func TestHermesVendorScriptLeftoverCDNURL(t *testing.T) {
 	}
 	if string(got) != patched {
 		t.Error("index.html was rewritten despite the leftover CDN URL")
+	}
+}
+
+// TestHermesVendorScriptLeftoverExternalUnquotedTag: the post-rewrite guard
+// must catch external asset tags with UNQUOTED attribute values too (the
+// quoted-only regex let <script src=https://...> sail through the rewrite).
+// The run must abort before writing anything, naming the leftover tag, and
+// leave index.html untouched.
+func TestHermesVendorScriptLeftoverExternalUnquotedTag(t *testing.T) {
+	root := newVendorRoot(t)
+	indexPath := filepath.Join(root, "static", "index.html")
+	orig, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched := string(orig) + "\n<script src=https://evil.example/x.js></script>\n"
+	if err := os.WriteFile(indexPath, []byte(patched), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runVendorScript(t, testVendorManifest(t), root)
+	if err == nil {
+		t.Fatalf("expected nonzero exit on leftover unquoted external tag, got success:\n%s", out)
+	}
+	if !strings.Contains(out, "external asset tag") {
+		t.Errorf("error output does not name the leftover external asset tag:\n%s", out)
+	}
+	if !strings.Contains(out, "index.html") {
+		t.Errorf("error output does not name the file carrying the leftover tag:\n%s", out)
+	}
+	got, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != patched {
+		t.Error("index.html was rewritten despite the leftover external asset tag")
 	}
 }
 
@@ -536,6 +648,11 @@ func TestCloudInitShipsVendorScript(t *testing.T) {
 	want := strings.TrimRight(hermesVendorScript(), "\n")
 	if got != want {
 		t.Error("the write_files vendor script differs from hermesVendorScript()")
+	}
+	// The success marker the build log carries must survive rendering:
+	// 'HERMES-VENDORED assets=N ...' is the vendor step's proof of success.
+	if !strings.Contains(out, "HERMES-VENDORED assets=") {
+		t.Error("rendered user-data lost the HERMES-VENDORED marker format string")
 	}
 }
 

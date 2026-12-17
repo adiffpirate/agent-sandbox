@@ -182,7 +182,9 @@ OPENAI_BASE_URL=http://10.0.2.100:11434/v1
 
 // HermesUnit renders the systemd unit of bash's hermes_unit_text. ExecStart
 // uses the interpreter stamped into the image's build-info, not a guessed
-// in-tree venv.
+// in-tree venv. The checkout it serves is the build-time-vendored one
+// (internal/build/hermes_vendor.go): the appliance's browser air-gap and
+// framed assistant UI require it to make zero off-origin requests.
 func HermesUnit(agentPython string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Hermes Agent web UI (agent-sandbox)
