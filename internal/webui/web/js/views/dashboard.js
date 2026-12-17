@@ -112,7 +112,9 @@ export function renderDashboard(ctx) {
 
   function sandboxCard(sb, job) {
     const running = sb.status === "on";
-    const card = el("section", "card card-dash");
+    // Task 3.3: the card carries its running state as a class so the CSS
+    // can hang the healthy-green edge cue off the same truth the dot reads.
+    const card = el("section", "card card-dash" + (running ? " is-running" : ""));
     // Task 3's deferred link, taken up by Task 5: the name is the way into
     // the sandbox page (chevron marks it); the action buttons keep their own
     // click targets, so nothing else on the card navigates.
@@ -208,7 +210,7 @@ export function renderDashboard(ctx) {
     if (!sandboxes.length) {
       // Empty screens invite action (spec copy rule): one honest line and
       // one big dashed tile — no pitch, no feature tour.
-      view.appendChild(el("p", "panel-note", "No sandboxes yet."));
+      view.appendChild(el("p", "panel-note empty-note", "No sandboxes yet."));
       // A fresh server has no system image to run a sandbox from — the one
       // place a family member stalls. Orient them at Settings, only when the
       // server truth says the image is genuinely absent (state.golden), and
