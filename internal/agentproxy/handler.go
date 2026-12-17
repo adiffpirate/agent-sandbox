@@ -1,0 +1,501 @@
+// Package agentproxy fronts each sandbox's agent UI with the household
+// session gate, the CSRF chokepoint, and the reverse proxy that injects the
+// per-sandbox agent credentials. Everything it serves is fail-closed: a
+// request that cannot be proven session-backed and same-origin never dials
+// the upstream agent, and an invalid HandlerConfig yields a handler that
+// refuses everything with 503 instead of half-gating traffic.
+package agentproxy
+
+import (
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// SessionStore is implemented by *api.Sessions (no import cycle: agentproxy
+// never imports api). Check is read-only; Valid may slide/save.
+type SessionStore interface {
+	Check(token string) bool
+	Valid(token string) bool
+}
+
+// Credentials is the resolved per-sandbox agent credential. Agent is
+// "opencode" or "hermes"; the matching password is non-empty.
+type Credentials struct {
+	Agent            string
+	OpenCodePassword string
+	HermesPassword   string
+}
+
+// Known agent identities. The handler refuses to serve anything else; the
+// comparison is case-sensitive on purpose — "OpenCode" is a typo, not an
+// alias, and a typo must fail closed rather than guess.
+const (
+	agentOpenCode = "opencode"
+	agentHermes   = "hermes"
+)
+
+// HandlerConfig is the per-listener handler contract; tests build handlers
+// directly with httptest upstreams and fake stores.
+type HandlerConfig struct {
+	SandboxID   string
+	Agent       string // "opencode" | "hermes"
+	PublicPort  int    // sb.Ports.AgentWeb (Host validation + own origin)
+	UpstreamURL string // production: http://127.0.0.1:<AgentVM>
+	PanelPort   int
+	CookieName  string
+	Sessions    SessionStore
+	Credentials func() (Credentials, error) // read-only env cache lookup
+	Logf        func(string)
+	// Test seams only; production leaves zero values:
+	Transport    http.RoundTripper // nil => tuned http.Transport
+	LoginBaseURL string            // default UpstreamURL
+	Now          func() time.Time
+}
+
+// NewHandler builds the fail-closed gate for one sandbox listener. An
+// invalid HandlerConfig (nil Sessions, empty cookie name, bad port, unknown
+// agent, invalid upstream) never produces a half-gating handler: it returns
+// a closed handler that answers 503 to every request without ever dialing
+// upstream or touching the session store. Manager.Add refuses to create
+// such a listener at all; this is the second, independent lock.
+func NewHandler(cfg HandlerConfig) http.Handler {
+	if err := validateHandlerConfig(cfg); err != nil {
+		if cfg.Logf != nil {
+			cfg.Logf(fmt.Sprintf("agentproxy: sandbox %s disabled, refusing all requests: %v", cfg.SandboxID, err))
+		}
+		return closedHandler{cfg: cfg}
+	}
+	upstream, err := url.Parse(cfg.UpstreamURL)
+	if err != nil {
+		// validateHandlerConfig already parsed the URL; treat this as
+		// unreachable and fail closed rather than serve a broken handler.
+		if cfg.Logf != nil {
+			cfg.Logf(fmt.Sprintf("agentproxy: sandbox %s disabled: upstream URL rejected", cfg.SandboxID))
+		}
+		return closedHandler{cfg: cfg}
+	}
+
+	h := &handler{cfg: cfg, upstream: upstream}
+	h.proxy = &httputil.ReverseProxy{
+		// Fixed upstream: the request can never choose where we dial. The
+		// inbound path/query are preserved byte-for-byte and Host stays the
+		// agent origin the browser used (§1.5 step 7). Request sanitization,
+		// credential injection, and response framing land with the full
+		// proxy mechanics task.
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = upstream.Scheme
+			pr.Out.URL.Host = upstream.Host
+			pr.Out.Host = pr.In.Host
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// Never surface the dial error (it can contain the upstream
+			// address) to the browser; log only the sandbox, method, and
+			// error class.
+			if cfg.Logf != nil {
+				cfg.Logf(fmt.Sprintf("agentproxy: sandbox %s: %s %s upstream error (%T)", cfg.SandboxID, r.Method, r.URL.Path, err))
+			}
+			writeErrorPage(w, cfg, http.StatusBadGateway, upstreamGonePage(panelOriginOf(r.Host, cfg.PanelPort), cfg.SandboxID))
+		},
+	}
+	if cfg.Transport != nil {
+		h.proxy.Transport = cfg.Transport
+	}
+	return h
+}
+
+type handler struct {
+	cfg      HandlerConfig
+	upstream *url.URL
+	proxy    *httputil.ReverseProxy
+}
+
+// ServeHTTP is the single fail-closed pipeline of plan §1.5. The order is
+// security-significant and pinned by handler_test.go: host validation, then
+// the direct-bookmark redirect, then the session gate, then the CSRF gate,
+// and only then the upstream dial. Every rejection branch returns before
+// ReverseProxy.ServeHTTP runs.
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 1. Host validation: a valid host:port whose port equals PublicPort.
+	//    Anything else is 400 plain text with no upstream contact (§1.5).
+	hostname, ok := validPublicHost(r.Host, h.cfg.PublicPort)
+	if !ok {
+		writePlainError(w, http.StatusBadRequest, "Bad host.")
+		return
+	}
+	agentOrigin := "http://" + r.Host
+	panelOrigin := "http://" + net.JoinHostPort(hostname, strconv.Itoa(h.cfg.PanelPort))
+
+	// This is not an open forward proxy: absolute-form request targets are
+	// refused before anything else happens to them (§1.5 step 5).
+	if r.URL.IsAbs() {
+		writePlainError(w, http.StatusBadRequest, "Bad request target.")
+		return
+	}
+
+	// 2. Direct-bookmark redirect: an address-bar/bookmark navigation
+	//    (GET document with Sec-Fetch-Site: none) lands back inside Homebase
+	//    instead of on a raw agent port. This happens before the session
+	//    check: without a session it lands on the panel sign-in.
+	if r.Method == http.MethodGet &&
+		r.Header.Get("Sec-Fetch-Dest") == "document" &&
+		r.Header.Get("Sec-Fetch-Site") == "none" {
+		w.Header().Set("Location", panelOrigin+"/#/s/"+url.PathEscape(h.cfg.SandboxID)+"/assistant")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusFound)
+		return
+	}
+
+	// 3. Session gate: the household cookie or nothing. Valid slides expiry
+	//    only for qualifying top-level document loads; every other request
+	//    gets the read-only Check (§1.3). No query params, headers, or
+	//    ambient IP are ever trusted.
+	token := ""
+	if ck, err := r.Cookie(h.cfg.CookieName); err == nil {
+		token = ck.Value
+	}
+	if token == "" {
+		writeErrorPage(w, h.cfg, http.StatusUnauthorized, sessionEndedPage(panelOrigin, h.cfg.SandboxID))
+		return
+	}
+	verified := false
+	if isDocumentLoad(r) {
+		verified = h.cfg.Sessions.Valid(token)
+	} else {
+		verified = h.cfg.Sessions.Check(token)
+	}
+	if !verified {
+		writeErrorPage(w, h.cfg, http.StatusUnauthorized, sessionEndedPage(panelOrigin, h.cfg.SandboxID))
+		return
+	}
+
+	// 4. CSRF gate. Unsafe methods and WebSocket upgrades must carry a
+	//    same-origin proof; everything else (GET/HEAD/OPTIONS) needed only
+	//    the session. Rejections happen before the dial.
+	if isUnsafeMethod(r.Method) {
+		if !sameOriginProof(r, agentOrigin) {
+			writeErrorPage(w, h.cfg, http.StatusForbidden, blockedPage())
+			return
+		}
+	} else if isWebSocketUpgrade(r) {
+		if !sameOriginProof(r, agentOrigin) {
+			writeErrorPage(w, h.cfg, http.StatusForbidden, blockedPage())
+			return
+		}
+	}
+
+	// 5-7. The request passed every gate: hand it to the fixed upstream.
+	h.proxy.ServeHTTP(w, r)
+}
+
+// closedHandler answers 503 to everything and never dials upstream or reads
+// the session store. It is what NewHandler returns for an invalid config.
+type closedHandler struct {
+	cfg HandlerConfig
+}
+
+func (c closedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	writeErrorPage(w, c.cfg, http.StatusServiceUnavailable, unavailablePage())
+}
+
+// validateHandlerConfig enforces the constructor contract. Error messages
+// are structural on purpose: they are logged at construction and must never
+// echo credentials, cookie values, or the upstream address.
+func validateHandlerConfig(cfg HandlerConfig) error {
+	if cfg.Sessions == nil {
+		return errors.New("Sessions is nil")
+	}
+	if cfg.CookieName == "" {
+		return errors.New("CookieName is empty")
+	}
+	if cfg.PublicPort < 1 || cfg.PublicPort > 65535 {
+		return fmt.Errorf("PublicPort %d out of range 1..65535", cfg.PublicPort)
+	}
+	if cfg.PanelPort < 1 || cfg.PanelPort > 65535 {
+		return fmt.Errorf("PanelPort %d out of range 1..65535", cfg.PanelPort)
+	}
+	if cfg.Agent != agentOpenCode && cfg.Agent != agentHermes {
+		return errors.New("Agent must be opencode or hermes")
+	}
+	return validateUpstreamURL(cfg.UpstreamURL)
+}
+
+// validateUpstreamURL requires an absolute http:// loopback URL with an
+// explicit port and no userinfo, path, query, or fragment: the proxy dials
+// exactly what it was given and nothing a request (or a misconfigured env
+// file) could steer.
+func validateUpstreamURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil {
+		return errors.New("UpstreamURL is not a valid URL")
+	}
+	if u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("UpstreamURL must be an absolute http URL with no userinfo, query, or fragment")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return errors.New("UpstreamURL must not carry a path")
+	}
+	host, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return errors.New("UpstreamURL must carry an explicit port")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return errors.New("UpstreamURL host must be a loopback IP address")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("UpstreamURL port out of range 1..65535")
+	}
+	return nil
+}
+
+// validPublicHost reports whether host is a valid host:port whose port is
+// wantPort, returning the bare hostname (IPv6 literals de-bracketed). An
+// empty hostname is garbage even when the port is right.
+func validPublicHost(host string, wantPort int) (string, bool) {
+	hostname, portStr, err := net.SplitHostPort(host)
+	if err != nil {
+		return "", false
+	}
+	if hostname == "" {
+		return "", false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port != wantPort {
+		return "", false
+	}
+	if !validHostnameChars(hostname) {
+		return "", false
+	}
+	return hostname, true
+}
+
+// validHostnameChars rejects anything that is not a DNS name or a bare IP:
+// a Host like "http://victim:19090" (which SplitHostPort would otherwise
+// split into host "http://victim") never reaches origin computation.
+func validHostnameChars(hostname string) bool {
+	for i := 0; i < len(hostname); i++ {
+		c := hostname[i]
+		allowed := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == ':'
+		if !allowed {
+			return false
+		}
+	}
+	return len(hostname) > 0
+}
+
+// panelOriginOf rebuilds "http://<hostname>:<panelPort>" from a validated
+// Host header, correctly bracketed for IPv6 literals.
+func panelOriginOf(host string, panelPort int) string {
+	hostname, _, err := net.SplitHostPort(host)
+	if err != nil || hostname == "" {
+		hostname = host
+	}
+	return "http://" + net.JoinHostPort(hostname, strconv.Itoa(panelPort))
+}
+
+// isDocumentLoad reports the §1.3 qualifying top-level document loads: a
+// GET with Sec-Fetch-Dest: document, or (for older browsers and
+// Sec-Fetch-suppressed deployments) a GET of "/" with no Sec-Fetch-Dest.
+// Only these may slide expiry via Valid; everything else gets Check.
+func isDocumentLoad(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch dest := r.Header.Get("Sec-Fetch-Dest"); dest {
+	case "document":
+		return true
+	case "":
+		return r.URL.Path == "/"
+	default:
+		return false
+	}
+}
+
+// isUnsafeMethod is anything that is not a safe method: POST/PUT/PATCH/
+// DELETE plus any custom verb (§1.5 step 4).
+func isUnsafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return true
+}
+
+// isWebSocketUpgrade detects GET + Connection: Upgrade + Upgrade:
+// websocket. Connection may be a comma list ("keep-alive, Upgrade");
+// header values are compared case-insensitively.
+func isWebSocketUpgrade(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return false
+	}
+	for _, token := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
+// sameOriginProof is the strengthened §1.5 step 4 rule, shared by unsafe
+// methods and WebSocket upgrades:
+//
+//   - if Sec-Fetch-Site is present it must be exactly "same-origin";
+//   - Origin must be present and equal to the agent origin exactly
+//     (case-insensitive scheme/host, exact port, no path) — even when
+//     Sec-Fetch-Site already says same-origin, so a lying pair fails
+//     closed;
+//   - Origin missing is a rejection even when Sec-Fetch-Site says
+//     same-origin: spike homebase-browser.md §3 proved every real mutation
+//     class carries Origin, so its absence is never a browser shape
+//     (§4 case 2).
+//
+// WebSocket upgrades never carry Sec-Fetch-* on the wire (§3 row 9), so
+// the Origin requirement is what carries the gate there; a Sec-Fetch-Site
+// that shows up anyway must still agree.
+func sameOriginProof(r *http.Request, agentOrigin string) bool {
+	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	return originMatchesAgent(origin, agentOrigin)
+}
+
+// originMatchesAgent compares an Origin header against the agent origin:
+// http scheme (case-insensitive), no userinfo/path/query/fragment, host
+// equal case-insensitively, and an explicit port that matches exactly. An
+// Origin without a port never matches.
+func originMatchesAgent(origin, agentOrigin string) bool {
+	o, err := url.Parse(origin)
+	if err != nil || o.Scheme == "" || o.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(o.Scheme, "http") {
+		return false
+	}
+	if o.User != nil || o.Path != "" || o.RawQuery != "" || o.Fragment != "" {
+		return false
+	}
+	a, err := url.Parse(agentOrigin)
+	if err != nil {
+		return false
+	}
+	oHost, oPort, err := net.SplitHostPort(o.Host)
+	if err != nil {
+		return false
+	}
+	aHost, aPort, err := net.SplitHostPort(a.Host)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(oHost, aHost) && oPort == aPort
+}
+
+const errorPageHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Homebase</title>
+<style>
+:root { color-scheme: dark; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+       background: #101418; color: #e6e9ef;
+       font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 34rem; padding: 2rem; }
+h1 { font-size: 1.35rem; margin: 0 0 .75rem; }
+p { line-height: 1.5; margin: 0 0 1rem; color: #b8c0cc; }
+a { color: #7ab8ff; }
+</style>
+</head>
+<body>
+<main>
+<h1>{{.Title}}</h1>
+<p>{{.Message}}</p>
+{{- if .LinkURL}}
+<p><a href="{{.LinkURL}}" target="_top">{{.LinkLabel}}</a></p>
+{{- end}}
+</main>
+</body>
+</html>
+`
+
+var errorPageTemplate = template.Must(template.New("agentproxy-error").Parse(errorPageHTML))
+
+// errorPageData is the only data that reaches the error template: static
+// copy plus the panel link. Never credentials, upstream URLs, stack
+// traces, or unsanitized headers (§1.6). html/template escapes every field;
+// the sandbox ID is additionally url.PathEscape-d before it is built into
+// a link.
+type errorPageData struct {
+	Title     string
+	Message   string
+	LinkURL   string
+	LinkLabel string
+}
+
+func writeErrorPage(w http.ResponseWriter, cfg HandlerConfig, status int, data errorPageData) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if err := errorPageTemplate.Execute(w, data); err != nil && cfg.Logf != nil {
+		cfg.Logf(fmt.Sprintf("agentproxy: sandbox %s error page render failed: %v", cfg.SandboxID, err))
+	}
+}
+
+func writePlainError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, msg)
+}
+
+func sessionEndedPage(panelOrigin, sandboxID string) errorPageData {
+	return errorPageData{
+		Title:     "Session ended",
+		Message:   "Your Homebase session ended. Sign in to open this assistant.",
+		LinkURL:   panelOrigin + "/#/s/" + url.PathEscape(sandboxID),
+		LinkLabel: "Open Homebase",
+	}
+}
+
+func blockedPage() errorPageData {
+	return errorPageData{
+		Title:   "Blocked",
+		Message: "This request was blocked for your safety.",
+	}
+}
+
+func unavailablePage() errorPageData {
+	return errorPageData{
+		Title:   "Unavailable",
+		Message: "This assistant is not available right now.",
+	}
+}
+
+func upstreamGonePage(panelOrigin, sandboxID string) errorPageData {
+	return errorPageData{
+		Title:     "No answer",
+		Message:   "The assistant did not answer. Make sure the sandbox is running, then try again.",
+		LinkURL:   panelOrigin + "/#/s/" + url.PathEscape(sandboxID),
+		LinkLabel: "Open Homebase",
+	}
+}
