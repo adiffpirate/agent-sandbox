@@ -864,13 +864,17 @@ func TestHandlerInvalidConfig(t *testing.T) {
 	})
 
 	t.Run("hermes_agent_is_valid", func(t *testing.T) {
-		up := newCountingUpstream(t)
-		store := newFakeSessionStore(gateValidTok)
-		cfg := gateCfg(up.url(), store)
-		cfg.Agent = "hermes"
-		h := NewHandler(cfg)
+		// Task 1.4: "hermes" remains a valid agent identity, but a hermes
+		// handler now needs hermes credentials and a working session jar —
+		// the counting upstream cannot answer the login, so the happy path
+		// is pinned through the hermes fake (hermes_test.go).
+		f := newHermesFake(t)
+		h := NewHandler(hermesCfg(t, f, nil))
 		rec := gateServe(h, gateRequest(http.MethodGet, "/", gateHostPort, gateCookieHeader(gateValidTok)))
 		gateWantStatus(t, rec, http.StatusOK, "agent hermes")
+		if got := f.loginCount(); got != 1 {
+			t.Errorf("logins = %d, want 1 (lazy login on the first request)", got)
+		}
 	})
 }
 

@@ -394,23 +394,22 @@ func TestProxyCredentialInjection(t *testing.T) {
 		}
 	})
 
-	t.Run("hermes_passes_through_without_injection_in_1.3", func(t *testing.T) {
-		// The Hermes session jar owns hermes credential injection (Task
-		// 1.4); until then a hermes handler proxies without injecting and
-		// without requiring any credential field.
+	t.Run("hermes_fails_closed_without_credentials_1.4", func(t *testing.T) {
+		// Task 1.4 supersedes the 1.3 passthrough: the Hermes session jar
+		// owns hermes credential handling, so a hermes handler fails closed
+		// with the generic 502 before any dial (the login dial included)
+		// when credentials are unavailable. The full jar contract lives in
+		// hermes_test.go.
 		up := newRecordingUpstream(t, nil)
 		cfg := gateCfg(up.url(), newFakeSessionStore(gateValidTok))
 		cfg.Agent = "hermes"
 		cfg.Credentials = nil
 		h := NewHandler(cfg)
+		before := up.hitCount()
 		rec := gateServe(h, gateRequest(http.MethodGet, "/api/info", gateHostPort, gateCookieHeader(gateValidTok)))
-		gateWantStatus(t, rec, http.StatusOK, "hermes passthrough")
-		got := up.lastRequest(t)
-		if vals := got.header.Values("Authorization"); len(vals) != 0 {
-			t.Errorf("hermes: upstream saw Authorization = %q, want no injection in 1.3", vals)
-		}
-		if vals := got.header.Values("Cookie"); len(vals) != 0 {
-			t.Errorf("hermes: upstream saw Cookie = %q, want stripped", vals)
+		gateWantStatus(t, rec, http.StatusBadGateway, "hermes without credentials")
+		if up.hitCount() != before {
+			t.Errorf("hermes: upstream hits %d -> %d, want no dial", before, up.hitCount())
 		}
 	})
 }

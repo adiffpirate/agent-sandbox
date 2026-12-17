@@ -87,6 +87,9 @@ func NewHandler(cfg HandlerConfig) http.Handler {
 	}
 
 	h := &handler{cfg: cfg, upstream: upstream}
+	if cfg.Agent == agentHermes {
+		h.jar = newHermesJar(cfg)
+	}
 	h.proxy = &httputil.ReverseProxy{
 		// Fixed upstream: the request can never choose where we dial. The
 		// inbound path/query are preserved byte-for-byte and Host stays the
@@ -158,7 +161,15 @@ type handler struct {
 	cfg      HandlerConfig
 	upstream *url.URL
 	proxy    *httputil.ReverseProxy
+	jar      *hermesJar // hermes only: the proxy-owned session (§1.6); nil for opencode
 }
+
+// hermesCookieKey carries the jar's Cookie header value — resolved
+// atomically with the pre-dial ensureSession — to sanitizeOutboundRequest.
+// hermesRetryKey caps the stale-session retry at one, mirroring
+// credentialRetryKey.
+type hermesCookieKey struct{}
+type hermesRetryKey struct{}
 
 // ServeHTTP is the single fail-closed pipeline of plan §1.5. The order is
 // security-significant and pinned by handler_test.go: host validation, then
@@ -234,18 +245,55 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Hermes logout neutralization (§1.6): the real upstream answers
+	// POST /api/auth/logout with 200 + cookie clears and kills the session
+	// server-side. The proxy answers 204 locally, keeps the jar, and never
+	// dials: the household sign-in governs sign-out. The session and CSRF
+	// gates above have already run, so this is reachable only by an
+	// authenticated, same-origin-proven client. The 204 is a purely local
+	// answer, so it does not depend on the sandbox credentials either.
+	if h.cfg.Agent == agentHermes && r.Method == http.MethodPost && r.URL.Path == hermesLogoutPath {
+		h.logf("agentproxy: sandbox %s: POST %s answered locally; proxy session preserved", h.cfg.SandboxID, hermesLogoutPath)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	// 6. Credential availability (§1.5 step 6): the OpenCode flow injects
-	//    Basic auth from the per-sandbox credential cache; an unknown agent
-	//    or empty password fails closed with a generic 502 before the dial,
-	//    with no secret in the message or log. The Hermes credential flow
-	//    (server-side session jar) lands with its own task; until then a
-	//    hermes handler proxies without injection.
-	if h.cfg.Agent == agentOpenCode {
+	//    Basic auth from the per-sandbox credential cache; the Hermes flow
+	//    resolves the proxy-owned session jar (§1.6) before any dial. An
+	//    unknown agent or empty password fails closed with a generic 502
+	//    before the dial — for hermes the login dial included — with no
+	//    secret in the message or log.
+	switch h.cfg.Agent {
+	case agentOpenCode:
 		if creds, err := h.loadCredentials(); !h.credentialsValid(creds, err) {
 			h.logf("agentproxy: sandbox %s: %s refused, credentials unavailable", h.cfg.SandboxID, r.Method)
 			writeErrorPage(w, h.cfg, http.StatusBadGateway, upstreamGonePage(panelOrigin, h.cfg.SandboxID))
 			return
 		}
+	case agentHermes:
+		creds, err := h.loadCredentials()
+		if !h.credentialsValid(creds, err) {
+			h.logf("agentproxy: sandbox %s: %s refused, credentials unavailable", h.cfg.SandboxID, r.Method)
+			writeErrorPage(w, h.cfg, http.StatusBadGateway, upstreamGonePage(panelOrigin, h.cfg.SandboxID))
+			return
+		}
+		// Lazy server-side session (§1.6): resolve the jar's cookies
+		// BEFORE any dial — the login dial included — so an empty
+		// password, a dead upstream, or a negative-cooldown window all
+		// fail closed with the generic 502. Concurrent first requests
+		// coalesce into exactly one login. The resolved header rides on
+		// the request context so sanitizeOutboundRequest injects exactly
+		// the pairs this gate validated, atomically.
+		header, err := h.jar.ensureSession(creds.HermesPassword)
+		if err != nil {
+			h.logf("agentproxy: sandbox %s: %s hermes session unavailable", h.cfg.SandboxID, r.Method)
+			writeErrorPage(w, h.cfg, http.StatusBadGateway, upstreamGonePage(panelOrigin, h.cfg.SandboxID))
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), hermesCookieKey{}, header))
 	}
 
 	// 7-8. The request passed every gate: hand it to the fixed upstream.
@@ -300,9 +348,16 @@ func sanitizeOutboundRequest(out *http.Request, h *handler) {
 	} {
 		out.Header.Del(name)
 	}
-	if h.cfg.Agent != agentOpenCode {
-		// The Hermes session jar (Task 1.4) will inject its cookie pair
-		// here; until then hermes proxies without injection.
+	if h.cfg.Agent == agentHermes {
+		// The jar's exact cookie pairs (§1.6), resolved atomically with
+		// the pre-dial ensureSession and carried on the request context.
+		// The browser's own Cookie header was stripped above and must
+		// never ride along. A missing value means no session was
+		// resolved: inject nothing and let the stale-session machinery in
+		// modifyHermesResponse fail closed.
+		if header, _ := out.Context().Value(hermesCookieKey{}).(string); header != "" {
+			out.Header.Set("Cookie", header)
+		}
 		return
 	}
 	creds, err := h.loadCredentials()
@@ -328,6 +383,13 @@ func (h *handler) modifyUpstreamResponse(res *http.Response) error {
 		// half-sanitized response.
 		return errNoResponseReq
 	}
+	if h.cfg.Agent == agentHermes {
+		// The Hermes stale-session semantics (§1.6) are separate from the
+		// OpenCode 401/403 credential-retry lumping below: a Hermes 403 is
+		// a CSRF mismatch that passes through, and staleness means
+		// 401/302-to-login only.
+		return h.modifyHermesResponse(res)
+	}
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 		// §1.6: an upstream 401/403 challenge (with its WWW-Authenticate)
 		// never reaches the iframe — it would show a credential wall the
@@ -347,6 +409,34 @@ func (h *handler) modifyUpstreamResponse(res *http.Response) error {
 	return nil
 }
 
+// modifyHermesResponse is the §1.6 Hermes branch. Stale-session triggers
+// are an upstream 401 on /api/* or a redirect to the login form (both
+// observed shapes, spike §5) — never forwarded to the iframe, which would
+// show a login page the user cannot complete. Safe methods get exactly one
+// re-login + retry; unsafe methods get a local retryable 503 (the body is
+// never replayed); a second auth failure fails closed. Everything else —
+// including a 403 CSRF mismatch — passes through sanitized.
+func (h *handler) modifyHermesResponse(res *http.Response) error {
+	if hermesIsStaleResponse(res.StatusCode, res.Header.Get("Location")) {
+		// The pairs that just came back stale must never be sent again —
+		// but only if the jar still holds them: a concurrent re-login
+		// that already replaced them is fresher and must survive.
+		h.jar.invalidateIfUsed(res.Request.Header.Get("Cookie"))
+		if isSafeMethod(res.Request.Method) {
+			if res.Request.Context().Value(hermesRetryKey{}) == nil {
+				return errHermesStaleSafe
+			}
+			return errHermesStaleFinal
+		}
+		return errHermesStaleUnsafe
+	}
+	sanitizeUpstreamResponse(res,
+		panelOriginOf(res.Request.Host, h.cfg.PanelPort),
+		h.upstream.Host,
+		res.Request.Host)
+	return nil
+}
+
 // handleProxyError is the ReverseProxy ErrorHandler. It answers transport
 // failures and terminal auth challenges with the generic 502, and performs
 // the single credential-reload retry for safe methods. The dial error string
@@ -357,8 +447,63 @@ func (h *handler) handleProxyError(w http.ResponseWriter, r *http.Request, err e
 		h.retryWithReloadedCredentials(w, r)
 		return
 	}
+	if h.cfg.Agent == agentHermes {
+		switch {
+		case errors.Is(err, errHermesStaleSafe):
+			h.retryHermesSession(w, r)
+			return
+		case errors.Is(err, errHermesStaleUnsafe):
+			h.answerHermesStaleUnsafe(w, r)
+			return
+		case errors.Is(err, errHermesStaleFinal):
+			h.logf("agentproxy: sandbox %s: %s hermes session still stale after re-login", h.cfg.SandboxID, r.Method)
+			h.writeUpstreamGone(w, r)
+			return
+		}
+	}
 	h.logf("agentproxy: sandbox %s: %s upstream error (%T)", h.cfg.SandboxID, r.Method, err)
 	h.writeUpstreamGone(w, r)
+}
+
+// retryHermesSession answers a stale Hermes session on a safe method: the
+// jar was invalidated in modifyHermesResponse, a fresh login is obtained
+// now, and the request is re-dispatched exactly once with the new session.
+// The retry marker in the context caps the loop; a second stale answer
+// fails closed with the generic 502. r is the outbound request; safe
+// methods carry no body, so nothing is replayed.
+func (h *handler) retryHermesSession(w http.ResponseWriter, r *http.Request) {
+	creds, err := h.loadCredentials()
+	if !h.credentialsValid(creds, err) {
+		h.logf("agentproxy: sandbox %s: %s credentials unavailable on hermes retry", h.cfg.SandboxID, r.Method)
+		h.writeUpstreamGone(w, r)
+		return
+	}
+	header, err := h.jar.ensureSession(creds.HermesPassword)
+	if err != nil {
+		h.logf("agentproxy: sandbox %s: %s hermes re-login failed", h.cfg.SandboxID, r.Method)
+		h.writeUpstreamGone(w, r)
+		return
+	}
+	h.logf("agentproxy: sandbox %s: %s hermes session stale, retrying once with a fresh login", h.cfg.SandboxID, r.Method)
+	ctx := context.WithValue(r.Context(), hermesRetryKey{}, true)
+	retried := r.Clone(context.WithValue(ctx, hermesCookieKey{}, header))
+	h.proxy.ServeHTTP(w, retried)
+}
+
+// answerHermesStaleUnsafe answers a stale Hermes session on an unsafe
+// method: the request body is never replayed. The jar was invalidated in
+// modifyHermesResponse; a fresh login is attempted synchronously so the
+// client's next retry can succeed, and the answer is a local retryable 503
+// with a small plain message — the upstream 401/302 never reaches the
+// iframe.
+func (h *handler) answerHermesStaleUnsafe(w http.ResponseWriter, r *http.Request) {
+	if creds, err := h.loadCredentials(); h.credentialsValid(creds, err) {
+		// Best effort: a failed re-login keeps the negative cooldown armed
+		// and the 503 stays retryable.
+		_, _ = h.jar.ensureSession(creds.HermesPassword)
+	}
+	h.logf("agentproxy: sandbox %s: %s hermes session stale on unsafe method; answering retryable 503", h.cfg.SandboxID, r.Method)
+	writePlainError(w, http.StatusServiceUnavailable, "Retry")
 }
 
 // retryWithReloadedCredentials reloads the credential cache once and
@@ -395,18 +540,20 @@ func (h *handler) loadCredentials() (Credentials, error) {
 	return h.cfg.Credentials()
 }
 
-// credentialsValid validates resolved credentials for the handler's agent.
-// OpenCode requires the resolved credentials to name opencode with a
-// non-empty password (§1.5 step 6); hermes validation belongs to the session
-// jar task (1.4), so a hermes handler only requires the lookup to succeed.
+// credentialsValid validates resolved credentials for the handler's agent
+// (§1.5 step 6): the resolved pair must name the handler's agent with a
+// non-empty password. Anything else fails closed.
 func (h *handler) credentialsValid(c Credentials, err error) bool {
 	if err != nil {
 		return false
 	}
-	if h.cfg.Agent == agentOpenCode {
+	switch h.cfg.Agent {
+	case agentOpenCode:
 		return c.Agent == agentOpenCode && c.OpenCodePassword != ""
+	case agentHermes:
+		return c.Agent == agentHermes && c.HermesPassword != ""
 	}
-	return true
+	return false
 }
 
 func (h *handler) logf(format string, args ...any) {
