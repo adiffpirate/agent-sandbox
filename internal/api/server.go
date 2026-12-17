@@ -17,6 +17,25 @@ type Middleware interface {
 	Wrap(next http.Handler) http.Handler
 }
 
+// AgentProxyManager is the narrow slice of the daemon's agent-proxy manager
+// (internal/agentproxy.Manager) the API lifecycle needs. Declaring it here —
+// rather than importing internal/agentproxy — is what keeps the api package
+// free of the proxy package and lets unit tests inject a fake. A nil
+// AgentProxies is a tolerated no-op everywhere (the unit-test default);
+// production always supplies the real manager.
+type AgentProxyManager interface {
+	// Sync reconciles the listener set with the registered sandbox list:
+	// listeners are added for new sandboxes and removed for ones the
+	// registry no longer holds. Bind failures are reported per sandbox.
+	Sync([]*sandbox.Sandbox) map[string]error
+	// Add binds one sandbox's session-gated agent listener.
+	Add(*sandbox.Sandbox) error
+	// Remove releases one sandbox's listener. Unknown IDs are a no-op.
+	Remove(id string)
+	// Close releases every listener.
+	Close()
+}
+
 // Deps are the shared dependencies handed to every API route.
 type Deps struct {
 	Cfg      *config.ServerConfig
@@ -32,6 +51,10 @@ type Deps struct {
 	// daemon state dir and threaded into every boot — never built per
 	// sandbox. A nil Web means this daemon cannot run the web pipe.
 	Web *webservices.Manager
+	// AgentProxies owns the per-sandbox session-gated agent listeners: the
+	// create route binds through it and the delete job releases it. Nil means
+	// this daemon has no proxy; every call is then a tolerated no-op.
+	AgentProxies AgentProxyManager
 	// service overrides the sandbox service (tests inject hermetic seams).
 	service *sandboxService
 	// server overrides the server-wide service (tests inject build/diagnostic

@@ -60,6 +60,17 @@ type sandboxService struct {
 	// webBootInFlight reads the orchestrator's in-flight web-boot counter
 	// (the reap-race guard); a seam so unit tests can stage the race.
 	webBootInFlight func() bool
+	// agentProxies is the daemon's agent-proxy manager (Deps.AgentProxies):
+	// createSandbox binds the sandbox's session-gated listener through it and
+	// the delete job releases it. Nil means no proxy — every call is a
+	// tolerated no-op, which is what the unit tests run with.
+	//
+	// Listeners deliberately OUTLIVE the VM: stop, reset, restart, the golden
+	// rebuild's stopAll and backup/restore's temporary boots never touch
+	// them, so a stopped box keeps its gate up (401 without the household
+	// cookie, 502 once the guest is gone) and a rebuild or restore never has
+	// to re-bind. Only delete releases a listener.
+	agentProxies AgentProxyManager
 }
 
 func newSandboxService(deps Deps) *sandboxService {
@@ -69,9 +80,10 @@ func newSandboxService(deps Deps) *sandboxService {
 	}
 	s := &sandboxService{
 		cfg: deps.Cfg, reg: deps.Reg, stateDir: deps.StateDir, jobs: mgr,
-		run:   orchestrator.Run,
-		stop:  orchestrator.Stop,
-		reset: orchestrator.Reset,
+		agentProxies: deps.AgentProxies,
+		run:          orchestrator.Run,
+		stop:         orchestrator.Stop,
+		reset:        orchestrator.Reset,
 		deleteSandbox: func(sb *sandbox.Sandbox, reg *sandbox.Registry, keep bool, p sandbox.Paths) error {
 			return orchestrator.Delete(sb, reg, keep, p)
 		},
@@ -655,19 +667,63 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "registry_error", err)
 		return
 	}
+	folderCreated := false
+	if _, err := os.Lstat(folder); os.IsNotExist(err) {
+		folderCreated = true
+	}
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		_ = h.svc.reg.Remove(sb.ID) // rollback (TRIVIAL-1)
 		writeErr(w, http.StatusInternalServerError, "folder_error", err)
 		return
+	}
+	// The agent listener is bound BEFORE the boot job is queued: a box whose
+	// agent port cannot be bound must not boot at all, and a job that could
+	// not be queued must not leave a bound listener with no registry record.
+	// Both failure paths run undoCreate, so the registry never keeps an orphan.
+	proxyBound := false
+	if h.svc.agentProxies != nil {
+		if err := h.svc.agentProxies.Add(sb); err != nil {
+			h.svc.undoCreate(sb, folder, folderCreated, false)
+			writeErr(w, http.StatusInternalServerError, "agent_proxy_error", err)
+			return
+		}
+		proxyBound = true
 	}
 	j := queueJob(w, h.svc.jobs, "create", sb.ID, func(j *jobs.Job) error {
 		j.Log("Creating sandbox " + sb.Name)
 		return h.svc.runJob(sb, j, false)
 	})
 	if j == nil {
+		// The job could not be queued (the global rebuild job holds the
+		// control plane, or the store refused): nothing this request created
+		// may survive — not the listener, not the record, not the folder.
+		h.svc.undoCreate(sb, folder, folderCreated, proxyBound)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sandbox": sb, "job": j.Snapshot()})
+}
+
+// undoCreate rolls back a create that failed after the registry record was
+// written: the registry entry goes first (a half-created sandbox is worse than
+// none), then the listener if this request bound one, then the folder — and
+// only the folder THIS request created, and only while it is empty (os.Remove
+// refuses a non-empty directory, so a folder that already existed or gained
+// content is never destroyed).
+func (s *sandboxService) undoCreate(sb *sandbox.Sandbox, folder string, folderCreated, proxyBound bool) {
+	_ = s.reg.Remove(sb.ID)
+	if proxyBound && s.agentProxies != nil {
+		s.agentProxies.Remove(sb.ID)
+	}
+	if folderCreated {
+		_ = os.Remove(folder)
+	}
+}
+
+// releaseAgentProxy drops one sandbox's agent listener. Nil manager = no-op.
+func (s *sandboxService) releaseAgentProxy(id string) {
+	if s.agentProxies != nil {
+		s.agentProxies.Remove(id)
+	}
 }
 
 // startSandbox queues the start first so ErrJobRunning always wins; the
@@ -811,8 +867,15 @@ func (h *handler) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 		err := h.svc.deleteSandbox(sb, h.svc.reg, !body.Purge, h.svc.paths(sb))
 		h.svc.stopWebIfIdle(j.Log)
 		if err != nil {
+			// The sandbox is still registered, so its session-gated listener
+			// stays up for the retry: a failed delete must not open the box.
 			return err
 		}
+		// Delete is the ONLY lifecycle event that releases the listener:
+		// orchestrator.Delete has unregistered the sandbox, and every other
+		// teardown path (stop/reset/restart/rebuild/backup/restore) keeps the
+		// gate standing on purpose.
+		h.svc.releaseAgentProxy(sb.ID)
 		j.AppendStep("Sandbox deleted")
 		return nil
 	})

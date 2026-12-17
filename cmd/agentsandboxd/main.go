@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/adiffpirate/agent-sandbox/internal/agentproxy"
 	"github.com/adiffpirate/agent-sandbox/internal/api"
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
@@ -47,6 +48,62 @@ func defaultStateDir() string {
 		return filepath.Join(".", ".local", "share", "agent-sandbox")
 	}
 	return filepath.Join(home, ".local", "share", "agent-sandbox")
+}
+
+// daemonLogf is the daemon's stderr logger: every line goes out with the
+// "agentsandboxd:" prefix. Nothing it carries is a secret — the manager's own
+// lines name ports, sandbox IDs and agents, never credentials or tokens.
+func daemonLogf() func(string) {
+	return func(s string) { fmt.Fprintln(os.Stderr, "agentsandboxd:", s) }
+}
+
+// startAgentProxies builds the daemon's agent-proxy manager over the loaded
+// state and reconciles it with the registry before the panel is served: every
+// registered sandbox gets its session-gated listener on its AgentWeb port.
+// Sync is fail-soft per sandbox — a port that cannot be bound is logged and
+// reported, while the rest still bind and the daemon keeps serving; startup
+// never aborts on a bind failure. The returned manager is never nil and must
+// be closed by the caller (see shutdownDaemon).
+func startAgentProxies(stateDir string, cfg *config.ServerConfig, sessions *api.Sessions, reg *sandbox.Registry, logf func(string)) *agentproxy.Manager {
+	proxies := agentproxy.NewManager(agentproxy.Config{
+		StateDir:   stateDir,
+		PanelPort:  cfg.PanelPort,
+		CookieName: api.SessionCookieName,
+		Sessions:   sessions,
+		Logf:       logf,
+	})
+	registered := reg.List()
+	if errs := proxies.Sync(registered); len(errs) > 0 {
+		// The manager already logged each bind error; this is the one honest
+		// summary line so an operator sees the count without reading stderr.
+		logf(fmt.Sprintf("agent proxy: %d of %d sandbox listener(s) failed to bind", len(errs), len(registered)))
+	}
+	return proxies
+}
+
+// newPanelServer builds the panel's HTTP server with the production timeout
+// contract: a capped header read bounds the Slowloris window on a listener
+// that parses request headers before auth, and NO WriteTimeout — the panel
+// streams SSE job events and serves long-running job polls, which a write
+// deadline would cut off mid-stream.
+func newPanelServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+}
+
+// shutdownDaemon is the daemon's graceful shutdown: the agent proxies close
+// FIRST, then the panel drains. Manager.Close cancels each listener's request
+// context before its bounded ~2s wait, so an open SSE agent stream unblocks
+// promptly instead of riding the panel's full budget; the panel then finishes
+// its own in-flight requests.
+func shutdownDaemon(srv *http.Server, proxies *agentproxy.Manager, timeout time.Duration) error {
+	proxies.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return srv.Shutdown(ctx)
 }
 
 func main() {
@@ -106,6 +163,14 @@ func run(args []string) error {
 	defer reg.Close()
 
 	sessions := api.NewSessions(*stateDir)
+	// The agent listeners are owned by this process and outlive the VMs: they
+	// are synced with the registry here (before the panel is served) and
+	// closed on shutdown. Stop/reset/restart, the golden rebuild and the
+	// backup/restore temporary boots never touch them — only the delete job
+	// releases one.
+	logf := daemonLogf()
+	proxies := startAgentProxies(*stateDir, cfg, sessions, reg, logf)
+	defer proxies.Close()
 	// The ONE host-global web container manager (ruling R8): built here from
 	// the server config ports plus the daemon state dir, threaded into every
 	// boot through Deps — it is never re-constructed per sandbox.
@@ -119,23 +184,19 @@ func run(args []string) error {
 	// listener that lives inside this process, while qemu, virtiofsd, haproxy
 	// and the host proxy are separate processes and survive. Re-arm before
 	// serving; RearmWebPipes is fail-soft per box.
-	if n := orchestrator.RearmWebPipes(reg, *stateDir, web.Ports(),
-		func(s string) { fmt.Fprintln(os.Stderr, "agentsandboxd:", s) }); n > 0 {
+	if n := orchestrator.RearmWebPipes(reg, *stateDir, web.Ports(), logf); n > 0 {
 		fmt.Fprintf(os.Stderr, "agentsandboxd: re-armed %d web pipe(s) for running sandboxes\n", n)
 	}
-	srv := &http.Server{
-		Addr: fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort),
-		Handler: newRootHandler(api.Deps{
-			Cfg:      cfg,
-			Reg:      reg,
-			StateDir: *stateDir,
-			Sessions: sessions,
-			Auth:     api.NewAuth(sessions, cfg),
-			Jobs:     jobs.NewManager(),
-			Web:      web,
-		}),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := newPanelServer(fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort), newRootHandler(api.Deps{
+		Cfg:          cfg,
+		Reg:          reg,
+		StateDir:     *stateDir,
+		Sessions:     sessions,
+		Auth:         api.NewAuth(sessions, cfg),
+		Jobs:         jobs.NewManager(),
+		Web:          web,
+		AgentProxies: proxies,
+	}))
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 
@@ -153,9 +214,7 @@ func run(args []string) error {
 		fmt.Fprintln(os.Stderr, "agentsandboxd: shutting down on", s)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
+	if err := shutdownDaemon(srv, proxies, 10*time.Second); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil

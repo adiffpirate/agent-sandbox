@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,6 +59,14 @@ type testOps struct {
 }
 
 func newTestService(t *testing.T) (*sandboxService, http.Handler, *testOps, string) {
+	return newTestServiceWithProxies(t, nil)
+}
+
+// newTestServiceWithProxies is newTestService with an agent-proxy seam
+// injected through Deps.AgentProxies. Passing nil keeps the tolerated no-op
+// path every other test in this file runs; the lifecycle pins below inject a
+// fake to observe the create/delete ordering without a real listener.
+func newTestServiceWithProxies(t *testing.T, proxies AgentProxyManager) (*sandboxService, http.Handler, *testOps, string) {
 	t.Helper()
 	dir := t.TempDir()
 	reg, err := sandbox.Open(dir)
@@ -72,10 +81,11 @@ func newTestService(t *testing.T) (*sandboxService, http.Handler, *testOps, stri
 	// have createSandbox — which reads the handler's cfg — see it.
 	cfg := &config.ServerConfig{}
 	svc := newSandboxService(Deps{
-		Cfg:      cfg,
-		Reg:      reg,
-		StateDir: dir,
-		Jobs:     mgr,
+		Cfg:          cfg,
+		Reg:          reg,
+		StateDir:     dir,
+		Jobs:         mgr,
+		AgentProxies: proxies,
 	})
 	ops := &testOps{runningDirs: make(map[string]bool), memMB: 100000, secret: strings.Repeat("a1b2c3d4", 6)}
 	runner := &routeRunner{}
@@ -1356,5 +1366,296 @@ func TestRestoreRefusedUnderMemoryBudget(t *testing.T) {
 	}
 	if ops.runs != 1 || ops.startAgent != 0 {
 		t.Errorf("restore temp boot wiring: runs=%d startAgent=%d, want 1/0", ops.runs, ops.startAgent)
+	}
+}
+
+// fakeAgentProxy is the api.AgentProxyManager seam the lifecycle pins below
+// inject: it records every call (and the sandbox it received) so the create
+// and delete ordering is observable without binding a real listener. The real
+// implementation is *agentproxy.Manager; the api package only ever sees this
+// narrow interface, which is what keeps unit tests free of the proxy package.
+type fakeAgentProxy struct {
+	mu      sync.Mutex
+	events  []string
+	adds    []*sandbox.Sandbox
+	removes []string
+	addErr  error
+}
+
+func (f *fakeAgentProxy) record(event string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, event)
+}
+
+func (f *fakeAgentProxy) Sync([]*sandbox.Sandbox) map[string]error {
+	f.record("sync")
+	return map[string]error{}
+}
+
+func (f *fakeAgentProxy) Add(sb *sandbox.Sandbox) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.adds = append(f.adds, sb)
+	f.events = append(f.events, "add:"+sb.ID)
+	return f.addErr
+}
+
+func (f *fakeAgentProxy) Remove(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removes = append(f.removes, id)
+	f.events = append(f.events, "remove:"+id)
+}
+
+func (f *fakeAgentProxy) Close() { f.record("close") }
+
+func (f *fakeAgentProxy) trace() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.events...)
+}
+
+func joined(events []string) string { return strings.Join(events, ",") }
+
+// TestCreateBindsAgentProxyBeforeJobQueued pins the create lifecycle: once
+// the registry record is final (record + folder update + folder mkdir), the
+// sandbox's session-gated listener is bound through the manager BEFORE the
+// boot job is queued, and the manager receives that finalized record.
+func TestCreateBindsAgentProxyBeforeJobQueued(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, _, dir := newTestServiceWithProxies(t, proxies)
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Proxy Box", "agent": "opencode",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/sandboxes = %d; %s", code, body)
+	}
+	var resp struct {
+		Sandbox sandbox.Sandbox `json:"sandbox"`
+		Job     jobs.Snapshot   `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(proxies.adds) != 1 {
+		t.Fatalf("manager Add calls = %d, want 1", len(proxies.adds))
+	}
+	added := proxies.adds[0]
+	wantFolder := filepath.Join(dir, "projects", resp.Sandbox.ID)
+	if added.ID != resp.Sandbox.ID || added.Settings.Agent != "opencode" ||
+		added.Ports.AgentWeb != sandbox.PortsForSlot(0).AgentWeb ||
+		added.Ports.AgentVM != sandbox.PortsForSlot(0).AgentVM || added.Folder != wantFolder {
+		t.Errorf("manager received %#v, want the finalized slot-0 record with folder %q", added, wantFolder)
+	}
+	if len(proxies.removes) != 0 {
+		t.Errorf("successful create removed a listener: %v", proxies.trace())
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("create job = %#v", snap)
+	}
+}
+
+// TestCreateRollsBackWhenAgentProxyAddFails: a sandbox whose agent port
+// cannot be bound must not boot and must not linger in the registry. The
+// request fails with an honest error naming the manager's own message, the
+// registry keeps no orphan, the folder this request created is gone, and the
+// port slot is reusable by the next create.
+func TestCreateRollsBackWhenAgentProxyAddFails(t *testing.T) {
+	proxies := &fakeAgentProxy{addErr: errors.New("listen :9090: permission denied")}
+	svc, h, _, dir := newTestServiceWithProxies(t, proxies)
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Broken Port", "agent": "opencode",
+	})
+	if code != http.StatusInternalServerError || errorCode(t, body) != "agent_proxy_error" {
+		t.Fatalf("create with a failing Add = %d %s", code, body)
+	}
+	if !strings.Contains(string(body), "listen :9090: permission denied") {
+		t.Errorf("error message %q does not carry the manager's honest failure", body)
+	}
+	if got := len(svc.reg.List()); got != 0 {
+		t.Fatalf("failed Add left %d sandbox(es) registered", got)
+	}
+	if len(proxies.adds) != 1 {
+		t.Fatalf("manager Add calls = %d, want 1", len(proxies.adds))
+	}
+	if len(proxies.removes) != 0 {
+		t.Errorf("a failed Add released a listener it never bound: %v", proxies.trace())
+	}
+	if entries, err := os.ReadDir(filepath.Join(dir, "projects")); err == nil && len(entries) != 0 {
+		t.Errorf("failed Add left %d project folder(s) behind", len(entries))
+	}
+
+	// The slot and the name are free again: the retry binds and boots.
+	proxies.addErr = nil
+	code, body = doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Retry Box", "agent": "opencode",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("retry create = %d %s", code, body)
+	}
+	var resp struct {
+		Sandbox sandbox.Sandbox `json:"sandbox"`
+		Job     jobs.Snapshot   `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Sandbox.Slot != 0 || resp.Sandbox.Ports.AgentWeb != sandbox.PortsForSlot(0).AgentWeb {
+		t.Errorf("retry took slot %d with AgentWeb %d, want the freed slot 0", resp.Sandbox.Slot, resp.Sandbox.Ports.AgentWeb)
+	}
+	if len(proxies.adds) != 2 || proxies.adds[1].ID != resp.Sandbox.ID {
+		t.Errorf("retry Add calls = %v, want the retried sandbox", proxies.adds)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("retry job = %#v", snap)
+	}
+}
+
+// TestCreateRollsBackWhenJobQueueFails pins the other half of the ordering:
+// the listener is bound BEFORE the job is queued, so a create refused while
+// the global (golden-rebuild) job holds the control plane must not leave a
+// bound listener, a registry record, or a folder behind.
+func TestCreateRollsBackWhenJobQueueFails(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, _, dir := newTestServiceWithProxies(t, proxies)
+	release := make(chan struct{})
+	global, err := svc.jobs.Start("build", "", func(*jobs.Job) error {
+		<-release
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		close(release)
+		waitRouteJob(t, svc, global.ID)
+	}()
+
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes", map[string]any{
+		"name": "Busy Window", "agent": "opencode",
+	})
+	if code != http.StatusConflict || errorCode(t, body) != "job_running" {
+		t.Fatalf("create during the global job = %d %s", code, body)
+	}
+	if len(proxies.adds) != 1 {
+		t.Fatalf("manager Add calls = %d, want 1 (the listener is bound before the queue)", len(proxies.adds))
+	}
+	if len(proxies.removes) != 1 || proxies.removes[0] != proxies.adds[0].ID {
+		t.Errorf("refused create did not release the listener it bound: %v", proxies.trace())
+	}
+	if got := len(svc.reg.List()); got != 0 {
+		t.Fatalf("refused create left %d sandbox(es) registered", got)
+	}
+	if entries, err := os.ReadDir(filepath.Join(dir, "projects")); err == nil && len(entries) != 0 {
+		t.Errorf("refused create left %d project folder(s) behind", len(entries))
+	}
+}
+
+// TestDeleteReleasesAgentProxyAfterDelete: the listener comes down only once
+// the delete job has succeeded — after orchestrator.Delete unregistered the
+// sandbox — and the trace proves the order.
+func TestDeleteReleasesAgentProxyAfterDelete(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, _, _ := newTestServiceWithProxies(t, proxies)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G", NetworkMode: "model-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxies.Add(sb); err != nil {
+		t.Fatal(err)
+	}
+	inner := svc.deleteSandbox
+	svc.deleteSandbox = func(target *sandbox.Sandbox, reg *sandbox.Registry, keep bool, p sandbox.Paths) error {
+		proxies.record("delete")
+		return inner(target, reg, keep, p)
+	}
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/delete", map[string]any{"purge": true})
+	if code != http.StatusOK {
+		t.Fatalf("delete = %d %s", code, body)
+	}
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("delete job = %#v", snap)
+	}
+	want := joined([]string{"add:" + sb.ID, "delete", "remove:" + sb.ID})
+	if got := joined(proxies.trace()); got != want {
+		t.Errorf("delete trace = %q, want %q (the listener drops only after the delete lands)", got, want)
+	}
+}
+
+// TestDeleteFailureKeepsAgentProxy: a delete that fails leaves the sandbox
+// registered, so its listener must stay up for the retry.
+func TestDeleteFailureKeepsAgentProxy(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, _, _ := newTestServiceWithProxies(t, proxies)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G", NetworkMode: "model-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxies.Add(sb); err != nil {
+		t.Fatal(err)
+	}
+	svc.deleteSandbox = func(*sandbox.Sandbox, *sandbox.Registry, bool, sandbox.Paths) error {
+		proxies.record("delete")
+		return errors.New("delete instance directory: busy")
+	}
+	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/delete", map[string]any{"purge": true})
+	if code != http.StatusOK {
+		t.Fatalf("delete = %d %s", code, body)
+	}
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusError {
+		t.Fatalf("delete job = %#v, want error", snap)
+	}
+	if len(proxies.removes) != 0 {
+		t.Errorf("failed delete released the listener: %v", proxies.trace())
+	}
+}
+
+// TestStopResetRestartKeepAgentProxy: the listener deliberately OUTLIVES the
+// VM. Every orchestrator.StopAll path (stop, reset, restart, and the rebuild/
+// backup/restore temporary boots that reuse them) leaves the gate standing;
+// only delete removes it.
+func TestStopResetRestartKeepAgentProxy(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, _, _ := newTestServiceWithProxies(t, proxies)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{Agent: "opencode", Memory: "4G", NetworkMode: "model-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxies.Add(sb); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"stop", "restart", "reset"} {
+		code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+sb.ID+"/"+verb, nil)
+		if code != http.StatusOK {
+			t.Fatalf("POST %s = %d %s", verb, code, body)
+		}
+		var resp struct {
+			Job jobs.Snapshot `json:"job"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+			t.Fatalf("%s job = %#v", verb, snap)
+		}
+	}
+	if len(proxies.removes) != 0 {
+		t.Errorf("stop/reset/restart released the listener: %v", proxies.trace())
+	}
+	if len(proxies.adds) != 1 {
+		t.Errorf("stop/reset/restart re-bound the listener: %v", proxies.trace())
 	}
 }
