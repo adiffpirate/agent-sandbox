@@ -59,13 +59,6 @@ func pollHTTP(url string, limit time.Duration) error {
 	return last
 }
 
-// mustOutput runs cmd and returns its stdout (diagnostics only: the error
-// would be a missing tool, and a diagnostic that fails is not worth a fatal).
-func mustOutput(cmd *exec.Cmd) []byte {
-	out, _ := cmd.Output() //nolint:gosec // diagnostic probes on the test host
-	return out
-}
-
 // grepLines keeps the lines of s containing needle.
 func grepLines(s, needle string) string {
 	var out []string
@@ -77,17 +70,25 @@ func grepLines(s, needle string) string {
 	return strings.Join(out, "\n")
 }
 
-// waitDialFail polls url until every dial fails, and reports whether it ever
-// did within the limit.
+// waitDialFail polls url until the failure is SUSTAINED — three consecutive
+// failed dials (a single hiccup must not satisfy a refusal pin) — and reports
+// whether it ever was within the limit. The 2s client timeout keeps three
+// attempts inside short windows even when a peer hangs instead of refusing.
 func waitDialFail(url string, limit time.Duration) bool {
 	deadline := time.Now().Add(limit)
+	streak := 0
 	for time.Now().Before(deadline) {
-		c := &http.Client{Timeout: 5 * time.Second}
+		c := &http.Client{Timeout: 2 * time.Second}
 		resp, err := c.Get(url) //nolint:gosec // local harness URL
 		if err != nil {
-			return true
+			streak++
+			if streak >= 3 {
+				return true
+			}
+		} else {
+			resp.Body.Close()
+			streak = 0
 		}
-		resp.Body.Close()
 		time.Sleep(500 * time.Millisecond)
 	}
 	return false
