@@ -84,10 +84,15 @@ func HAProxyConf(ports sandbox.Ports, llmHost string, llmPort int, forwards []sa
 		"# port, and these frontends carry the LAN-side connection (the agent-port\n" +
 		"# pattern above, one pair per forward).\n")
 	for i, f := range forwards {
+		// timeout client matches the backend: forwarded apps are raw TCP and
+		// long-lived (the defaults' 1m client timeout would cut an idle
+		// connection every minute once the toggle puts the family port on
+		// haproxy).
 		fmt.Fprintf(&b, "\nfrontend fwd_in_%d\n"+
 			"  mode tcp\n"+
 			"  bind 0.0.0.0:%d\n"+
-			"  default_backend fwd_out_%d\n\n"+
+			"  default_backend fwd_out_%d\n"+
+			"  timeout client 1h\n\n"+
 			"backend fwd_out_%d\n"+
 			"  mode tcp\n"+
 			"  server fwd 127.0.0.1:%d check\n"+

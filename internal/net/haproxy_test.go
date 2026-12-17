@@ -180,10 +180,10 @@ func TestHAProxyConfForwardLAN(t *testing.T) {
 	fwd := []sandbox.ForwardPort{{Host: 20000, Guest: 3000}, {Host: 20001, Guest: 5173}}
 	conf := HAProxyConf(ports, "10.0.2.100", 11434, fwd, true)
 	for _, want := range []string{
-		"frontend fwd_in_0\n  mode tcp\n  bind 0.0.0.0:20000\n  default_backend fwd_out_0",
-		"backend fwd_out_0\n  mode tcp\n  server fwd 127.0.0.1:21000 check",
-		"frontend fwd_in_1\n  mode tcp\n  bind 0.0.0.0:20001\n  default_backend fwd_out_1",
-		"backend fwd_out_1\n  mode tcp\n  server fwd 127.0.0.1:21001 check",
+		"frontend fwd_in_0\n  mode tcp\n  bind 0.0.0.0:20000\n  default_backend fwd_out_0\n  timeout client 1h",
+		"backend fwd_out_0\n  mode tcp\n  server fwd 127.0.0.1:21000 check\n  timeout connect 2s\n  timeout server 1h",
+		"frontend fwd_in_1\n  mode tcp\n  bind 0.0.0.0:20001\n  default_backend fwd_out_1\n  timeout client 1h",
+		"backend fwd_out_1\n  mode tcp\n  server fwd 127.0.0.1:21001 check\n  timeout connect 2s\n  timeout server 1h",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("haproxy conf missing %q:\n%s", want, conf)
