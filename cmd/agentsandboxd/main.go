@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -56,6 +58,13 @@ func defaultStateDir() string {
 func daemonLogf() func(string) {
 	return func(s string) { fmt.Fprintln(os.Stderr, "agentsandboxd:", s) }
 }
+
+// retireLegacyAgentFrontends is the startup retirement seam (task 1.9): a
+// daemon restart — including the self-update's unit restart — must retire any
+// legacy haproxy that still publishes the raw agent frontend BEFORE the proxy
+// manager syncs and the panel serves. Tests substitute it to pin the ordering
+// without a legacy process; production is the orchestrator's real migration.
+var retireLegacyAgentFrontends = orchestrator.RetireLegacyAgentFrontends
 
 // startAgentProxies builds the daemon's agent-proxy manager over the loaded
 // state and reconciles it with the registry before the panel is served: every
@@ -169,6 +178,21 @@ func run(args []string) error {
 	// backup/restore temporary boots never touch them — only the delete job
 	// releases one.
 	logf := daemonLogf()
+	// Fail-closed startup order (task 1.9): retire any legacy haproxy that
+	// still publishes the raw agent frontend BEFORE the proxies sync and the
+	// panel serves. Any retirement error exits nonzero here — never call Sync
+	// and never serve with a possible raw legacy bypass alive.
+	if _, errs := retireLegacyAgentFrontends(reg, *stateDir, cfg, logf); len(errs) > 0 {
+		ids := make([]string, 0, len(errs))
+		for id := range errs {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			logf("CRITICAL: legacy haproxy agent frontend retirement failed for sandbox " + id + ": " + errs[id].Error())
+		}
+		return fmt.Errorf("retire legacy agent frontends: %d sandbox(es) failed (%s); refusing to serve", len(errs), strings.Join(ids, ", "))
+	}
 	proxies := startAgentProxies(*stateDir, cfg, sessions, reg, logf)
 	defer proxies.Close()
 	// The ONE host-global web container manager (ruling R8): built here from
