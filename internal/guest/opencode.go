@@ -221,7 +221,11 @@ func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *
 // in-guest URL the server advertises. The non-loopback URL is what an in-guest
 // CLI must use; with none advertised, bash's vm.address default applies.
 func WaitOpenCode(ports sandbox.Ports, pw string) (string, error) {
-	endpoint := fmt.Sprintf("http://127.0.0.1:%d/api/info", ports.AgentWeb)
+	// AgentVM is the loopback QEMU hostfwd straight to the guest agent — the
+	// real upstream of this probe. AgentWeb is the daemon's session-gated
+	// Homebase proxy: it answers 401 without a household session, so it must
+	// never be probed directly here.
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/api/info", ports.AgentVM)
 	client := &http.Client{Timeout: 3 * time.Second}
 	var lastErr error
 	for try := 0; try < 24; try++ {
@@ -236,7 +240,7 @@ func WaitOpenCode(ports sandbox.Ports, pw string) (string, error) {
 			opencodeSleep(2500 * time.Millisecond)
 		}
 	}
-	msg := fmt.Sprintf("ERROR: OpenCode did not answer on port %d; check 'systemctl status opencode' and /home/agent/.local/state/opencode/opencode.log", ports.AgentWeb)
+	msg := fmt.Sprintf("ERROR: OpenCode did not answer on the guest agent port %d; check 'systemctl status opencode' and /home/agent/.local/state/opencode/opencode.log", ports.AgentVM)
 	if lastErr != nil {
 		return "", fmt.Errorf("%s: %w", msg, lastErr)
 	}

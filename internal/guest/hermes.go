@@ -638,7 +638,11 @@ func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, we
 // 2.5 s apart (3 s per request), as bash's wait_for_hermes does. On failure it
 // names the unit and guest log paths needed for diagnosis.
 func WaitHermes(ports sandbox.Ports) error {
-	endpoint := fmt.Sprintf("http://127.0.0.1:%d/health", ports.AgentWeb)
+	// AgentVM is the loopback QEMU hostfwd straight to the guest agent — the
+	// real upstream of this probe. AgentWeb is the daemon's session-gated
+	// Homebase proxy and must never be probed directly without a household
+	// session (it answers 401, which would fail every boot).
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/health", ports.AgentVM)
 	client := &http.Client{Timeout: 3 * time.Second}
 	var lastErr error
 	for try := 0; try < 30; try++ {
@@ -662,7 +666,7 @@ func WaitHermes(ports sandbox.Ports) error {
 			hermesSleep(2500 * time.Millisecond)
 		}
 	}
-	msg := fmt.Sprintf("ERROR: the Hermes web UI did not answer on port %d; check 'systemctl status hermes-webui', 'journalctl -u hermes-webui -n 40 --no-pager' and /home/agent/.local/state/hermes-webui/webui.log, /home/agent/.local/state/hermes-webui/webui.err", ports.AgentWeb)
+	msg := fmt.Sprintf("ERROR: the Hermes web UI did not answer on the guest agent port %d; check 'systemctl status hermes-webui', 'journalctl -u hermes-webui -n 40 --no-pager' and /home/agent/.local/state/hermes-webui/webui.log, /home/agent/.local/state/hermes-webui/webui.err", ports.AgentVM)
 	if lastErr != nil {
 		return fmt.Errorf("%s: %w", msg, lastErr)
 	}

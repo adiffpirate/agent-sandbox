@@ -73,7 +73,10 @@ func hermesReply(user, cmd string, quiet bool) (string, error) {
 	return "", nil
 }
 
-// healthServer answers /health on an ephemeral port reported as AgentWeb.
+// healthServer answers /health on an ephemeral port reported as AgentVM: the
+// readiness probe rides the loopback QEMU hostfwd straight to the guest agent
+// (the real upstream), never AgentWeb, the session-gated Homebase proxy. A
+// test that must pin the probe away from AgentWeb adds an agentWebTrap.
 func healthServer(t *testing.T, handler http.HandlerFunc) sandbox.Ports {
 	t.Helper()
 	if handler == nil {
@@ -89,7 +92,7 @@ func healthServer(t *testing.T, handler http.HandlerFunc) sandbox.Ports {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sandbox.Ports{AgentWeb: port, AgentVM: 19090}
+	return sandbox.Ports{AgentVM: port}
 }
 
 func firstCall(calls []execCall, substr string) int {
@@ -601,7 +604,11 @@ func TestHermesSecretsQuiet(t *testing.T) {
 	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, NoticeContext{}); err != nil {
 		t.Fatalf("StartHermes = %v", err)
 	}
-	envPayload := base64.StdEncoding.EncodeToString([]byte(hermesFixture(t, "hermes-webui-env")))
+	// The env file carries the slot's AgentVM port, so pin the secret-bearing
+	// payload against the renderer for THIS ports family (the byte-exact
+	// capture pin lives in TestHermesEnvFixture).
+	envPayload := base64.StdEncoding.EncodeToString([]byte(HermesWebuiEnvText("code", fixtureAgentPython, ports,
+		&sandbox.Env{HermesPassword: fixturePassword})))
 	secretCalls := 0
 	for _, c := range r.calls {
 		if strings.Contains(c.cmd, fixturePassword) || strings.Contains(c.cmd, envPayload) {
@@ -621,7 +628,9 @@ func TestHermesSecretsQuiet(t *testing.T) {
 }
 
 // TestWaitHermesRetries checks that /health is polled until it answers 200,
-// sleeping between attempts like bash's wait_for_hermes.
+// sleeping between attempts like bash's wait_for_hermes. The probe rides the
+// AgentVM loopback to the guest agent; the AgentWeb trap (the session-gated
+// Homebase proxy) must stay untouched.
 func TestWaitHermesRetries(t *testing.T) {
 	sleeps := stubHermesSleep(t)
 	var hits int32
@@ -635,16 +644,22 @@ func TestWaitHermesRetries(t *testing.T) {
 		}
 		fmt.Fprint(w, "ok")
 	})
+	webPort, webHits := agentWebTrap(t)
+	ports.AgentWeb = webPort
 	if err := WaitHermes(ports); err != nil {
 		t.Fatalf("WaitHermes = %v", err)
 	}
 	if hits != 4 || atomic.LoadInt32(sleeps) != 3 {
 		t.Errorf("hits=%d sleeps=%d, want 4 attempts and 3 waits", hits, atomic.LoadInt32(sleeps))
 	}
+	if n := atomic.LoadInt32(webHits); n != 0 {
+		t.Errorf("readiness probe dialled the session-gated AgentWeb proxy (port %d) %d times; want 0", webPort, n)
+	}
 }
 
 // TestWaitHermesTimesOutNamingLogs checks that failure names the unit and the
-// guest log paths bash prints for diagnosis.
+// guest log paths bash prints for diagnosis — and that the port named is the
+// guest agent's AgentVM loopback, never the session-gated AgentWeb proxy.
 func TestWaitHermesTimesOutNamingLogs(t *testing.T) {
 	sleeps := stubHermesSleep(t)
 	var hits int32
@@ -652,6 +667,8 @@ func TestWaitHermesTimesOutNamingLogs(t *testing.T) {
 		atomic.AddInt32(&hits, 1)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
+	webPort, webHits := agentWebTrap(t)
+	ports.AgentWeb = webPort
 	err := WaitHermes(ports)
 	if err == nil {
 		t.Fatal("WaitHermes succeeded on permanent 503")
@@ -660,13 +677,20 @@ func TestWaitHermesTimesOutNamingLogs(t *testing.T) {
 		"hermes-webui", "systemctl status", "journalctl",
 		"/home/agent/.local/state/hermes-webui/webui.log",
 		"/home/agent/.local/state/hermes-webui/webui.err",
+		fmt.Sprintf("guest agent port %d", ports.AgentVM),
 	} {
 		if !strings.Contains(err.Error(), frag) {
 			t.Errorf("error = %q, want %q", err, frag)
 		}
 	}
+	if strings.Contains(err.Error(), fmt.Sprintf("port %d", webPort)) {
+		t.Errorf("error = %q, must not name the AgentWeb proxy port %d", err, webPort)
+	}
 	if hits != 30 || atomic.LoadInt32(sleeps) > 30 {
-		t.Errorf("hits=%d sleeps=%d, want 30 attempts", hits, atomic.LoadInt32(sleeps))
+		t.Errorf("hits=%d sleeps=%d, want 30 attempts on the AgentVM port", hits, atomic.LoadInt32(sleeps))
+	}
+	if n := atomic.LoadInt32(webHits); n != 0 {
+		t.Errorf("readiness probe dialled the AgentWeb proxy %d times; want 0", n)
 	}
 }
 

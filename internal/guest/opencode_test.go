@@ -80,6 +80,11 @@ func stubSleep(t *testing.T) *int32 {
 	return count
 }
 
+// testServer stands the readiness listener up and reports its ephemeral port
+// as AgentVM: boot-time probes belong on the loopback QEMU hostfwd straight
+// to the guest agent (the real upstream). AgentWeb — the daemon's
+// session-gated Homebase proxy — is left unset here; a test that must pin the
+// probe away from it adds an agentWebTrap.
 func testServer(t *testing.T, handler http.HandlerFunc) sandbox.Ports {
 	t.Helper()
 	srv := httptest.NewServer(handler)
@@ -92,7 +97,30 @@ func testServer(t *testing.T, handler http.HandlerFunc) sandbox.Ports {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sandbox.Ports{AgentWeb: port, AgentVM: 19090}
+	return sandbox.Ports{AgentVM: port}
+}
+
+// agentWebTrap stands a listener up that answers every request with 401 —
+// what the session-gated Homebase proxy answers an unauthenticated host probe
+// — and counts the hits, so a test can pin that the boot-time readiness probe
+// never dials AgentWeb. The returned port belongs in Ports.AgentWeb.
+func agentWebTrap(t *testing.T) (int, *int32) {
+	t.Helper()
+	hits := new(int32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(hits, 1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port, hits
 }
 
 // TestOpenCodeConfigFixture pins the complete config JSON against the capture
@@ -375,11 +403,17 @@ func TestStartOpenCodeQuietInstall(t *testing.T) {
 			t.Errorf("password leaked into echoed command: %q", c.cmd)
 		}
 	}
-	for _, name := range []string{"opencode-config.json", "opencode-unit", "opencode-env"} {
+	for _, name := range []string{"opencode-config.json", "opencode-env"} {
 		want := base64.StdEncoding.EncodeToString([]byte(task9Fixture(t, name)))
 		if !strings.Contains(chain, want) {
 			t.Errorf("install chain missing base64 of %s", name)
 		}
+	}
+	// The unit carries the slot's AgentVM port, so pin the chain against the
+	// renderer for THIS ports family (the byte-exact capture pin lives in
+	// TestOpenCodeUnitFixture).
+	if want := base64.StdEncoding.EncodeToString([]byte(OpenCodeUnit(ports.AgentVM))); !strings.Contains(chain, want) {
+		t.Errorf("install chain missing base64 of the unit for AgentVM port %d", ports.AgentVM)
 	}
 	if strings.Contains(chain, "base64 -d > /usr/local/bin/asb-webfetch-mcp.py") {
 		t.Errorf("web-off chain must not write the fetch helper: %s", chain)
@@ -516,8 +550,11 @@ func TestWebfetchMCPPyTemplate(t *testing.T) {
 	}
 }
 
-// TestWaitOpenCodePicksGuestURL retries Basic-auth 401s and returns the
-// non-loopback url from /api/info.
+// TestWaitOpenCodePicksGuestURL retries Basic-auth 401s on the AgentVM
+// loopback and returns the non-loopback url from /api/info. The readiness
+// probe must ride the loopback QEMU hostfwd to the guest agent and never
+// dial AgentWeb, the session-gated Homebase proxy: the trap on AgentWeb must
+// stay untouched.
 func TestWaitOpenCodePicksGuestURL(t *testing.T) {
 	sleeps := stubSleep(t)
 	var hits int32
@@ -535,6 +572,8 @@ func TestWaitOpenCodePicksGuestURL(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"version":"2.2.7","urls":["http://127.0.0.1:19090","http://10.0.2.15:19090"]}`)
 	})
+	webPort, webHits := agentWebTrap(t)
+	ports.AgentWeb = webPort
 	got, err := WaitOpenCode(ports, fixturePassword)
 	if err != nil {
 		t.Fatalf("WaitOpenCode = %v", err)
@@ -545,8 +584,15 @@ func TestWaitOpenCodePicksGuestURL(t *testing.T) {
 	if hits != 3 || sleeps == nil || atomic.LoadInt32(sleeps) != 2 {
 		t.Errorf("hits=%d sleeps=%d, want 3 attempts and 2 waits", hits, atomic.LoadInt32(sleeps))
 	}
+	if n := atomic.LoadInt32(webHits); n != 0 {
+		t.Errorf("readiness probe dialled the session-gated AgentWeb proxy (port %d) %d times; want 0", webPort, n)
+	}
 }
 
+// TestWaitOpenCodeTimesOutNamingStatus pins the failure diagnostic: the
+// probe dials the AgentVM loopback (the guest agent's real upstream), and
+// the error names that guest agent port — never the session-gated AgentWeb
+// proxy, whose port must not appear as the place OpenCode "should answer".
 func TestWaitOpenCodeTimesOutNamingStatus(t *testing.T) {
 	sleeps := stubSleep(t)
 	var hits int32
@@ -554,6 +600,8 @@ func TestWaitOpenCodeTimesOutNamingStatus(t *testing.T) {
 		atomic.AddInt32(&hits, 1)
 		w.WriteHeader(http.StatusUnauthorized)
 	})
+	webPort, webHits := agentWebTrap(t)
+	ports.AgentWeb = webPort
 	_, err := WaitOpenCode(ports, fixturePassword)
 	if err == nil {
 		t.Fatal("WaitOpenCode succeeded on permanent 401")
@@ -561,7 +609,16 @@ func TestWaitOpenCodeTimesOutNamingStatus(t *testing.T) {
 	if !strings.Contains(err.Error(), "systemctl status opencode") {
 		t.Errorf("error = %q, want unit status hint", err)
 	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("guest agent port %d", ports.AgentVM)) {
+		t.Errorf("error = %q, want the guest agent port %d named", err, ports.AgentVM)
+	}
+	if strings.Contains(err.Error(), fmt.Sprintf("port %d", webPort)) {
+		t.Errorf("error = %q, must not name the AgentWeb proxy port %d", err, webPort)
+	}
 	if hits != 24 || atomic.LoadInt32(sleeps) > 24 {
-		t.Errorf("hits=%d sleeps=%d, want at most 24 attempts", hits, atomic.LoadInt32(sleeps))
+		t.Errorf("hits=%d sleeps=%d, want 24 attempts on the AgentVM port", hits, atomic.LoadInt32(sleeps))
+	}
+	if n := atomic.LoadInt32(webHits); n != 0 {
+		t.Errorf("readiness probe dialled the AgentWeb proxy %d times; want 0", n)
 	}
 }
