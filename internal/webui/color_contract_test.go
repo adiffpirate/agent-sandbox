@@ -298,6 +298,10 @@ func TestKeyTokenPairsMeetWcagAA(t *testing.T) {
 		{"--accent-ink", "--accent", 4.5},
 		{"--sidebar-ink", "--sidebar-bg", 4.5},
 		{"--focus-ring", "--bg", 3.0},
+		// Task 3.3 status pills (.dash-meta / .sb-status): status ink on the
+		// raised surface, in every ramp — the pill text must stay readable.
+		{"--status-stopped", "--surface-raised", 4.5},
+		{"--status-live", "--surface-raised", 4.5},
 	}
 	ramps := map[string]string{
 		"light": cssBlock(t, css, ":root {"),
