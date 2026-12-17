@@ -11,24 +11,54 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
-// TestRenderNotice pins the verbatim render semantics: the operator's text
-// IS the file — blank (or whitespace) falls back to the appliance notice,
-// anything else installs exactly as typed (no heading, no trimming: the
-// panel's textarea shows byte-for-byte what the agent receives).
+// TestRenderNotice pins the three-part render: the fixed standing notice, the
+// injected forwarded-ports section (one line per mapping in declaration
+// order; the LAN wording follows the toggle; an honest line when the LAN
+// address is unknown), and the operator's editable text verbatim under a
+// fixed heading. Each injected part omits itself when empty.
 func TestRenderNotice(t *testing.T) {
-	if got := RenderNotice(""); got != SandboxNoticeMd {
-		t.Fatalf("RenderNotice(\"\") differs from the bare notice")
+	const mapLineLAN = "- VM port 3000 is reachable on the server at 192.0.2.5:20000 (and 127.0.0.1:20000 on the server itself).\n"
+	const mapLineUnknown = "- VM port 3000 is forwarded to the server's LAN interface on port 20000; the appliance could not determine the LAN address — ask the user for it.\n"
+	const mapLineLoop = "- VM port 3000 is reachable on the server at 127.0.0.1:20000 only (loopback; not reachable from the LAN).\n"
+	fwd := []sandbox.ForwardPort{{Host: 20000, Guest: 3000}}
+
+	if got := RenderNotice(NoticeContext{}); got != SandboxNoticeMd {
+		t.Fatalf("RenderNotice(empty context) differs from the bare notice")
 	}
-	if got := RenderNotice("  \n\t "); got != SandboxNoticeMd {
-		t.Fatalf("RenderNotice(whitespace) differs from the bare notice")
+	want := SandboxNoticeMd + "\n## Forwarded ports\n\n" + mapLineLoop
+	if got := RenderNotice(NoticeContext{Forwards: fwd, LANIP: "192.0.2.5"}); got != want {
+		t.Fatalf("LAN off render = %q, want %q", got, want)
 	}
-	const custom = "Always answer in haiku."
-	if got := RenderNotice(custom); got != custom {
-		t.Fatalf("RenderNotice(text) = %q, want the text verbatim", got)
+	want = SandboxNoticeMd + "\n## Forwarded ports\n\n" + mapLineLAN
+	if got := RenderNotice(NoticeContext{Forwards: fwd, LAN: true, LANIP: "192.0.2.5"}); got != want {
+		t.Fatalf("LAN on render = %q, want %q", got, want)
 	}
+	want = SandboxNoticeMd + "\n## Forwarded ports\n\n" + mapLineUnknown
+	if got := RenderNotice(NoticeContext{Forwards: fwd, LAN: true}); got != want {
+		t.Fatalf("LAN on with unknown IP render = %q, want %q", got, want)
+	}
+	// Declaration order preserved, one line per mapping.
+	two := []sandbox.ForwardPort{{Host: 20000, Guest: 3000}, {Host: 20001, Guest: 5173}}
+	want = SandboxNoticeMd + "\n## Forwarded ports\n\n" + mapLineLoop +
+		"- VM port 5173 is reachable on the server at 127.0.0.1:20001 only (loopback; not reachable from the LAN).\n"
+	if got := RenderNotice(NoticeContext{Forwards: two}); got != want {
+		t.Fatalf("two-mapping render = %q, want %q", got, want)
+	}
+	// The user text rides verbatim under the fixed heading; blank text adds
+	// nothing (byte-identical trailing newlines and all).
 	const exact = "Be kind.\n\n"
-	if got := RenderNotice(exact); got != exact {
-		t.Fatalf("RenderNotice did not install the text byte-for-byte: %q", got)
+	want = SandboxNoticeMd + "\n## The user's instructions\n\n" + exact
+	if got := RenderNotice(NoticeContext{User: exact}); got != want {
+		t.Fatalf("user render = %q, want %q", got, want)
+	}
+	if got := RenderNotice(NoticeContext{User: "  \n\t "}); got != SandboxNoticeMd {
+		t.Fatalf("whitespace user text added a section: %q", got)
+	}
+	// The parts compose: mapping section, then user section.
+	want = SandboxNoticeMd + "\n## Forwarded ports\n\n" + mapLineLAN +
+		"\n## The user's instructions\n\nAlways answer in haiku."
+	if got := RenderNotice(NoticeContext{Forwards: fwd, LAN: true, LANIP: "192.0.2.5", User: "Always answer in haiku."}); got != want {
+		t.Fatalf("composed render = %q, want %q", got, want)
 	}
 }
 
@@ -50,6 +80,14 @@ func TestSandboxNoticeContent(t *testing.T) {
 		if !strings.Contains(SandboxNoticeMd, want) {
 			t.Errorf("notice missing %q", want)
 		}
+	}
+	// The LAN toggle supersedes the loopback-only claim, and the notice must
+	// point the agent at the injected mapping section instead.
+	if strings.Contains(SandboxNoticeMd, "at 127.0.0.1 on an appliance-assigned port") {
+		t.Errorf("notice still claims loopback-only exposure")
+	}
+	if !strings.Contains(SandboxNoticeMd, "Forwarded ports") {
+		t.Errorf("notice must point the agent at the injected mapping section")
 	}
 }
 
@@ -129,7 +167,7 @@ func TestOpenCodeInstallsNoticeWithInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AGENTS.md blob is not base64: %v", err)
 	}
-	if string(got) != RenderNotice(custom) {
+	if string(got) != RenderNotice(NoticeContext{User: custom}) {
 		t.Fatalf("installed AGENTS.md differs from RenderNotice(%q):\n%s", custom, got)
 	}
 }
@@ -201,7 +239,7 @@ func TestHermesInstallsNoticeWithInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AGENTS.md blob is not base64: %v", err)
 	}
-	if string(got) != RenderNotice(custom) {
+	if string(got) != RenderNotice(NoticeContext{User: custom}) {
 		t.Fatalf("installed AGENTS.md differs from RenderNotice(%q):\n%s", custom, got)
 	}
 }
