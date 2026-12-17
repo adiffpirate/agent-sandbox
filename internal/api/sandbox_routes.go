@@ -953,13 +953,20 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		settings.Forwards = *body.Forwards
 	}
 	if body.Instructions != nil {
-		// The instruction files install at agent start, so a CHANGED text
+		// The instruction file installs at agent start, so a CHANGED text
 		// rides the same changed-only ladder; an unchanged save never
-		// restarts a live box.
-		if settings.Instructions != *body.Instructions {
+		// restarts a live box. Saving the appliance notice verbatim
+		// normalizes to the empty string: the sandbox keeps FOLLOWING the
+		// appliance default instead of pinning a stale copy (the effective
+		// content is identical, so the panel still shows the notice).
+		text := *body.Instructions
+		if strings.TrimSpace(text) == strings.TrimSpace(guest.SandboxNoticeMd) {
+			text = ""
+		}
+		if settings.Instructions != text {
 			bounce = true
 		}
-		settings.Instructions = *body.Instructions
+		settings.Instructions = text
 	}
 	if body.Addons != nil {
 		// The docker row deliberately never bounces: add-on selection

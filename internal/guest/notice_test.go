@@ -11,9 +11,10 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
-// TestRenderNotice pins the additive user-instructions render: blank (or
-// whitespace) is the notice alone, byte-identical; text rides under its own
-// heading with trailing whitespace trimmed.
+// TestRenderNotice pins the verbatim render semantics: the operator's text
+// IS the file — blank (or whitespace) falls back to the appliance notice,
+// anything else installs exactly as typed (no heading, no trimming: the
+// panel's textarea shows byte-for-byte what the agent receives).
 func TestRenderNotice(t *testing.T) {
 	if got := RenderNotice(""); got != SandboxNoticeMd {
 		t.Fatalf("RenderNotice(\"\") differs from the bare notice")
@@ -21,13 +22,13 @@ func TestRenderNotice(t *testing.T) {
 	if got := RenderNotice("  \n\t "); got != SandboxNoticeMd {
 		t.Fatalf("RenderNotice(whitespace) differs from the bare notice")
 	}
-	got := RenderNotice("Always answer in haiku.")
-	want := SandboxNoticeMd + "\n## The user's global instructions\n\nAlways answer in haiku."
-	if got != want {
-		t.Fatalf("RenderNotice(text) =\n%s\nwant\n%s", got, want)
+	const custom = "Always answer in haiku."
+	if got := RenderNotice(custom); got != custom {
+		t.Fatalf("RenderNotice(text) = %q, want the text verbatim", got)
 	}
-	if got := RenderNotice("Be kind.  \n\n"); !strings.HasSuffix(got, "## The user's global instructions\n\nBe kind.") {
-		t.Fatalf("RenderNotice did not trim the text's trailing whitespace:\n%s", got)
+	const exact = "Be kind.\n\n"
+	if got := RenderNotice(exact); got != exact {
+		t.Fatalf("RenderNotice did not install the text byte-for-byte: %q", got)
 	}
 }
 

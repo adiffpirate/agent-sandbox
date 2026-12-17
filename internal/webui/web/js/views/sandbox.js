@@ -578,10 +578,10 @@ export function renderSandbox(ctx, params) {
       actions: [actionButton("Manage", () => modals.ports(), busy || !ready)],
     }).card);
 
-    // 3c · Global instructions — the operator's optional text that rides
-    // under the agent's standing notice at every boot (settings.instructions;
-    // the server renders the file, the card only shows whether any exists).
-    const instrDesc = (st.instructions || "") === "" ? "None" : "Custom";
+    // 3c · Global instructions — the exact instruction file both agents
+    // receive at every boot (settings.instructions; blank = the appliance's
+    // standing notice). The card only says whether custom text exists.
+    const instrDesc = (st.instructions || "") === "" ? "Default notice" : "Custom";
     cards.appendChild(mgmtCard({
       icon: "info",
       title: "Global instructions",

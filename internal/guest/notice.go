@@ -53,20 +53,15 @@ When in doubt, describe what you need and let the user decide which panel
 setting grants it.
 `
 
-// instructionsHeading opens the operator's optional section of the notice
-// file. The appliance notice always comes first: it is the standing floor
-// (sandbox awareness, panel-owned policy), and the user's text is additive.
-const instructionsHeading = "\n## The user's global instructions\n\n"
-
-// RenderNotice is the file both agents install at every boot: the standing
-// notice alone when the operator set no instructions (byte-identical to
-// SandboxNoticeMd), otherwise the notice with the operator's text under its
-// heading. Trailing whitespace of the text is trimmed; blank text is the
-// bare notice.
+// RenderNotice is the file both agents install at every boot: the operator's
+// text IS the file — exactly as typed, no heading, no trimming (the panel's
+// textarea shows byte-for-byte what the agent receives). Blank (or
+// whitespace-only) text falls back to the appliance's standing notice, so a
+// sandbox that never touched the setting — or one whose operator cleared it
+// — still carries the sandbox-awareness floor.
 func RenderNotice(instructions string) string {
-	text := strings.TrimSpace(instructions)
-	if text == "" {
+	if strings.TrimSpace(instructions) == "" {
 		return SandboxNoticeMd
 	}
-	return SandboxNoticeMd + instructionsHeading + text
+	return instructions
 }

@@ -751,3 +751,12 @@ func (s *serverService) backupTemporary(sb *sandbox.Sandbox, p sandbox.Paths, j 
 	booted = false
 	return nil
 }
+
+// notice serves GET /api/server/notice: the appliance's standing instruction
+// notice — the default content of a sandbox's global instructions. The panel's
+// instructions editor prefills from it (and its Reset-to-default restores it),
+// so the text lives here once and is never copied into the browser. Static
+// constant: no per-sandbox data, no secrets.
+func (h *handler) notice(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"notice": guest.SandboxNoticeMd})
+}

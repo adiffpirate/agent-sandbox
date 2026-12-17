@@ -89,6 +89,7 @@ var routes = map[string]routeBuilder{
 	"POST   /api/server/model":                   func(h *handler) http.HandlerFunc { return h.saveModel },
 	"POST   /api/server/model/test":              func(h *handler) http.HandlerFunc { return h.testModel },
 	"GET    /api/server/model/list":              func(h *handler) http.HandlerFunc { return h.listModels },
+	"GET    /api/server/notice":                  func(h *handler) http.HandlerFunc { return h.notice },
 	"POST   /api/server/build":                   func(h *handler) http.HandlerFunc { return h.buildGolden },
 	"POST   /api/server/update":                  func(h *handler) http.HandlerFunc { return h.updateServer },
 	"GET    /api/server/diagnostics":             func(h *handler) http.HandlerFunc { return h.diagnostics },

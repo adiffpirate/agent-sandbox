@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adiffpirate/agent-sandbox/internal/config"
+	"github.com/adiffpirate/agent-sandbox/internal/guest"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
@@ -161,5 +163,55 @@ func TestPatchInstructionsTooLong(t *testing.T) {
 	code, raw = patchInstructions(t, h, url, strings.Repeat("a", 8000))
 	if code != http.StatusOK {
 		t.Fatalf("PATCH 8000-char instructions = %d %s, want 200", code, raw)
+	}
+}
+
+// TestServerNoticeRoute: the panel's instructions editor prefills from the
+// appliance's standing notice, so the route serves that static constant —
+// no per-sandbox data, no secrets.
+func TestServerNoticeRoute(t *testing.T) {
+	cfg := &config.ServerConfig{}
+	h := NewHandler(Deps{Cfg: cfg, StateDir: t.TempDir()})
+	rec := serverRequest(t, h, http.MethodGet, "/api/server/notice", nil)
+	responseCode(t, rec, http.StatusOK)
+	var body struct {
+		Notice string `json:"notice"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Notice != guest.SandboxNoticeMd {
+		t.Fatalf("the notice route did not serve the appliance notice verbatim")
+	}
+}
+
+// TestPatchInstructionsNoticeTextNormalizes: saving the appliance notice
+// verbatim stores the EMPTY string — the sandbox keeps following the
+// appliance default instead of pinning a stale copy. The effective content
+// is identical, so the panel still shows the notice. On a live box the
+// normalized no-op must not bounce.
+func TestPatchInstructionsNoticeTextNormalizes(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, url := instructionBox(t, svc)
+
+	code, _ := patchInstructions(t, h, url, guest.SandboxNoticeMd)
+	if code != http.StatusOK {
+		t.Fatalf("PATCH notice text (stopped) = %d, want 200", code)
+	}
+	if got := persistedInstructions(t, svc, sb.ID); got != "" {
+		t.Fatalf("instructions after saving the notice verbatim = %q, want empty (follow the default)", got)
+	}
+
+	// The same save on a LIVE box is a normalized no-op: no restart.
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true
+	code, raw := patchInstructions(t, h, url, guest.SandboxNoticeMd)
+	if code != http.StatusOK {
+		t.Fatalf("PATCH notice text (live) = %d, want 200", code)
+	}
+	if !strings.Contains(string(raw), `"restart":false`) {
+		t.Fatalf("normalized no-op bounced the live box: %s", raw)
+	}
+	if ops.stops != 0 || ops.runs != 0 {
+		t.Fatalf("normalized no-op queued jobs: stops=%d runs=%d", ops.stops, ops.runs)
 	}
 }

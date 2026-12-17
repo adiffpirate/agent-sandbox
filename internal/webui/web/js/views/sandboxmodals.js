@@ -567,25 +567,30 @@ export function createSandboxModals(page) {
   }
 
   /* ---- Card 3c: Global instructions (textarea over settings().instructions) ----
-     The operator's optional text rides UNDER the appliance's standing notice
-     in both agents' instruction files at every boot (guest.RenderNotice):
-     blank = the notice alone. The restart note follows the changed-only rule
-     (the forwards/web-row precedent): shown only while the box is LIVE and
-     the text differs from the saved one. The client cap mirrors the route's
-     (server stays authoritative); DOM through el()/textContent only. */
+     WYSIWYG: the textarea IS the instruction file — what the operator sees
+     is byte-for-byte what the agent receives at every boot
+     (guest.RenderNotice installs the stored text verbatim; blank installs the
+     appliance's standing notice, served by GET /api/server/notice so the text
+     is never copied into the browser). Opening prefills the effective
+     content; "Reset to default" restores the notice. The restart note follows
+     the changed-only rule against the EFFECTIVE saved content (the stored
+     text, or the notice when nothing is stored). The client cap mirrors the
+     route's (server stays authoritative); DOM through el()/textContent only. */
   function instructions() {
     const saved = page.settings().instructions || "";
     let draft = saved;
     let handle = null;
+    let defaultNotice = null; // lazy: GET /api/server/notice
+    let noticeLoading = false;
     const note = el("p", "panel-note",
-      "These instructions are added to the sandbox's standing notice — the agent is told it runs inside a sandbox VM and that configuration changes are yours to make in the panel. Leave blank for the notice alone.");
+      "This is exactly what the agent receives at every boot. Blank installs the appliance's standing notice — the agent is told it runs inside a sandbox VM and that configuration changes are yours to make in the panel.");
     const restartNote = el("p", "panel-note",
       "This restarts the sandbox to apply the change.");
     const line = errorLine();
     const field = el("label", "field");
     field.appendChild(el("span", "field-label", "Instructions"));
     const input = document.createElement("textarea");
-    input.rows = 6;
+    input.rows = 10;
     input.autocomplete = "off";
     input.value = saved;
     field.appendChild(input);
@@ -593,8 +598,14 @@ export function createSandboxModals(page) {
     function tooLong() {
       return draft.length > maxInstructions;
     }
+    // The effective saved content: the stored text, or the appliance notice
+    // when nothing is stored. Before the notice arrives it is the stored
+    // text ("" when none) — the note's gating sharpens once the text lands.
+    function effectiveSaved() {
+      return saved !== "" ? saved : (defaultNotice || "");
+    }
     function syncNote() {
-      restartNote.hidden = !(page.isRunning() && draft !== saved);
+      restartNote.hidden = !(page.isRunning() && draft !== effectiveSaved());
     }
     input.addEventListener("input", () => {
       draft = input.value;
@@ -607,8 +618,54 @@ export function createSandboxModals(page) {
       syncNote();
     });
 
+    // The lazy default-notice fetch: the prefill (when nothing is stored)
+    // and the Reset button both need it. A failed fetch never blocks
+    // editing — it withholds the prefill and the reset, with an honest line.
+    function loadNotice() {
+      if (defaultNotice !== null || noticeLoading) return;
+      noticeLoading = true;
+      (async () => {
+        let data;
+        try {
+          data = await apiFetch("/api/server/notice");
+        } catch (err) {
+          noticeLoading = false;
+          line.textContent = err instanceof ApiError ? err.message : "The default notice could not be read.";
+          line.hidden = false;
+          return;
+        }
+        noticeLoading = false;
+        // Only while mounted.
+        if (!handle || !handle.node.isConnected) return;
+        const text = (data && typeof data.notice === "string") ? data.notice : "";
+        if (text === "") return;
+        defaultNotice = text;
+        // Prefill ONLY while nothing is stored and the user has not typed.
+        if (saved === "" && draft === "") {
+          draft = text;
+          input.value = text;
+        }
+        syncNote();
+      })();
+    }
+
+    function resetToDefault() {
+      if (defaultNotice === null) {
+        line.textContent = "The default notice is not available yet — try again in a moment.";
+        line.hidden = false;
+        loadNotice(); // retry
+        return;
+      }
+      draft = defaultNotice;
+      input.value = defaultNotice;
+      line.hidden = true;
+      syncNote();
+    }
+
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
+    const reset = button("Reset to default", "btn-outline");
+    reset.addEventListener("click", resetToDefault);
     const save = button("Save", "btn-outline");
     save.addEventListener("click", () => {
       if (tooLong()) {
@@ -622,9 +679,10 @@ export function createSandboxModals(page) {
     handle = openModal({
       title: "Global instructions",
       body: [note, restartNote, field, line],
-      actions: [cancel, save],
+      actions: [cancel, reset, save],
     });
     syncNote();
+    loadNotice();
   }
 
   /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ---------- */
