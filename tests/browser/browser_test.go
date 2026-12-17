@@ -898,12 +898,46 @@ func TestSandboxPageFlows(t *testing.T) {
 	restartNoteState := func() string {
 		return tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var n=Array.from(m.querySelectorAll('p.panel-note')).find(function(x){return norm(x.textContent).indexOf('This restarts the sandbox')===0;});if(!n)return 'NONOTE';return n.hidden?'HIDDEN':'VISIBLE';})()`)
 	}
+	lanToggleState := func() string {
+		return tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var l=Array.from(m.querySelectorAll('label.field')).find(function(x){var s=x.querySelector('.field-label');return s&&norm(s.textContent)==='Expose forwarded ports on the LAN';});if(!l)return 'NOTOGGLE';var b=l.querySelector('input[type=checkbox]');if(!b)return 'NOBOX';var w=Array.from(m.querySelectorAll('p.panel-note')).find(function(y){return norm(y.textContent).indexOf('LAN exposure means anyone')===0;});if(!w)return 'NOWARN';return (b.checked?'ON':'OFF')+' WARN:'+(w.hidden?'HIDDEN':'VISIBLE');})()`)
+	}
+	setLanToggle := func(on bool) string {
+		checked := "false"
+		if on {
+			checked = "true"
+		}
+		return tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var l=Array.from(m.querySelectorAll('label.field')).find(function(x){var s=x.querySelector('.field-label');return s&&norm(s.textContent)==='Expose forwarded ports on the LAN';});if(!l)return 'NOTOGGLE';var b=l.querySelector('input[type=checkbox]');b.checked=` + checked + `;b.dispatchEvent(new Event('change',{bubbles:true}));return 'OK';})()`)
+	}
 	tab.cardAction("Port forwarding", "Manage", "c-open-ports-modal")
-	tab.wantText("Forwarded ports are reachable only from this server.", "c-ports-note-loopback")
+	tab.wantText("The server itself can always reach the forwarded ports.", "c-ports-note-lan")
 	tab.wantText("The app inside the sandbox must listen on all interfaces (for example --host 0.0.0.0). A server bound only to the sandbox's own 127.0.0.1 is not reachable.", "c-ports-note-bind")
-	// Draft == saved on a live box: the restart note stays hidden.
+	// Fixture box: toggle off, warning hidden; draft == saved on a live box,
+	// so the restart note stays hidden.
+	if got := lanToggleState(); got != "OFF WARN:HIDDEN" {
+		t.Fatalf("ports modal LAN toggle initial state = %s, want OFF WARN:HIDDEN", got)
+	}
 	if got := restartNoteState(); got != "HIDDEN" {
 		t.Fatalf("ports modal restart note with an unchanged draft = %s, want HIDDEN (the PATCH bounces only on a real change)", got)
+	}
+	// Checking the toggle on a live box arms the note and shows the warning;
+	// unchecking disarms both again (the changed-only rule covers the toggle).
+	if got := setLanToggle(true); got != "OK" {
+		t.Fatalf("LAN toggle check = %s, want OK", got)
+	}
+	if got := lanToggleState(); got != "ON WARN:VISIBLE" {
+		t.Fatalf("ports modal LAN toggle after checking = %s, want ON WARN:VISIBLE", got)
+	}
+	if got := restartNoteState(); got != "VISIBLE" {
+		t.Fatalf("ports modal restart note after checking the LAN toggle on a live box = %s, want VISIBLE", got)
+	}
+	if got := setLanToggle(false); got != "OK" {
+		t.Fatalf("LAN toggle uncheck = %s, want OK", got)
+	}
+	if got := lanToggleState(); got != "OFF WARN:HIDDEN" {
+		t.Fatalf("ports modal LAN toggle after unchecking = %s, want OFF WARN:HIDDEN", got)
+	}
+	if got := restartNoteState(); got != "HIDDEN" {
+		t.Fatalf("ports modal restart note after unchecking the LAN toggle = %s, want HIDDEN", got)
 	}
 	// Add 3000: the chip lands and the note flips visible (live + differs).
 	tab.setField("Port", "3000")
@@ -941,58 +975,63 @@ func TestSandboxPageFlows(t *testing.T) {
 		t.Fatalf("Port forwarding card desc after Cancel = %q, want None (the Cancel persisted nothing)", got)
 	}
 
-	// Global instructions card + modal (WYSIWYG): the card says "Default
-	// notice" (this fixture box stores no instructions), and the modal opens
-	// PREFILLED with the appliance's standing notice — the textarea IS the
-	// instruction file (GET /api/server/notice serves it, never a browser
-	// copy). The draft walks WITHOUT saving: an instructions PATCH on this
-	// LIVE box would bounce it and derail the Add-ons web-off pin right
-	// after (same reasoning as the two pins above). The restart note is
-	// gated on live-AND-differs against the EFFECTIVE content, so the
-	// untouched prefill keeps it hidden; typing arms it; Reset to default
-	// restores the notice and disarms it again.
+	// Global instructions card + modal (fixed part locked): the card says
+	// "Standard notice" (this fixture box stores no editable text), and the
+	// modal shows the server-rendered FIXED part read-only (pre.notice-fixed,
+	// polled — it carries this box's mapping section) with an EMPTY textarea
+	// for the operator's own text. The draft walks WITHOUT saving: an
+	// instructions PATCH on this LIVE box would bounce it and derail the
+	// Add-ons web-off pin right after (same reasoning as the pins above).
+	// The restart note is gated on live-AND-differs against the SAVED
+	// editable text: untouched keeps it hidden; typing arms it; Reset to
+	// default clears and disarms.
 	instrCardDesc := func() string {
 		return tab.jsStr(`(function(){var c=all('.card.mgmt-card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='Global instructions';});if(!c)return 'NOCARD';var d=c.querySelector('.card-desc');return d?norm(d.textContent):'NODESC';})()`)
 	}
-	if got := instrCardDesc(); got != "Default notice" {
-		t.Fatalf("Global instructions card desc = %q, want Default notice (the fixture box stores no instructions)", got)
+	if got := instrCardDesc(); got != "Standard notice" {
+		t.Fatalf("Global instructions card desc = %q, want Standard notice (the fixture box stores no instructions)", got)
 	}
 	instrRestartNote := func() string {
 		return tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var n=Array.from(m.querySelectorAll('p.panel-note')).find(function(x){return norm(x.textContent).indexOf('This restarts the sandbox')===0;});if(!n)return 'NONOTE';return n.hidden?'HIDDEN':'VISIBLE';})()`)
 	}
 	instrTextarea := func(exprTail string) string {
-		return tab.jsStr(`(function(){var l=fieldNode('Instructions');if(!l)return 'NOFIELD';var t=l.querySelector('textarea');if(!t)return 'NOTEXTAREA';` + exprTail + `})()`)
+		return tab.jsStr(`(function(){var l=fieldNode('Your instructions');if(!l)return 'NOFIELD';var t=l.querySelector('textarea');if(!t)return 'NOTEXTAREA';` + exprTail + `})()`)
 	}
-	// prefillOK is concatenated INSIDE instrTextarea's IIFE (where `t` is
+	// emptyOK is concatenated INSIDE instrTextarea's IIFE (where `t` is
 	// bound): it must be the bare return statement, not its own function.
-	// The notice opens with its markdown heading — pin the real first line.
-	prefillOK := `return t.value.indexOf('# You are running inside an agent-sandbox VM')===0?'PREFILLED':'NO:'+t.value.slice(0,40);`
+	emptyOK := `return t.value===''?'EMPTY':'NONEMPTY:'+t.value.slice(0,40);`
+	fixedOK := `(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var p=m.querySelector('pre.notice-fixed');if(!p)return 'NOPRE';return p.textContent.indexOf('# You are running inside an agent-sandbox VM')===0?'FIXED':'NO:'+p.textContent.slice(0,40);})()`
 	tab.cardAction("Global instructions", "Manage", "c-open-instructions-modal")
-	tab.wantText("This is exactly what the agent receives at every boot.", "c-instructions-note")
-	// The prefill is a lazy fetch: poll until the notice text lands.
-	for prefillAt := time.Now().Add(10 * time.Second); ; {
-		if got := instrTextarea(prefillOK); got == "PREFILLED" {
+	tab.wantText("The agent receives the fixed part below at every boot, followed by your text.", "c-instructions-note")
+	// The textarea holds ONLY the operator's text: empty on this box — the
+	// fixed part is not in it and must not be edited away.
+	if got := instrTextarea(emptyOK); got != "EMPTY" {
+		t.Fatalf("instructions textarea on open = %s, want EMPTY (the fixed part is not in the textarea)", got)
+	}
+	// The fixed part is a lazy per-sandbox fetch: poll until it lands.
+	for fixedAt := time.Now().Add(10 * time.Second); ; {
+		if got := tab.jsStr(fixedOK); got == "FIXED" {
 			break
-		} else if time.Now().After(prefillAt) {
-			tab.shot("FAILED-c-instructions-prefill")
-			t.Fatalf("instructions modal prefill = %s, want the appliance notice (GET /api/server/notice)", got)
+		} else if time.Now().After(fixedAt) {
+			tab.shot("FAILED-c-instructions-fixed")
+			t.Fatalf("instructions modal fixed part = %s, want the server-rendered standing notice (GET /api/sandboxes/{id}/notice)", got)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	// Untouched prefill == the effective content: the restart note stays hidden.
+	// Untouched draft == saved: the restart note stays hidden.
 	if got := instrRestartNote(); got != "HIDDEN" {
-		t.Fatalf("instructions modal restart note with the untouched prefill = %s, want HIDDEN (the PATCH bounces only on a real change)", got)
+		t.Fatalf("instructions modal restart note with the untouched draft = %s, want HIDDEN (the PATCH bounces only on a real change)", got)
 	}
 	// Typing a changed text on the live box arms the restart note.
-	tab.setField("Instructions", "Always answer in haiku.")
+	tab.setField("Your instructions", "Always answer in haiku.")
 	if got := instrRestartNote(); got != "VISIBLE" {
 		t.Fatalf("instructions modal restart note after typing on a live box = %s, want VISIBLE", got)
 	}
-	// Reset to default: the textarea returns to the notice and the note
-	// disarms (the draft equals the effective content again).
+	// Reset to default: the textarea clears (back to the standard notice
+	// alone) and the note disarms.
 	tab.modalClick("Reset to default", "c-instructions-reset")
-	if got := instrTextarea(prefillOK); got != "PREFILLED" {
-		t.Fatalf("instructions textarea after Reset to default = %s, want the appliance notice", got)
+	if got := instrTextarea(emptyOK); got != "EMPTY" {
+		t.Fatalf("instructions textarea after Reset to default = %s, want EMPTY", got)
 	}
 	if got := instrRestartNote(); got != "HIDDEN" {
 		t.Fatalf("instructions modal restart note after Reset to default = %s, want HIDDEN", got)
@@ -1009,8 +1048,8 @@ func TestSandboxPageFlows(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if got := instrCardDesc(); got != "Default notice" {
-		t.Fatalf("Global instructions card desc after Cancel = %q, want Default notice (the Cancel persisted nothing)", got)
+	if got := instrCardDesc(); got != "Standard notice" {
+		t.Fatalf("Global instructions card desc after Cancel = %q, want Standard notice (the Cancel persisted nothing)", got)
 	}
 
 	// Toggle web browse OFF in the Add-ons modal and SAVE: re-opening first

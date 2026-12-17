@@ -313,12 +313,21 @@ export function renderSandbox(ctx, params) {
       (data && Array.isArray(data.backups)) ? data.backups : []);
   }
 
+  // The FIXED part of the instruction file this box's agent receives —
+  // standing notice plus injected mapping section, server-rendered so the
+  // text never lives in the browser.
+  function getNotice() {
+    return apiFetch(base + "/notice").then((data) =>
+      (data && typeof data.notice === "string") ? data.notice : "");
+  }
+
   const modals = createSandboxModals({
     settings,
     isRunning,
     patch: patchSettings,
     runAction,
     getBackups,
+    getNotice,
   });
 
   /* ---------------------------- card anatomy ---------------------------- */
@@ -568,8 +577,10 @@ export function renderSandbox(ctx, params) {
     // never lives in the browser, so a future family change cannot make
     // this card lie.
     const fwd = (detail && detail.forwardPorts) || [];
+    const lanOn = (detail && detail.settings && detail.settings.forwards_lan === true) || false;
     const fwdDesc = fwd.length
-      ? fwd.map((f) => f.guest + " \u2192 localhost:" + f.host).join(" \u00b7 ")
+      ? fwd.map((f) => f.guest + " \u2192 localhost:" + f.host).join(" \u00b7 ") +
+        (lanOn ? " \u00b7 LAN" : "")
       : "None";
     cards.appendChild(mgmtCard({
       icon: "forward",
@@ -578,10 +589,10 @@ export function renderSandbox(ctx, params) {
       actions: [actionButton("Manage", () => modals.ports(), busy || !ready)],
     }).card);
 
-    // 3c · Global instructions — the exact instruction file both agents
-    // receive at every boot (settings.instructions; blank = the appliance's
-    // standing notice). The card only says whether custom text exists.
-    const instrDesc = (st.instructions || "") === "" ? "Default notice" : "Custom";
+    // 3c · Global instructions — the fixed part (standing notice + injected
+    // mapping) always installs; settings.instructions is only the operator's
+    // editable appendage, so the card says whether any exists.
+    const instrDesc = (st.instructions || "") === "" ? "Standard notice" : "Custom";
     cards.appendChild(mgmtCard({
       icon: "info",
       title: "Global instructions",

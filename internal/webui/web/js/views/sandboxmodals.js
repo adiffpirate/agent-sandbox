@@ -455,16 +455,31 @@ export function createSandboxModals(page) {
 
   function ports() {
     const draft = [...(page.settings().forwards || [])];
+    // The LAN toggle governs the whole list: on, the server binds every
+    // interface and any device on the network can reach the ports.
+    let lan = page.settings().forwards_lan === true;
     const note = el("p", "panel-note",
-      "Forwarded ports are reachable only from this server.");
+      "The server itself can always reach the forwarded ports. The toggle below decides whether every other device on your network can reach them too.");
     const bindNote = el("p", "panel-note",
       "The app inside the sandbox must listen on all interfaces (for example --host 0.0.0.0). A server bound only to the sandbox's own 127.0.0.1 is not reachable.");
+    const lanWarn = el("p", "panel-note",
+      "LAN exposure means anyone on your network can reach these ports — a forwarded app carries its own protection, not the panel's.");
+    lanWarn.hidden = !lan;
     const restartNote = el("p", "panel-note",
       "This restarts the sandbox to apply the change.");
     restartNote.hidden = true;
     const line = errorLine();
     const bodyBox = el("div");
     let handle = null;
+
+    // The toggle row: a labelled checkbox (the harness's fieldNode matches
+    // label.field + .field-label, same anatomy as every other field).
+    const lanRow = el("label", "field");
+    const lanBox = document.createElement("input");
+    lanBox.type = "checkbox";
+    lanBox.checked = lan;
+    lanRow.appendChild(lanBox);
+    lanRow.appendChild(el("span", "field-label", "Expose forwarded ports on the LAN"));
 
     // The persistent input row: a labelled number field + Add, the
     // sitesEditor anatomy (label.field + .field-label is what the browser
@@ -488,9 +503,16 @@ export function createSandboxModals(page) {
     row.appendChild(add);
 
     const savedList = () => page.settings().forwards || [];
+    const savedLan = () => page.settings().forwards_lan === true;
+    lanBox.addEventListener("change", () => {
+      lan = lanBox.checked;
+      lanWarn.hidden = !lan;
+      redraw();
+    });
     function differs() {
       const saved = savedList();
-      return saved.length !== draft.length || saved.some((v, i) => v !== draft[i]);
+      return saved.length !== draft.length || saved.some((v, i) => v !== draft[i]) ||
+        lan !== savedLan();
     }
     function refuse(message) {
       line.textContent = message;
@@ -556,56 +578,56 @@ export function createSandboxModals(page) {
     const save = button("Save", "btn-outline");
     save.addEventListener("click", () => {
       save.disabled = true;
-      page.patch({ forwards: draft }, handle, line, save);
+      page.patch({ forwards: draft, forwardsLAN: lan }, handle, line, save);
     });
     handle = openModal({
       title: "Port forwarding",
-      body: [note, bindNote, restartNote, bodyBox, line],
+      body: [note, bindNote, lanRow, lanWarn, restartNote, bodyBox, line],
       actions: [cancel, save],
     });
     redraw();
   }
 
-  /* ---- Card 3c: Global instructions (textarea over settings().instructions) ----
-     WYSIWYG: the textarea IS the instruction file — what the operator sees
-     is byte-for-byte what the agent receives at every boot
-     (guest.RenderNotice installs the stored text verbatim; blank installs the
-     appliance's standing notice, served by GET /api/server/notice so the text
-     is never copied into the browser). Opening prefills the effective
-     content; "Reset to default" restores the notice. The restart note follows
-     the changed-only rule against the EFFECTIVE saved content (the stored
-     text, or the notice when nothing is stored). The client cap mirrors the
-     route's (server stays authoritative); DOM through el()/textContent only. */
+  /* ---- Card 3c: Global instructions (fixed part read-only + editable text) ----
+     One file, two surfaces: the FIXED part (the standing notice plus the
+     injected forward-mapping section) is server-rendered per sandbox at every
+     boot and shown here read-only — the operator must not be able to edit
+     away the injected content. The textarea holds ONLY the operator's
+     editable part, appended verbatim under a fixed heading; blank = the
+     standard notice alone. "Reset to default" clears the editable part
+     (draft-only, like every verb). The restart note follows the changed-only
+     rule against the SAVED editable text. The client cap mirrors the route's
+     (server stays authoritative); DOM through el()/textContent only. */
   function instructions() {
     const saved = page.settings().instructions || "";
     let draft = saved;
     let handle = null;
-    let defaultNotice = null; // lazy: GET /api/server/notice
-    let noticeLoading = false;
     const note = el("p", "panel-note",
-      "This is exactly what the agent receives at every boot. Blank installs the appliance's standing notice — the agent is told it runs inside a sandbox VM and that configuration changes are yours to make in the panel.");
+      "The agent receives the fixed part below at every boot, followed by your text. Your text is appended verbatim; leave it blank for the standard notice alone.");
     const restartNote = el("p", "panel-note",
       "This restarts the sandbox to apply the change.");
     const line = errorLine();
+
+    const fixedField = el("div", "field");
+    fixedField.appendChild(el("span", "field-label", "What the agent always receives (fixed)"));
+    const fixed = el("pre", "notice-fixed");
+    fixed.textContent = "Reading the fixed notice…";
+    fixedField.appendChild(fixed);
+
     const field = el("label", "field");
-    field.appendChild(el("span", "field-label", "Instructions"));
+    field.appendChild(el("span", "field-label", "Your instructions"));
     const input = document.createElement("textarea");
-    input.rows = 10;
+    input.rows = 8;
     input.autocomplete = "off";
     input.value = saved;
+    input.placeholder = "Blank = the standard notice alone.";
     field.appendChild(input);
 
     function tooLong() {
       return draft.length > maxInstructions;
     }
-    // The effective saved content: the stored text, or the appliance notice
-    // when nothing is stored. Before the notice arrives it is the stored
-    // text ("" when none) — the note's gating sharpens once the text lands.
-    function effectiveSaved() {
-      return saved !== "" ? saved : (defaultNotice || "");
-    }
     function syncNote() {
-      restartNote.hidden = !(page.isRunning() && draft !== effectiveSaved());
+      restartNote.hidden = !(page.isRunning() && draft !== saved);
     }
     input.addEventListener("input", () => {
       draft = input.value;
@@ -618,54 +640,26 @@ export function createSandboxModals(page) {
       syncNote();
     });
 
-    // The lazy default-notice fetch: the prefill (when nothing is stored)
-    // and the Reset button both need it. A failed fetch never blocks
-    // editing — it withholds the prefill and the reset, with an honest line.
-    function loadNotice() {
-      if (defaultNotice !== null || noticeLoading) return;
-      noticeLoading = true;
-      (async () => {
-        let data;
-        try {
-          data = await apiFetch("/api/server/notice");
-        } catch (err) {
-          noticeLoading = false;
-          line.textContent = err instanceof ApiError ? err.message : "The default notice could not be read.";
-          line.hidden = false;
-          return;
-        }
-        noticeLoading = false;
-        // Only while mounted.
-        if (!handle || !handle.node.isConnected) return;
-        const text = (data && typeof data.notice === "string") ? data.notice : "";
-        if (text === "") return;
-        defaultNotice = text;
-        // Prefill ONLY while nothing is stored and the user has not typed.
-        if (saved === "" && draft === "") {
-          draft = text;
-          input.value = text;
-        }
-        syncNote();
-      })();
-    }
-
-    function resetToDefault() {
-      if (defaultNotice === null) {
-        line.textContent = "The default notice is not available yet — try again in a moment.";
-        line.hidden = false;
-        loadNotice(); // retry
-        return;
-      }
-      draft = defaultNotice;
-      input.value = defaultNotice;
-      line.hidden = true;
-      syncNote();
-    }
+    // The fixed part is server-rendered per sandbox (it carries this box's
+    // mapping); a failed fetch withholds the display, never the editor.
+    const failFixed = () => {
+      if (!handle || !handle.node.isConnected) return;
+      fixed.textContent = "The fixed notice could not be read.";
+    };
+    page.getNotice().then((text) => {
+      if (!handle || !handle.node.isConnected) return;
+      fixed.textContent = text !== "" ? text : "The fixed notice could not be read.";
+    }).catch(failFixed);
 
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
     const reset = button("Reset to default", "btn-outline");
-    reset.addEventListener("click", resetToDefault);
+    reset.addEventListener("click", () => {
+      draft = "";
+      input.value = "";
+      line.hidden = true;
+      syncNote();
+    });
     const save = button("Save", "btn-outline");
     save.addEventListener("click", () => {
       if (tooLong()) {
@@ -678,11 +672,10 @@ export function createSandboxModals(page) {
     });
     handle = openModal({
       title: "Global instructions",
-      body: [note, restartNote, field, line],
+      body: [note, restartNote, fixedField, field, line],
       actions: [cancel, reset, save],
     });
     syncNote();
-    loadNotice();
   }
 
   /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ---------- */
