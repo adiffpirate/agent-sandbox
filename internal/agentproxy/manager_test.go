@@ -614,6 +614,43 @@ func TestManagerCloseRemovesAll(t *testing.T) {
 	m.Close() // idempotent
 }
 
+// TestManagerListenerHeaderTimeouts pins the pre-auth connection hygiene on
+// every manager listener: ReadHeaderTimeout bounds the Slowloris window on
+// the 0.0.0.0-bound agent port, because header parsing happens before the
+// session gate — the repo-wide 10s convention (daemon main, webpipe). The
+// companion assertion pins ReadTimeout/WriteTimeout at zero: those would cut
+// long agent turns and SSE streams (the §1.5 ResponseHeaderTimeout: 0
+// rationale) and must never be added. The pin fails on the zero value, so it
+// genuinely fails if the timeout is ever removed.
+func TestManagerListenerHeaderTimeouts(t *testing.T) {
+	pa := newPortAllocator(t)
+	web, vm := pa.pair()
+	startUpstream(t, vm, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+
+	m := testManager(t, pa, t.TempDir(), nil, nil)
+	defer m.Close()
+	sb := testSandbox("sb-timeout", agentOpenCode, web, vm)
+	if err := m.Add(sb); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	m.mu.Lock()
+	l := m.listeners[sb.ID]
+	m.mu.Unlock()
+	if l == nil {
+		t.Fatal("Add did not register the listener")
+	}
+	if got := l.srv.ReadHeaderTimeout; got != 10*time.Second {
+		t.Errorf("ReadHeaderTimeout = %v, want 10s (pre-auth Slowloris hygiene on a 0.0.0.0 listener)", got)
+	}
+	if l.srv.ReadTimeout != 0 || l.srv.WriteTimeout != 0 {
+		t.Errorf("ReadTimeout/WriteTimeout = %v/%v, want 0/0 (must not cut long agent turns or SSE)",
+			l.srv.ReadTimeout, l.srv.WriteTimeout)
+	}
+}
+
 // TestManagerSyncAddsRemovesAndReportsErrors pins the reconciliation: Sync
 // binds what is registered, removes what is not, reports per-sandbox errors
 // in the returned map while every other sandbox still binds, and never starts

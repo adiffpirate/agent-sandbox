@@ -91,9 +91,10 @@ func (m *Manager) Add(sb *sandbox.Sandbox) error {
 		return fmt.Errorf("agentproxy: sandbox %s already listens on :%d; refusing to move it to :%d",
 			sb.ID, port, sb.Ports.AgentWeb)
 	}
-	// The mutex is held across the bind on purpose: it is a single fast
-	// syscall that never re-enters the manager, and holding it is what
-	// keeps two concurrent Adds of the same ID from double-binding.
+	// The mutex is held across the bind and the handler construction on
+	// purpose: all of it is fast, non-blocking work that never re-enters
+	// the manager, and holding it is what keeps two concurrent Adds of the
+	// same ID from double-binding.
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", sb.Ports.AgentWeb))
 	if err != nil {
 		m.mu.Unlock()
@@ -115,10 +116,21 @@ func (m *Manager) Add(sb *sandbox.Sandbox) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &listener{
-		id:     sb.ID,
-		agent:  sb.Settings.Agent,
-		port:   sb.Ports.AgentWeb,
-		srv:    &http.Server{Handler: NewHandler(hcfg), BaseContext: func(net.Listener) context.Context { return ctx }},
+		id:    sb.ID,
+		agent: sb.Settings.Agent,
+		port:  sb.Ports.AgentWeb,
+		srv: &http.Server{
+			Handler:     NewHandler(hcfg),
+			BaseContext: func(net.Listener) context.Context { return ctx },
+			// Pre-auth hygiene: this listener binds 0.0.0.0 and parses
+			// request headers before the session gate, so a capped header
+			// read bounds the Slowloris window (the repo-wide 10s
+			// convention — daemon main, webpipe). ReadTimeout and
+			// WriteTimeout deliberately stay zero: they would cut long
+			// agent turns and SSE streams (§1.5's ResponseHeaderTimeout: 0
+			// rationale). Pinned by TestManagerListenerHeaderTimeouts.
+			ReadHeaderTimeout: 10 * time.Second,
+		},
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
