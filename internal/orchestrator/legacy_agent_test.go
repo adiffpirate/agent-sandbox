@@ -362,24 +362,61 @@ func TestRetireLegacyAgentFrontendsSkipsNonLegacyConfig(t *testing.T) {
 	}
 }
 
-// TestRetireLegacyAgentFrontendsSkipsStoppedAndUnreadable: a sandbox with no
-// haproxy pidfile (VM stopped) and a live haproxy with a MISSING config are
-// both untouched — no stop, no start, no error.
-func TestRetireLegacyAgentFrontendsSkipsStoppedAndUnreadable(t *testing.T) {
+// TestRetireLegacyAgentFrontendsSkipsStoppedVM: a sandbox with no haproxy
+// pidfile (VM stopped) is untouched — its legacy conf on disk is left alone
+// (nothing live to retire; the next boot overwrites it), no stop, no start,
+// no error.
+func TestRetireLegacyAgentFrontendsSkipsStoppedVM(t *testing.T) {
 	dir := t.TempDir()
 	reg, err := sandbox.Open(dir)
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	// A: legacy conf on disk, NO pidfile at all (stopped VM).
 	sbA := seedRetireSandbox(t, reg, "stopped", retirePorts(t))
 	pA := seedLegacyInstance(t, dir, sbA, 0)
-	// B: live fake haproxy, but no haproxy.conf to inspect.
+
+	startCalls := 0
+	oldStart := startHAProxy
+	t.Cleanup(func() { startHAProxy = oldStart })
+	startHAProxy = func(sandbox.Paths, sandbox.Ports, string, []int, func(string)) error {
+		startCalls++
+		return nil
+	}
+
+	migrated, errs := RetireLegacyAgentFrontends(reg, dir, &config.ServerConfig{}, func(string) {})
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors for a stopped sandbox: %v", errs)
+	}
+	if len(migrated) != 0 {
+		t.Errorf("migrated = %v, want none", migrated)
+	}
+	if startCalls != 0 {
+		t.Error("a stop/start was attempted without a live legacy haproxy")
+	}
+	data, err := os.ReadFile(pA.HAProxyConf)
+	if err != nil || !strings.Contains(string(data), "agent_in") {
+		t.Errorf("stopped sandbox's legacy conf was disturbed (err %v)", err)
+	}
+}
+
+// TestRetireLegacyAgentFrontendsFailsClosedOnUnreadableLiveConfig: a LIVE
+// haproxy whose haproxy.conf is missing/unreadable cannot be proven
+// frontend-free — it could still be publishing the raw AgentWeb port. The
+// retirement must fail closed for that sandbox (one error keyed by its ID,
+// so run() exits nonzero before Sync/serve) and must NOT touch the process:
+// no kill, no restart.
+func TestRetireLegacyAgentFrontendsFailsClosedOnUnreadableLiveConfig(t *testing.T) {
+	dir := t.TempDir()
+	reg, err := sandbox.Open(dir)
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
 	sbB := seedRetireSandbox(t, reg, "noshape", retirePorts(t))
 	pB := sandbox.PathsFor(dir, sbB.ID)
 	if err := os.MkdirAll(pB.Dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Live fake haproxy with a pidfile but NO haproxy.conf to inspect.
 	pidB := startFakeHAProxy(t, filepath.Join(dir, "fake"), false)
 	if err := os.WriteFile(pB.HAProxyPID, []byte(strconv.Itoa(pidB)+"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -394,24 +431,26 @@ func TestRetireLegacyAgentFrontendsSkipsStoppedAndUnreadable(t *testing.T) {
 	}
 
 	migrated, errs := RetireLegacyAgentFrontends(reg, dir, &config.ServerConfig{}, func(string) {})
-	if len(errs) != 0 {
-		t.Fatalf("unexpected errors: %v", errs)
-	}
 	if len(migrated) != 0 {
-		t.Errorf("migrated = %v, want none", migrated)
+		t.Errorf("migrated = %v, want none for an unverifiable sandbox", migrated)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errs = %v, want exactly one error for %s", errs, sbB.ID)
+	}
+	if errs[sbB.ID] == nil {
+		t.Fatalf("no error keyed by %s", sbB.ID)
 	}
 	if startCalls != 0 {
-		t.Error("a stop/start was attempted without a live legacy haproxy")
+		t.Error("a restart was attempted for an unverifiable live haproxy")
 	}
-	// A's legacy file is untouched (nothing live to retire; the next boot
-	// overwrites it), B's process is untouched.
-	data, err := os.ReadFile(pA.HAProxyConf)
-	if err != nil || !strings.Contains(string(data), "agent_in") {
-		t.Errorf("stopped sandbox's legacy conf was disturbed (err %v)", err)
-	}
+	// The process is left untouched (it may still hold the raw port; the
+	// daemon must exit nonzero instead of serving alongside it).
 	time.Sleep(100 * time.Millisecond)
 	if !procLive(pidB) {
 		t.Error("the live haproxy with a missing config was stopped")
+	}
+	if _, err := os.Stat(pB.HAProxyPID); err != nil {
+		t.Errorf("the live sandbox's pidfile was disturbed: %v", err)
 	}
 }
 

@@ -49,7 +49,9 @@ var (
 // (agent_in / agent_out / a bind on the AgentWeb port), it stops that haproxy
 // (SIGTERM -> wait -> SIGKILL, confirmed gone via /proc) and restarts haproxy
 // LLM-only with the current config — the same haproxyConfigFor the boot path
-// uses, so the two can never drift. Returns the IDs migrated and a map of
+// uses, so the two can never drift. A live haproxy whose config cannot be read
+// is also an error: it cannot be proven frontend-free, so the daemon must not
+// serve alongside a possible raw bypass. Returns the IDs migrated and a map of
 // per-sandbox errors. A stopped legacy process is never restarted with its
 // old config; errors must make daemon startup fail closed (nonzero exit)
 // rather than serve with a raw legacy bypass alive.
@@ -71,9 +73,12 @@ func RetireLegacyAgentFrontends(reg *sandbox.Registry, stateDir string, cfg *con
 		}
 		conf, readErr := os.ReadFile(p.HAProxyConf)
 		if readErr != nil {
-			// No config to inspect: a missing or unreadable file tells us
-			// nothing about what the process was started with, so it is left
-			// alone (the next boot overwrites the file anyway).
+			// A LIVE haproxy whose config cannot be read cannot be proven
+			// frontend-free — it could still be publishing the raw AgentWeb
+			// port. Fail closed for this sandbox (run() then exits nonzero
+			// before Sync/serve) instead of serving alongside a possible raw
+			// bypass; the process itself is left untouched.
+			errs[sb.ID] = errors.New("live haproxy config could not be read; the sandbox may still publish the raw agent port, so it must be stopped and inspected: " + readErr.Error())
 			continue
 		}
 		if !legacyAgentFrontend(string(conf), sb.Ports) {
