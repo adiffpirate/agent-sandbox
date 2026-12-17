@@ -1,0 +1,318 @@
+/* shell.js — the Homebase shell chrome (Task 3.1, plan §1.8).
+
+   Owns everything around <main id="view">: the sidebar (brand, primary nav,
+   the current-sandbox context slot, the server-status digest, the account
+   area, the theme toggle), the topbar (mobile drawer toggle, contextual
+   title, command-palette trigger, the one primary "New sandbox" action),
+   the drawer mechanics (ONE <aside id="sidebar"> that becomes an off-canvas
+   drawer on phones and an overlay drawer in the assistant route — never a
+   second sidebar DOM), the backdrop, focus handling, and the auth-aware
+   mode switch the CSS reads via #app[data-shell] / #app[data-authed].
+
+   Mode contract:
+   - data-shell="panel" (default) | "assistant" — Task 3.2 sets assistant
+     for #/s/<id>/assistant; the CSS/JS here are already built for it.
+   - data-authed="true"/"false" — guest chrome is minimal (wordmark + theme
+     toggle only); the drawer REFUSES to open for guests: a link that goes
+     nowhere is a fake affordance (spec decision).
+   - The sidebar is inert + aria-hidden whenever it is not effectively
+     visible (phone drawer closed, assistant route with the drawer closed),
+     so keyboard focus and assistive tech never land in hidden chrome.
+
+   House rules (AGENTS.md): the DOM is built only through
+   createElement/textContent/classList/attribute setters — no HTML-string
+   injection anywhere; no fetches, no external URLs (air-gap rule). */
+
+import { el, clear } from "/js/ui.js";
+
+/* The drawer exists only when the sidebar is NOT static chrome: a phone
+   viewport or the assistant route. Keep this in lockstep with the CSS
+   breakpoint (@media max-width: 899px). */
+const MOBILE_MQ = "(max-width: 899px)";
+
+let drawerOpen = false;
+let modeAuthed = false;
+let modeAssistant = false;
+let paletteHandler = null;
+let shellInitialized = false;
+let drawerOpener = null;
+
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function isMobileViewport() {
+  return typeof window.matchMedia === "function" && window.matchMedia(MOBILE_MQ).matches;
+}
+
+/* True when the sidebar is real chrome the user can see and tab into:
+   desktop panel (always), or either drawer mode while it is open. */
+function sidebarEffectivelyVisible() {
+  if (modeAssistant) return drawerOpen;
+  return !isMobileViewport();
+}
+
+function focusablesInSidebar() {
+  const sidebar = byId("sidebar");
+  if (!sidebar) return [];
+  return Array.from(
+    sidebar.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), ' +
+      'select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((node) => !node.hidden && node.offsetParent !== null);
+}
+
+/* Every drawer control announces the same state: the topbar toggle today,
+   the assistant pill (Task 3.2) once it exists — both carry
+   aria-controls="sidebar". */
+function syncToggleStates() {
+  const expanded = drawerOpen && modeAuthed ? "true" : "false";
+  for (const node of document.querySelectorAll('[aria-controls="sidebar"]')) {
+    node.setAttribute("aria-expanded", expanded);
+  }
+}
+
+function syncSidebarAccessibility() {
+  const sidebar = byId("sidebar");
+  if (!sidebar) return;
+  if (sidebarEffectivelyVisible()) {
+    sidebar.removeAttribute("inert");
+    sidebar.removeAttribute("aria-hidden");
+  } else {
+    sidebar.setAttribute("inert", "");
+    sidebar.setAttribute("aria-hidden", "true");
+  }
+}
+
+/* Never leave keyboard focus inside hidden or inert chrome: move it to the
+   visible drawer toggle when there is one, else release it to the body. */
+function evacuateFocus() {
+  const sidebar = byId("sidebar");
+  if (!sidebar || sidebarEffectivelyVisible()) return;
+  const active = document.activeElement;
+  if (!active || !sidebar.contains(active)) return;
+  const toggle = byId("sidebar-toggle");
+  if (toggle && toggle.offsetParent !== null) {
+    toggle.focus();
+    return;
+  }
+  if (typeof active.blur === "function") active.blur();
+}
+
+/* ------------------------------- drawer --------------------------------- */
+/* setDrawerOpen is the single state transition. It refuses opening for
+   guests (no fake affordances), toggles .drawer-open on BOTH #app (drives
+   the backdrop and, on phones, the sidebar slide) and #sidebar (drives the
+   sidebar's own overlay state), shows/hides the backdrop, syncs inert /
+   aria-hidden / aria-expanded, and manages focus: into the drawer's first
+   focusable control on open, back to the opener on close (the opener must
+   still be connected and visible — a 401 swap may have removed it). */
+export function setDrawerOpen(open) {
+  const app = byId("app");
+  const sidebar = byId("sidebar");
+  const backdrop = byId("home-drawer-backdrop");
+  if (!app || !sidebar) return;
+  open = Boolean(open);
+  if (open && !modeAuthed) return; // guests never get the drawer
+  if (open === drawerOpen) {
+    // Still resync: the viewport or mode may have changed underneath us.
+    syncSidebarAccessibility();
+    syncToggleStates();
+    return;
+  }
+  drawerOpen = open;
+  app.classList.toggle("drawer-open", open);
+  sidebar.classList.toggle("drawer-open", open);
+  if (backdrop) {
+    // The backdrop only exists where the drawer overlays content: a phone
+    // viewport or the assistant route. Desktop panel never needs it.
+    const overlayDrawer = modeAssistant || isMobileViewport();
+    if (open && overlayDrawer) backdrop.removeAttribute("hidden");
+    else backdrop.setAttribute("hidden", "");
+  }
+  syncSidebarAccessibility();
+  syncToggleStates();
+  if (open) {
+    const active = document.activeElement;
+    drawerOpener =
+      active && active !== document.body && typeof active.focus === "function" ? active : null;
+    const first = focusablesInSidebar()[0];
+    if (first) first.focus();
+    return;
+  }
+  evacuateFocus();
+  const opener = drawerOpener;
+  drawerOpener = null;
+  if (opener && opener.isConnected && opener.offsetParent !== null && typeof opener.focus === "function") {
+    opener.focus();
+  }
+}
+
+export function isDrawerOpen() {
+  return drawerOpen;
+}
+
+export function toggleDrawer() {
+  setDrawerOpen(!drawerOpen);
+}
+
+export function closeDrawer() {
+  setDrawerOpen(false);
+}
+
+/* ---------------------------- shell mode -------------------------------- */
+/* setShellMode is the auth/assistant switch the router calls at every chrome
+   update point. data-authed="false" collapses the chrome to the guest
+   minimum (CSS); a mode transition always dismisses an open drawer first —
+   a 401 swap or an assistant entry must never leave drawer chrome floating
+   over the new mode. */
+export function setShellMode({ authed, assistant } = {}) {
+  const app = byId("app");
+  if (!app) return;
+  const nextAuthed = Boolean(authed);
+  const nextAssistant = Boolean(assistant);
+  const modeChanged = nextAuthed !== modeAuthed || nextAssistant !== modeAssistant;
+  modeAuthed = nextAuthed;
+  modeAssistant = nextAssistant;
+  app.dataset.shell = modeAssistant ? "assistant" : "panel";
+  app.dataset.authed = modeAuthed ? "true" : "false";
+  if (modeChanged && drawerOpen) setDrawerOpen(false);
+  syncSidebarAccessibility();
+  syncToggleStates();
+  evacuateFocus();
+}
+
+/* ------------------------------ init ------------------------------------ */
+/* initShell wires the one-time listeners. Idempotent: a second call updates
+   the palette handler but never double-wires. No external fetches; DOM via
+   the existing elements only. */
+export function initShell({ onPalette } = {}) {
+  if (typeof onPalette === "function") paletteHandler = onPalette;
+  if (shellInitialized) return;
+
+  const toggle = byId("sidebar-toggle");
+  if (toggle) toggle.addEventListener("click", () => toggleDrawer());
+
+  const backdrop = byId("home-drawer-backdrop");
+  if (backdrop) backdrop.addEventListener("click", () => setDrawerOpen(false));
+
+  const trigger = byId("command-trigger");
+  if (trigger) {
+    trigger.addEventListener("click", () => {
+      // Guests have no palette (and no trigger visible); Task 3.4 wires the
+      // real palette — until then this is the documented no-op seam.
+      if (modeAuthed && typeof paletteHandler === "function") paletteHandler();
+    });
+    // The keyboard hint is platform truth: Macs get the command glyph,
+    // everyone else gets Ctrl. The label text itself is a copy contract.
+    const kbd = trigger.querySelector("kbd");
+    if (kbd) {
+      const nav = typeof navigator !== "undefined" ? navigator : null;
+      const platform = (nav && (nav.platform || nav.userAgent)) || "";
+      const isMac = /Mac|iP(hone|ad|od)/.test(platform);
+      kbd.textContent = isMac ? "\u2318K" : "Ctrl K";
+    }
+  }
+
+  // Escape closes an open drawer (focus returns to the opener).
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && drawerOpen) setDrawerOpen(false);
+  });
+
+  // Clicking any link inside the sidebar (nav, wordmark, the context slot)
+  // closes the drawer so the route change restores the shell.
+  const sidebar = byId("sidebar");
+  if (sidebar) {
+    sidebar.addEventListener("click", (event) => {
+      if (!drawerOpen) return;
+      const target = event.target;
+      if (target && typeof target.closest === "function" && target.closest("a[href]")) {
+        setDrawerOpen(false);
+      }
+    });
+  }
+
+  // Viewport changes resync the sidebar's effective visibility: below 900px
+  // it is a closed drawer; at or above it is static chrome. A drawer that
+  // was open on a phone does not survive a resize to desktop.
+  if (typeof window.matchMedia === "function") {
+    const mq = window.matchMedia(MOBILE_MQ);
+    const onViewportChange = () => {
+      if (!modeAssistant && !isMobileViewport() && drawerOpen) setDrawerOpen(false);
+      syncSidebarAccessibility();
+      syncToggleStates();
+      evacuateFocus();
+    };
+    onViewportChange();
+    if (typeof mq.addEventListener === "function") mq.addEventListener("change", onViewportChange);
+    else if (typeof mq.addListener === "function") mq.addListener(onViewportChange);
+  }
+
+  shellInitialized = true;
+}
+
+/* ------------------------------ nav state ------------------------------- */
+/* Mark the nav link for the current destination. Sandbox pages (#/s/…)
+   belong to "Sandboxes"; #/server is "Settings". (Create is not a route —
+   it is the overlay over the current page — so it lights no nav link.) */
+export function setActiveNav(hash) {
+  const h = hash || (typeof location !== "undefined" && location.hash) || "#/";
+  const nav = byId("sidebar-nav");
+  if (!nav) return;
+  for (const link of nav.querySelectorAll(".nav-link")) {
+    const href = link.getAttribute("href");
+    let active = false;
+    if (href === "#/") active = h === "#/" || h.indexOf("#/s/") === 0;
+    else if (href === "#/server") active = h === "#/server";
+    link.classList.toggle("is-active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+/* ---------------------------- status digest ----------------------------- */
+/* "● ready — N sandboxes" (the digest the header carried before the shell
+   redesign). The dot and count only show once a session made
+   GET /api/state readable; null clears. aria-live="polite" lives on the
+   element itself (index.html). */
+export function setStatus(state) {
+  const span = byId("server-status");
+  if (!span) return;
+  clear(span);
+  if (!state) return;
+  const dot = el("span", "status-dot is-live");
+  const count = state.sandboxes ? state.sandboxes.length : 0;
+  span.appendChild(dot);
+  span.appendChild(document.createTextNode(" ready \u2014 " + count + (count === 1 ? " sandbox" : " sandboxes")));
+}
+
+/* --------------------------- context title ------------------------------ */
+/* The topbar's contextual heading: "Sandboxes", "Settings", or the current
+   sandbox's name. Empty input falls back to the brand. */
+export function setContextTitle(title) {
+  const node = byId("context-title");
+  if (!node) return;
+  const text = title == null ? "" : String(title).trim();
+  node.textContent = text || "Homebase";
+}
+
+/* --------------------------- sidebar context ---------------------------- */
+/* The "Current sandbox" slot: while inside a sandbox route it shows the
+   sandbox's name as a link back to its page (#/s/<id>); anywhere else it
+   is hidden and empty. Built with el()/textContent only — the name is a
+   server string and must never reach markup. */
+export function setSidebarContext(sandbox) {
+  const node = byId("sidebar-context");
+  if (!node) return;
+  clear(node);
+  if (!sandbox || !sandbox.id) {
+    node.hidden = true;
+    return;
+  }
+  node.appendChild(el("span", "sidebar-context-label", "Current sandbox"));
+  const link = el("a", "sidebar-context-link", sandbox.name || "Sandbox");
+  link.setAttribute("href", "#/s/" + encodeURIComponent(sandbox.id));
+  node.appendChild(link);
+  node.hidden = false;
+}

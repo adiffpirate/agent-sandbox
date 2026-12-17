@@ -22,8 +22,12 @@ func contentTypeHas(t *testing.T, rec *httptest.ResponseRecorder, target, want s
 	}
 }
 
+// The brand is Homebase (Task 3.1 shell redesign): the wordmark, the
+// document title, and every shell copy say so. The sign-in screen's
+// "This is the home-server panel." sentence is a separate copy contract
+// (js/views/signin.js) and is NOT changed by the shell rename.
 func hasWordmark(body string) bool {
-	return strings.Contains(body, "home-server")
+	return strings.Contains(body, "Homebase")
 }
 
 // The embedded shell must arrive in the binary, not on disk at runtime: the
@@ -36,7 +40,10 @@ func TestRootServesEmbeddedShell(t *testing.T) {
 	contentTypeHas(t, rec, "/", "text/html")
 	body := rec.Body.String()
 	if !hasWordmark(body) {
-		t.Errorf("GET /: body lacks the home-server wordmark: %q", body)
+		t.Errorf("GET /: body lacks the Homebase wordmark: %q", body)
+	}
+	if !strings.Contains(body, "<title>Homebase</title>") {
+		t.Errorf("GET /: body lacks the Homebase document title: %q", body)
 	}
 	if !strings.Contains(body, `<main id="view">`) {
 		t.Errorf("GET /: body lacks the <main id=\"view\"> shell: %q", body)
@@ -67,6 +74,7 @@ func TestAppAssetsServeWithTheirTypes(t *testing.T) {
 	wants := map[string]string{
 		"/css/app.css":               "text/css",
 		"/js/app.js":                 "text/javascript",
+		"/js/shell.js":               "text/javascript",
 		"/js/api.js":                 "text/javascript",
 		"/js/ui.js":                  "text/javascript",
 		"/js/controls.js":            "text/javascript",

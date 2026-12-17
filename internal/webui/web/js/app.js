@@ -1,4 +1,4 @@
-/* app.js — panel shell: theme, header, hash router, boot (Plan C Tasks 2-3).
+/* app.js — panel shell: theme, hash router, boot (Plan C Tasks 2-3).
 
    What is real here: the shell, the theme toggle, the api.js client, the
    hash router, sign-in (js/views/signin.js), the first-run setup screen
@@ -9,6 +9,13 @@
    rebuild dialog and Docker manager (js/views/server.js).
    What is NOT here yet, by plan: the About card's update check (Task 8
    wires the update engine to the placeholder that page shows today).
+
+   The chrome AROUND the views (sidebar, topbar, drawer, status digest,
+   contextual title, auth-aware guest mode) lives in js/shell.js (Homebase
+   shell, Task 3.1); this file drives it at the same points where it used
+   to poke the header directly: setShellMode where setChromeAuthed was,
+   setActiveNav where updateActiveNav was, setStatus/setContextTitle/
+   setSidebarContext at the chrome update points below.
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
@@ -46,6 +53,15 @@
 
 import { getState, ApiError } from "/js/api.js";
 import { el, svgIcon, clear, openOverlay } from "/js/ui.js";
+import {
+  initShell,
+  setShellMode,
+  setActiveNav,
+  setStatus,
+  setContextTitle,
+  setSidebarContext,
+  closeDrawer,
+} from "/js/shell.js";
 import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
@@ -108,50 +124,16 @@ function initTheme() {
   });
 }
 
-/* --------------------------- header status ----------------------------- */
-/* "● ready — N sandboxes" (mockup digest, This-server header). The dot and
-   count only show once a session made GET /api/state readable. */
-
-function setStatus(state) {
-  const span = document.getElementById("server-status");
-  if (!span) return;
-  clear(span);
-  if (!state) return;
-  const dot = el("span", "status-dot is-live");
-  const count = state.sandboxes ? state.sandboxes.length : 0;
-  span.appendChild(dot);
-  span.appendChild(document.createTextNode(" ready \u2014 " + count + (count === 1 ? " sandbox" : " sandboxes")));
-}
-
-/* --------------------------- chrome visibility -------------------------- */
-/* The nav and the primary "New sandbox" action are real affordances only for
-   a signed-in visitor. For a guest (sign-in / first-run) — and while the
-   daemon is unreachable — they are HIDDEN, not merely inert: a link that goes
-   nowhere is a fake affordance (spec decision). The wordmark and the theme
-   toggle stay for everyone. */
-function setChromeAuthed(authed) {
-  const nav = document.getElementById("topnav");
-  const newBtn = document.getElementById("new-sandbox");
-  if (nav) nav.style.display = authed ? "" : "none";
-  if (newBtn) newBtn.style.display = authed ? "" : "none";
-}
-
-/* Mark the nav link for the current destination. Sandbox pages (#/s/…) belong
-   to "Sandboxes"; #/server is "Settings". (Create is no longer a route — it is
-   the overlay over the current page — so it lights no nav link of its own.) */
-function updateActiveNav() {
-  const hash = location.hash || "#/";
-  const links = document.querySelectorAll("#topnav .nav-link");
-  for (const link of links) {
-    const href = link.getAttribute("href");
-    let active = false;
-    if (href === "#/") active = hash === "#/" || hash.indexOf("#/s/") === 0;
-    else if (href === "#/server") active = hash === "#/server";
-    link.classList.toggle("is-active", active);
-    if (active) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
-  }
-}
+/* --------------------------- chrome ownership --------------------------- */
+/* The header status digest ("● ready — N sandboxes"), the auth-aware chrome
+   hiding, and the active-nav marking moved into js/shell.js (Homebase shell,
+   Task 3.1): setStatus, setShellMode, setActiveNav, setContextTitle,
+   setSidebarContext. This file only decides WHEN they run — the same points
+   as before (ctx.setState, renderRoute, renderUnreachable, the 401 swap).
+   The guest rule is unchanged: nav + primary action are real affordances
+   only for a signed-in visitor; for a guest they are HIDDEN, not merely
+   inert (a link that goes nowhere is a fake affordance — spec decision).
+   The wordmark and the theme toggle stay for everyone. */
 
 /* ------------------------------- session ------------------------------- */
 /* null: not fetched yet; false: no session (401); object: the GET /api/state
@@ -265,8 +247,29 @@ function currentHash() {
   return ROUTES[hash] ? hash : "#/";
 }
 
+/* The topbar's contextual heading for a route: the sandbox's name inside a
+   sandbox route (the honest "Sandbox" fallback until/unless state resolves
+   the name), "Settings" on the server page, "Sandboxes" otherwise. */
+function contextTitleFor(route, params) {
+  if (params && params.id) {
+    const sb = sandboxInState(params.id);
+    return sb && sb.name ? sb.name : "Sandbox";
+  }
+  if (route === ROUTES["#/server"]) return "Settings";
+  return "Sandboxes";
+}
+
+function sandboxInState(id) {
+  const list = ctx.state && ctx.state.sandboxes ? ctx.state.sandboxes : [];
+  for (const sb of list) {
+    if (sb.id === id) return sb;
+  }
+  return null;
+}
+
 function renderRoute() {
   cleanupView();
+  closeDrawer(); // a route change always dismisses an open drawer
   if (unreachableError) {
     // Sticky: while the daemon is unreachable we refuse to render ANY
     // route — a sign-in screen would claim knowledge we cannot have.
@@ -278,8 +281,8 @@ function renderRoute() {
   }
   const { route, params } = resolveRoute();
   if (session === null) return; // boot() renders when the state arrives
-  setChromeAuthed(Boolean(session));
-  updateActiveNav();
+  setShellMode({ authed: Boolean(session), assistant: false });
+  setActiveNav(location.hash || "#/");
   if (session) {
     setStatus(session);
     if (route.guest) {
@@ -288,18 +291,24 @@ function renderRoute() {
       return;
     }
     ctx.state = session;
+    setContextTitle(contextTitleFor(route, params));
+    setSidebarContext(params && params.id ? sandboxInState(params.id) : null);
     mountResult(route.view(ctx, params));
     return;
   }
   setStatus(null);
   ctx.state = session;
+  setContextTitle("");
+  setSidebarContext(null);
   if (route.guest) mountResult(route.view(ctx, params));
   else mountResult(renderSignIn(ctx)); // hash stays put: the sign-in lands back on it
 }
 
 /* Unreachable daemon (network error, not 401): state cannot be known. */
 function renderUnreachable(err) {
-  setChromeAuthed(false); // nav + primary action go nowhere while offline
+  setShellMode({ authed: false, assistant: false }); // nav + primary action go nowhere while offline
+  setContextTitle("");
+  setSidebarContext(null);
   const view = document.getElementById("view");
   clear(view);
   const card = el("section", "card");
@@ -401,7 +410,10 @@ window.addEventListener("asb:unauthorized", () => {
   // the nav and the live "New sandbox" action would float over the sign-in
   // screen as fake affordances (and a same-hash click would never re-run
   // renderRoute to hide them).
-  setChromeAuthed(false);
+  setShellMode({ authed: false, assistant: false });
+  closeDrawer();
+  setContextTitle("");
+  setSidebarContext(null);
   const view = document.getElementById("view");
   if (view && !view.querySelector("input[type=password]")) {
     if (hadSession) ctx.note = "The session ended. Sign in again.";
@@ -414,4 +426,6 @@ window.addEventListener("hashchange", renderRoute);
 
 initTheme();
 initNewSandbox();
+initShell({ onPalette: () => {} }); // Task 3.4 wires the real palette; the shell only gates + forwards
+setShellMode({ authed: false, assistant: false }); // guest-first: no authenticated chrome flashes before boot resolves
 boot();

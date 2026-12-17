@@ -1319,12 +1319,23 @@ func TestServerPageFlows(t *testing.T) {
 	tab.checkNoDialogs()
 }
 
-// navVisibilityExpr reports whether the auth-aware chrome (#topnav and
-// #new-sandbox) is currently shown, as "visible/visible", "hidden/hidden",
-// or a mix — the guest/authed halves of the Task 2 contract. getComputedStyle
-// catches the inline display:none that setChromeAuthed toggles.
+// navVisibilityExpr reports whether the auth-aware chrome (#sidebar-nav in
+// the sidebar and the topbar's #new-sandbox) is currently shown, as
+// "visible/visible", "hidden/hidden", or a mix — the guest/authed halves of
+// the Task 2 contract, re-homed into the Homebase shell (Task 3.1).
+// getComputedStyle catches both the CSS guest rules (data-authed="false")
+// and any inline display:none; an off-canvas drawer keeps display intact
+// (it hides via transform/visibility), so this stays honest on phones.
 func navVisibilityExpr() string {
-	return `(function(){function v(id){var e=document.getElementById(id);return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';}return v('topnav')+'/'+v('new-sandbox');})()`
+	return `(function(){function v(id){var e=document.getElementById(id);return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';}return v('sidebar-nav')+'/'+v('new-sandbox');})()`
+}
+
+// drawerToggleVisibleExpr reports whether the phone drawer's entry point
+// (#sidebar-toggle in the topbar) is currently shown. Desktop hides it;
+// phones (max-width 899px) must show it — the only door to the sidebar
+// there.
+func drawerToggleVisibleExpr() string {
+	return `(function(){var e=document.getElementById('sidebar-toggle');return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';})()`
 }
 
 // overlayOpen reports whether the create overlay's backdrop is in the DOM —
@@ -1357,17 +1368,19 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab := openTab(t, alloc, fix.panelHost())
 	defer tab.cancelTab()
 
-	// Dashboard chrome: the "● ready — 0 sandboxes" digest and the header
-	// nav affordances (index.html): wordmark, the two nav destinations, and
-	// the primary "New sandbox" action.
+	// Dashboard chrome: the "● ready — 0 sandboxes" digest in the sidebar
+	// footer and the shell nav affordances (index.html): wordmark, the two
+	// nav destinations in the sidebar, and the primary "New sandbox" action
+	// in the topbar.
 	tab.navigate(fix.baseURL + "/")
-	// Auth-aware chrome (Task 2), guest half: on the sign-in screen the
-	// visitor has no session, so the nav and the primary action are HIDDEN —
-	// a signed-out visitor has no sandboxes to navigate to and cannot create
-	// one, so showing them would be a fake affordance.
+	// Auth-aware chrome (Task 2, re-homed in the Task 3.1 shell), guest half:
+	// on the sign-in screen the visitor has no session, so the nav and the
+	// primary action are HIDDEN — a signed-out visitor has no sandboxes to
+	// navigate to and cannot create one, so showing them would be a fake
+	// affordance. Only the wordmark + theme toggle strip remains.
 	tab.wantText("Sign in", "e-signin-guest")
 	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
-		t.Fatalf("auth-aware chrome did not hide nav + New sandbox for a guest (topnav/new-sandbox: %s)", got)
+		t.Fatalf("auth-aware chrome did not hide nav + New sandbox for a guest (sidebar-nav/new-sandbox: %s)", got)
 	}
 	tab.signInUI(pass)
 	tab.wantText("No sandboxes yet.", "e-empty-dashboard")
@@ -1388,14 +1401,20 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	}
 	for _, sel := range []string{"a.wordmark", `a.nav-link[href="#/"]`, `a.nav-link[href="#/server"]`, "#new-sandbox"} {
 		if got := fmt.Sprint(tab.js(fmt.Sprintf("all(%s).length", q(sel)))); got == "0" {
-			t.Fatalf("header nav %s missing from the shell", sel)
+			t.Fatalf("shell nav %s missing from the shell", sel)
 		}
 	}
 	// Auth-aware chrome, authed half: signed in, the nav and the primary
 	// action are VISIBLE (the census above proves they exist; this proves
 	// they are not left hidden by the guest rule).
 	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
-		t.Fatalf("auth-aware chrome hid nav or New sandbox for a signed-in visitor (topnav/new-sandbox: %s)", got)
+		t.Fatalf("auth-aware chrome hid nav or New sandbox for a signed-in visitor (sidebar-nav/new-sandbox: %s)", got)
+	}
+	// Desktop is static chrome: the phone drawer toggle must NOT show here
+	// (the sidebar is already on screen — a hamburger would be a fake
+	// affordance). The phone half below pins the other direction.
+	if got := tab.jsStr(drawerToggleVisibleExpr()); got != "hidden" {
+		t.Fatalf("desktop viewport showed the phone drawer toggle (#sidebar-toggle: %s)", got)
 	}
 	tab.shot("e01-dashboard-chrome")
 
@@ -1520,13 +1539,32 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.modalClick("Close", "e-health-close")
 	tab.wantAbsent("Optional rows are advice", "e-health-closed", 10*time.Second)
 
-	// Responsive (Task 8): at a phone viewport the shell stays usable — the
-	// nav and the primary action are present and shown, and the page does not
-	// overflow horizontally.
+	// Responsive (Task 8 + the Task 3.1 shell): at a phone viewport the
+	// sidebar leaves the layout and becomes an off-canvas drawer behind the
+	// topbar menu button; the nav and the primary action stay present, the
+	// drawer opens over the content and closes on Escape, and the page does
+	// not overflow horizontally. (Task 4.3 deepens the drawer/phone pins.)
 	tab.setViewport(390, 844)
 	tab.navigate(fix.baseURL + "/")
 	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
-		t.Fatalf("phone viewport hid nav or New sandbox (topnav/new-sandbox: %s)", got)
+		t.Fatalf("phone viewport hid nav or New sandbox (sidebar-nav/new-sandbox: %s)", got)
+	}
+	if got := tab.jsStr(drawerToggleVisibleExpr()); got != "visible" {
+		t.Fatalf("phone viewport hid the drawer menu toggle (#sidebar-toggle: %s)", got)
+	}
+	// The drawer opens from the topbar toggle over the content, and Escape
+	// closes it again (focus returns to the opener).
+	tab.call(`jsClick('#sidebar-toggle')`, "e-phone-drawer-open")
+	if got := tab.jsStr(`String(document.getElementById('sidebar').classList.contains('drawer-open'))`); got != "true" {
+		t.Fatalf("phone drawer did not open from the topbar toggle (drawer-open: %s)", got)
+	}
+	if got := tab.jsStr(`getComputedStyle(document.getElementById('sidebar')).visibility`); got != "visible" {
+		t.Fatalf("open phone drawer sidebar is not visibility:visible (%s)", got)
+	}
+	tab.shot("e07b-phone-drawer")
+	tab.js(`(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return 'OK';})()`)
+	if got := tab.jsStr(`String(document.getElementById('sidebar').classList.contains('drawer-open'))`); got != "false" {
+		t.Fatalf("phone drawer did not close on Escape (drawer-open: %s)", got)
 	}
 	if over := tab.jsStr(`String(document.documentElement.scrollWidth - document.documentElement.clientWidth)`); over != "0" {
 		t.Fatalf("phone viewport overflows horizontally by %s px", over)
@@ -1546,7 +1584,7 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.js(`(function(){window.dispatchEvent(new Event('asb:unauthorized'));return 'OK';})()`)
 	tab.wantText("Sign in", "e-401-signin")
 	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
-		t.Fatalf("after a 401 the chrome stayed visible (topnav/new-sandbox: %s)", got)
+		t.Fatalf("after a 401 the chrome stayed visible (sidebar-nav/new-sandbox: %s)", got)
 	}
 
 	tab.checkAirGap()
