@@ -601,7 +601,7 @@ __WEB_STEP__
 // injected forward mapping when the box has forwards, plus the operator's
 // text when they set any. SOUL.md is never touched — it is the user's persona
 // file.
-func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, web sandbox.Addon, instructions string) error {
+func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, web sandbox.Addon, notice NoticeContext) error {
 	agentPython, _, err := ReadHermesBuildInfo(r)
 	if err != nil {
 		return err
@@ -625,7 +625,7 @@ func StartHermes(r Runner, ports sandbox.Ports, model string, e *sandbox.Env, we
 		"__CONFIG_B64__", encode(HermesConfigPatchPy(model, web.Enabled)),
 		"__AGENT_PYTHON__", agentPython,
 		"__UNIT_B64__", encode(HermesUnit(agentPython)),
-		"__AGENTS_B64__", encode(RenderNotice(NoticeContext{User: instructions})),
+		"__AGENTS_B64__", encode(RenderNotice(notice)),
 		"__WEB_STEP__", webStep,
 	).Replace(hermesInstallChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {

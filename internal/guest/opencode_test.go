@@ -344,7 +344,7 @@ func TestStartOpenCodeQuietInstall(t *testing.T) {
 		return "", nil
 	}}
 	e := &sandbox.Env{OpenCodePassword: fixturePassword}
-	if err := StartOpenCode(r, ports, "code", 124000, e, sandbox.Addon{}, ""); err != nil {
+	if err := StartOpenCode(r, ports, "code", 124000, e, sandbox.Addon{}, NoticeContext{}); err != nil {
 		t.Fatalf("StartOpenCode = %v", err)
 	}
 	if len(r.calls) == 0 || !strings.Contains(r.calls[0].cmd, "systemctl disable --now hermes-webui") {
@@ -419,7 +419,7 @@ func TestStartOpenCodeWebAddonChain(t *testing.T) {
 				return "", nil
 			}}
 			e := &sandbox.Env{OpenCodePassword: fixturePassword}
-			if err := StartOpenCode(r, ports, "code", 124000, e, tc.addon, ""); err != nil {
+			if err := StartOpenCode(r, ports, "code", 124000, e, tc.addon, NoticeContext{}); err != nil {
 				t.Fatalf("StartOpenCode = %v", err)
 			}
 			var installs []execCall

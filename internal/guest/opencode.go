@@ -185,7 +185,7 @@ __WEB_STEP__
 // instruction file is RenderNotice: the standing notice, the injected forward
 // mapping when the box has forwards, plus the operator's text when they set
 // any. The context arrives from the boot path (settings + host LAN address).
-func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *sandbox.Env, web sandbox.Addon, instructions string) error {
+func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *sandbox.Env, web sandbox.Addon, notice NoticeContext) error {
 	DisableIdle(r, "hermes-webui")
 	if err := EnsureAgentDown(r, "hermes-webui"); err != nil {
 		return err
@@ -206,7 +206,7 @@ func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *
 		"__CONFIG_B64__", encode(OpenCodeConfigJSON(model, ctxSize, apiKey, web.Enabled)),
 		"__ENV_B64__", encode(OpenCodeEnvText(pw)),
 		"__UNIT_B64__", encode(OpenCodeUnit(ports.AgentVM)),
-		"__NOTICE_B64__", encode(RenderNotice(NoticeContext{User: instructions})),
+		"__NOTICE_B64__", encode(RenderNotice(notice)),
 		"__WEB_STEP__", webStep,
 	).Replace(installChain)
 	if _, err := r.Exec("root", cmd, true); err != nil {

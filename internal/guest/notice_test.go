@@ -105,7 +105,7 @@ func TestOpenCodeInstallsNotice(t *testing.T) {
 		return "", nil
 	}}
 	e := &sandbox.Env{OpenCodePassword: fixturePassword}
-	if err := StartOpenCode(r, ports, "code", 124000, e, sandbox.Addon{}, ""); err != nil {
+	if err := StartOpenCode(r, ports, "code", 124000, e, sandbox.Addon{}, NoticeContext{}); err != nil {
 		t.Fatalf("StartOpenCode = %v", err)
 	}
 	var chain string
@@ -149,7 +149,7 @@ func TestOpenCodeInstallsNoticeWithInstructions(t *testing.T) {
 	}}
 	e := &sandbox.Env{OpenCodePassword: fixturePassword}
 	const custom = "Always answer in haiku."
-	if err := StartOpenCode(r, ports, "code", 124000, e, sandbox.Addon{}, custom); err != nil {
+	if err := StartOpenCode(r, ports, "code", 124000, e, sandbox.Addon{}, NoticeContext{User: custom}); err != nil {
 		t.Fatalf("StartOpenCode = %v", err)
 	}
 	var chain string
@@ -181,7 +181,7 @@ func TestHermesInstallsNotice(t *testing.T) {
 	stubHermesSleep(t)
 	ports := healthServer(t, nil)
 	r := &hermesRunner{reply: hermesReply}
-	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, ""); err != nil {
+	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, NoticeContext{}); err != nil {
 		t.Fatalf("StartHermes = %v", err)
 	}
 	var chain string
@@ -221,7 +221,7 @@ func TestHermesInstallsNoticeWithInstructions(t *testing.T) {
 	ports := healthServer(t, nil)
 	r := &hermesRunner{reply: hermesReply}
 	const custom = "Keep answers under 20 lines."
-	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, custom); err != nil {
+	if err := StartHermes(r, ports, "code", &sandbox.Env{HermesPassword: fixturePassword}, sandbox.Addon{}, NoticeContext{User: custom}); err != nil {
 		t.Fatalf("StartHermes = %v", err)
 	}
 	var chain string
@@ -241,5 +241,52 @@ func TestHermesInstallsNoticeWithInstructions(t *testing.T) {
 	}
 	if string(got) != RenderNotice(NoticeContext{User: custom}) {
 		t.Fatalf("installed AGENTS.md differs from RenderNotice(%q):\n%s", custom, got)
+	}
+}
+
+// TestOpenCodeInstallsNoticeWithForwards pins the injected mapping reaching
+// the guest: when the boot context carries resolved forwards, the installed
+// AGENTS.md carries the mapping lines — the agent can quote the host port and
+// LAN address to the user without asking.
+func TestOpenCodeInstallsNoticeWithForwards(t *testing.T) {
+	stubSleep(t)
+	ports := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"version":"2.2.7","urls":["http://10.0.2.15:19090"]}`)
+	})
+	r := &opencodeRunner{reply: func(user, cmd string, quiet bool) (string, error) {
+		if strings.Contains(cmd, "is-active") {
+			return "inactive\n", nil
+		}
+		return "", nil
+	}}
+	e := &sandbox.Env{OpenCodePassword: fixturePassword}
+	ctx := NoticeContext{
+		Forwards: []sandbox.ForwardPort{{Host: 20000, Guest: 3000}},
+		LAN:      true,
+		LANIP:    "192.0.2.5",
+	}
+	if err := StartOpenCode(r, ports, "code", 124000, e, sandbox.Addon{}, ctx); err != nil {
+		t.Fatalf("StartOpenCode = %v", err)
+	}
+	var chain string
+	for _, c := range r.calls {
+		if strings.Contains(c.cmd, "base64 -d") {
+			chain = c.cmd
+		}
+	}
+	re := regexp.MustCompile(`printf '%s' '([^']+)' \| base64 -d > /home/agent/\.config/opencode/AGENTS\.md`)
+	m := re.FindStringSubmatch(chain)
+	if m == nil {
+		t.Fatalf("install chain does not write the global AGENTS.md:\n%s", chain)
+	}
+	got, err := base64.StdEncoding.DecodeString(m[1])
+	if err != nil {
+		t.Fatalf("AGENTS.md blob is not base64: %v", err)
+	}
+	if string(got) != RenderNotice(ctx) {
+		t.Fatalf("installed AGENTS.md differs from RenderNotice(ctx):\n%s", got)
+	}
+	if !strings.Contains(string(got), "192.0.2.5:20000") {
+		t.Fatalf("installed AGENTS.md lacks the LAN mapping line:\n%s", got)
 	}
 }

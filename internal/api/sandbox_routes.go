@@ -20,6 +20,7 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/guest"
 	"github.com/adiffpirate/agent-sandbox/internal/hostdocker"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
+	asbnet "github.com/adiffpirate/agent-sandbox/internal/net"
 	"github.com/adiffpirate/agent-sandbox/internal/orchestrator"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 	"github.com/adiffpirate/agent-sandbox/internal/vm"
@@ -50,6 +51,9 @@ type sandboxService struct {
 	randomSecret    func() string
 	networkFor      func(*sandbox.Sandbox) (orchestrator.NetworkSetup, orchestrator.NetworkTeardown)
 	startAgent      func(*sandbox.Sandbox, guest.Runner, sandbox.Ports, *sandbox.Env) error
+	// lanIP resolves the host's LAN address for the injected notice section;
+	// a field so tests can pin it deterministically.
+	lanIP func() string
 	// web is the daemon-wide web container manager (orchestrator.WebServices,
 	// ruling R8: exactly one, threaded from Deps). nil = no web pipe support.
 	web orchestrator.WebServices
@@ -81,6 +85,7 @@ func newSandboxService(deps Deps) *sandboxService {
 		writeEnv:        sandbox.WriteEnv,
 		randomSecret:    sandbox.RandomSecret,
 		networkFor:      orchestrator.NetworkFor,
+		lanIP:           asbnet.LANIP,
 	}
 	if deps.Web != nil {
 		// Keep the nil interface nil: assigning a nil *webservices.Manager to
@@ -101,11 +106,21 @@ func newSandboxService(deps Deps) *sandboxService {
 		return r, nil
 	}
 	s.startAgent = func(sb *sandbox.Sandbox, r guest.Runner, ports sandbox.Ports, e *sandbox.Env) error {
+		// The instruction file is rendered here so the injected mapping
+		// section carries this box's resolved forwards, the LAN toggle, and
+		// the host address the daemon sees — the guest agent quotes it to
+		// the user instead of guessing.
+		notice := guest.NoticeContext{
+			Forwards: sandbox.ForwardHostPorts(ports, sb.Settings.Forwards),
+			LAN:      sb.Settings.ForwardsLAN,
+			LANIP:    s.lanIP(),
+			User:     sb.Settings.Instructions,
+		}
 		switch sb.Settings.Agent {
 		case "hermes":
-			return guest.StartHermes(r, ports, sb.Settings.Model, e, sb.Settings.Addons["web"], sb.Settings.Instructions)
+			return guest.StartHermes(r, ports, sb.Settings.Model, e, sb.Settings.Addons["web"], notice)
 		default:
-			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e, sb.Settings.Addons["web"], sb.Settings.Instructions)
+			return guest.StartOpenCode(r, ports, sb.Settings.Model, sb.Settings.ContextSize, e, sb.Settings.Addons["web"], notice)
 		}
 	}
 	return s
