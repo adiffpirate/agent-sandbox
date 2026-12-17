@@ -135,6 +135,12 @@ func ForwardHostPorts(ports Ports, guestPorts []int) []ForwardPort {
 	return out
 }
 
+// ForwardInternalPort is the loopback-only slirp port standing behind a
+// forward's family port while the LAN toggle is on: haproxy publishes the
+// family port on every host interface and relays here. The +1000 offset keeps
+// the internal family (21000…) clear of every other reserved family.
+func ForwardInternalPort(host int) int { return host + 1000 }
+
 // Paths lists the host-side files belonging to one sandbox instance. The file
 // names match the bash reference implementation.
 type Paths struct {

@@ -57,7 +57,7 @@ func stubRunSeams(t *testing.T, s *seamState) {
 		s.virtiofs++
 		return writePid(p.VirtiofsdPID)
 	}
-	startHAProxy = func(p sandbox.Paths, _ sandbox.Ports, _ string, _ func(string)) error {
+	startHAProxy = func(p sandbox.Paths, _ sandbox.Ports, _ string, _ []int, _ func(string)) error {
 		s.haproxy++
 		return writePid(p.HAProxyPID)
 	}

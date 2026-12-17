@@ -153,7 +153,19 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 		return fail(err)
 	}
 	guest.SetVirtiofsdLog(p.VirtiofsdLog)
-	if err := startHAProxy(p, ports, net.HAProxyConf(ports, llmHost(st.Cfg), llmPort(st.Cfg)), st.Logf); err != nil {
+	// LAN forwards (amendment 5): with the toggle on, haproxy republishes
+	// the family ports on every interface while slirp stays loopback-only on
+	// the internal ports; the portInUse guards in StartHAProxy cover them.
+	forwardsLAN := sb != nil && sb.Settings.ForwardsLAN
+	var lanForwards []sandbox.ForwardPort
+	if forwardsLAN {
+		lanForwards = sandbox.ForwardHostPorts(ports, sb.Settings.Forwards)
+	}
+	var lanPorts []int
+	for _, f := range lanForwards {
+		lanPorts = append(lanPorts, f.Host)
+	}
+	if err := startHAProxy(p, ports, net.HAProxyConf(ports, llmHost(st.Cfg), llmPort(st.Cfg), lanForwards, forwardsLAN), lanPorts, st.Logf); err != nil {
 		return fail(err)
 	}
 	if err := startRegistry(p, ports, st.Logf); err != nil {

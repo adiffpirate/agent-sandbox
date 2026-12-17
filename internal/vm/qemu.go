@@ -27,9 +27,10 @@ type RunConfig struct {
 	// slot's reserved host family. The netdev forward table is frozen at
 	// boot: an empty list renders the pre-forwards netdev byte-identically.
 	Forwards []sandbox.ForwardPort
-	// ForwardsLAN is the operator's LAN toggle: on, the declared forwards'
-	// hostfwd binds every host interface; off keeps them loopback-only. The
-	// fixed control pair never rides it.
+	// ForwardsLAN is the operator's LAN toggle: on, slirp moves the declared
+	// forwards to their internal loopback ports and haproxy republishes the
+	// family ports on every interface; off, slirp owns the family ports on
+	// loopback. The fixed control pair never rides it.
 	ForwardsLAN bool
 }
 
@@ -45,15 +46,18 @@ func QEMUArgv(p Paths, ports sandbox.Ports, cfg RunConfig) []string {
 		"hostfwd=tcp:127.0.0.1:%d-:%d",
 		restrict, ports.SSH, ports.AgentVM, ports.AgentVM)
 	// Declared forwards ride between the fixed hostfwd pair and the
-	// guestfwds. The bind follows the LAN toggle: loopback-only by default,
-	// every interface when the operator turned exposure on. The fixed
-	// control pair above never leaves loopback either way.
-	bind := "127.0.0.1"
-	if cfg.ForwardsLAN {
-		bind = "0.0.0.0"
-	}
+	// guestfwds, and the bind is ALWAYS loopback: slirp's non-loopback
+	// hostfwd accepts connections but does not relay them, so LAN exposure
+	// never rides it. With the toggle off slirp owns the family port; with
+	// it on slirp moves to the internal port (family+1000) and haproxy
+	// republishes the family port on every interface — the agent-port
+	// pattern. The fixed control pair never moves either way.
 	for _, f := range cfg.Forwards {
-		netdev += fmt.Sprintf(",hostfwd=tcp:%s:%d-:%d", bind, f.Host, f.Guest)
+		port := f.Host
+		if cfg.ForwardsLAN {
+			port = sandbox.ForwardInternalPort(f.Host)
+		}
+		netdev += fmt.Sprintf(",hostfwd=tcp:127.0.0.1:%d-:%d", port, f.Guest)
 	}
 	netdev += fmt.Sprintf(",guestfwd=tcp:10.0.2.100:11434-cmd:socat - TCP:127.0.0.1:%d,"+
 		"guestfwd=tcp:10.0.2.100:5000-cmd:socat - TCP:127.0.0.1:%d,"+

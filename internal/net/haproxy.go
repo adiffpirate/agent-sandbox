@@ -61,7 +61,11 @@ backend agent_out
 `
 
 // HAProxyConf renders the config for one sandbox's port family and local LLM.
-func HAProxyConf(ports sandbox.Ports, llmHost string, llmPort int) string {
+// When the LAN toggle is on and forwards are declared, each forward also gets
+// a tcp frontend: the family port bound on every host interface, relaying to
+// the forward's internal loopback port (the agent-port pattern — slirp's own
+// non-loopback hostfwd accepts but does not relay).
+func HAProxyConf(ports sandbox.Ports, llmHost string, llmPort int, forwards []sandbox.ForwardPort, lan bool) string {
 	replacer := strings.NewReplacer(
 		"{{LLM_PROXY}}", strconv.Itoa(ports.LLMProxy),
 		"{{LLM_HOST}}", llmHost,
@@ -69,7 +73,29 @@ func HAProxyConf(ports sandbox.Ports, llmHost string, llmPort int) string {
 		"{{AGENT_WEB}}", strconv.Itoa(ports.AgentWeb),
 		"{{AGENT_VM}}", strconv.Itoa(ports.AgentVM),
 	)
-	return replacer.Replace(haproxyConfTemplate)
+	conf := replacer.Replace(haproxyConfTemplate)
+	if !lan || len(forwards) == 0 {
+		return conf
+	}
+	var b strings.Builder
+	b.WriteString(conf)
+	b.WriteString("\n# Declared port forwards republished on every host interface while\n" +
+		"# the LAN toggle is on: QEMU slirp keeps its loopback bind on the internal\n" +
+		"# port, and these frontends carry the LAN-side connection (the agent-port\n" +
+		"# pattern above, one pair per forward).\n")
+	for i, f := range forwards {
+		fmt.Fprintf(&b, "\nfrontend fwd_in_%d\n"+
+			"  mode tcp\n"+
+			"  bind 0.0.0.0:%d\n"+
+			"  default_backend fwd_out_%d\n\n"+
+			"backend fwd_out_%d\n"+
+			"  mode tcp\n"+
+			"  server fwd 127.0.0.1:%d check\n"+
+			"  timeout connect 2s\n"+
+			"  timeout server 1h\n",
+			i, f.Host, i, i, sandbox.ForwardInternalPort(f.Host))
+	}
+	return b.String()
 }
 
 // startDaemon mirrors bash's `nohup ... >log 2>&1 & echo $! >pidfile`.
@@ -127,10 +153,11 @@ func waitListen(port int, timeout time.Duration, what, logPath string) error {
 	}
 }
 
-// StartHAProxy publishes the LLM and agent ports on all host interfaces.
-// HAProxy is started in the foreground/debug mode used by bash (-db -d), and
-// its pidfile is written from the shell's $! rather than by a -p flag.
-func StartHAProxy(p Paths, ports sandbox.Ports, conf string, logf func(string)) error {
+// StartHAProxy publishes the LLM and agent ports on all host interfaces, plus
+// the LAN forward ports when the config republishes them. HAProxy is started
+// in the foreground/debug mode used by bash (-db -d), and its pidfile is
+// written from the shell's $! rather than by a -p flag.
+func StartHAProxy(p Paths, ports sandbox.Ports, conf string, lanPorts []int, logf func(string)) error {
 	if vm.Running("haproxy", p.HAProxyPID) {
 		if logf != nil {
 			logf("haproxy already running, skipping")
@@ -142,6 +169,11 @@ func StartHAProxy(p Paths, ports sandbox.Ports, conf string, logf func(string)) 
 	}
 	if portInUse(ports.AgentWeb) {
 		return fmt.Errorf("ERROR: Port %d already in use (HAProxy publishes the agent UI there)", ports.AgentWeb)
+	}
+	for _, port := range lanPorts {
+		if portInUse(port) {
+			return fmt.Errorf("ERROR: Port %d already in use (HAProxy publishes a LAN forward there)", port)
+		}
 	}
 	if logf != nil {
 		logf(fmt.Sprintf("Starting haproxy (LLM :%d, agent :%d)...", ports.LLMProxy, ports.AgentWeb))

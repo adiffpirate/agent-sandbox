@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
-	"github.com/adiffpirate/agent-sandbox/internal/webservices"
 	"github.com/adiffpirate/agent-sandbox/internal/webpipe"
+	"github.com/adiffpirate/agent-sandbox/internal/webservices"
 )
 
 // TestRearmWebPipesReArmsRunningWebBoxes pins the daemon-restart contract:

@@ -25,7 +25,7 @@ func TestHAProxyConfFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := HAProxyConf(sandbox.PortsForSlot(0), "127.0.0.1", 8080)
+	got := HAProxyConf(sandbox.PortsForSlot(0), "127.0.0.1", 8080, nil, false)
 	if got != string(want) {
 		t.Fatalf("HAProxyConf differs from bash fixture:\n got:\n%s\nwant:\n%s", got, want)
 	}
@@ -61,7 +61,7 @@ func TestStartHAProxyRejectsBusyPort(t *testing.T) {
 	}
 	p := sandbox.PathsFor(t.TempDir(), "inst-1")
 	ports := sandbox.Ports{LLMProxy: port, AgentWeb: freePort(t)}
-	err = StartHAProxy(p, ports, "conf", nil)
+	err = StartHAProxy(p, ports, "conf", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(port)) || !strings.Contains(err.Error(), "already in use") {
 		t.Fatalf("busy port error = %v", err)
 	}
@@ -73,7 +73,7 @@ func TestStartHAProxyRejectsBusyPort(t *testing.T) {
 func TestStartHAProxyArgsAndConfig(t *testing.T) {
 	p := sandbox.PathsFor(t.TempDir(), "inst-1")
 	ports := sandbox.Ports{LLMProxy: freePort(t), AgentWeb: freePort(t)}
-	conf := HAProxyConf(ports, "127.0.0.1", 8080)
+	conf := HAProxyConf(ports, "127.0.0.1", 8080, nil, false)
 
 	oldStart, oldPoll := haproxyStart, listenPoll
 	t.Cleanup(func() { haproxyStart, listenPoll = oldStart, oldPoll })
@@ -96,7 +96,7 @@ func TestStartHAProxyArgsAndConfig(t *testing.T) {
 		}
 	})
 
-	if err := StartHAProxy(p, ports, conf, nil); err != nil {
+	if err := StartHAProxy(p, ports, conf, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if gotBin != "haproxy" || gotLog != p.HAProxyLog || gotPid != p.HAProxyPID {
@@ -167,5 +167,32 @@ func TestRegistryConfMatchesBashText(t *testing.T) {
 		"  addr: :5000\n"
 	if got := RegistryConf(p, ports); got != want {
 		t.Fatalf("RegistryConf = %q, want %q", got, want)
+	}
+}
+
+// TestHAProxyConfForwardLAN pins the LAN republish: with the toggle on and
+// forwards declared, the config gains one tcp frontend per forward — the
+// family port bound on every host interface, relaying to the forward's
+// internal loopback port (the agent-port pattern). With the toggle off, or
+// with no forwards, the config stays the LLM+agent-only one.
+func TestHAProxyConfForwardLAN(t *testing.T) {
+	ports := sandbox.PortsForSlot(0)
+	fwd := []sandbox.ForwardPort{{Host: 20000, Guest: 3000}, {Host: 20001, Guest: 5173}}
+	conf := HAProxyConf(ports, "10.0.2.100", 11434, fwd, true)
+	for _, want := range []string{
+		"frontend fwd_in_0\n  mode tcp\n  bind 0.0.0.0:20000\n  default_backend fwd_out_0",
+		"backend fwd_out_0\n  mode tcp\n  server fwd 127.0.0.1:21000 check",
+		"frontend fwd_in_1\n  mode tcp\n  bind 0.0.0.0:20001\n  default_backend fwd_out_1",
+		"backend fwd_out_1\n  mode tcp\n  server fwd 127.0.0.1:21001 check",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("haproxy conf missing %q:\n%s", want, conf)
+		}
+	}
+	if off := HAProxyConf(ports, "10.0.2.100", 11434, fwd, false); strings.Contains(off, "fwd_in_") {
+		t.Errorf("haproxy conf republishes forwards with the LAN toggle off:\n%s", off)
+	}
+	if none := HAProxyConf(ports, "10.0.2.100", 11434, nil, true); strings.Contains(none, "fwd_in_") {
+		t.Errorf("haproxy conf republishes with no forwards declared:\n%s", none)
 	}
 }

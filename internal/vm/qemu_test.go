@@ -383,10 +383,12 @@ func TestQEMUArgvForwards(t *testing.T) {
 	}
 }
 
-// TestQEMUArgvForwardLAN pins the LAN toggle's effect on the bind address:
-// declared forwards ride 0.0.0.0 when the toggle is on and 127.0.0.1 when it
-// is off, while the fixed control pair (ssh/agentVM) never leaves loopback in
-// either state.
+// TestQEMUArgvForwardLAN pins the LAN toggle's effect on the slirp port:
+// with the toggle OFF slirp owns the family port on loopback; with it ON
+// slirp moves to the internal port (family+1000) on loopback and haproxy
+// republishes the family port on every interface — slirp's own non-loopback
+// hostfwd accepts but does not relay, so LAN exposure never rides it. The
+// fixed control pair (ssh/agentVM) never moves in either state.
 func TestQEMUArgvForwardLAN(t *testing.T) {
 	stateDir := t.TempDir()
 	p := sandbox.PathsFor(stateDir, "inst-1")
@@ -430,11 +432,12 @@ func TestQEMUArgvForwardLAN(t *testing.T) {
 		",guestfwd="+parts[1]; got != want {
 		t.Fatalf("-netdev with LAN off = %q, want %q", got, want)
 	}
-	// Toggle on: the declared forward rides 0.0.0.0; the fixed pair (inside
-	// parts[0]) does not move with it.
+	// Toggle on: the declared forward moves to its internal loopback port
+	// (haproxy republishes the family port); the fixed pair (inside parts[0])
+	// does not move with it.
 	base.ForwardsLAN = true
 	if got, want := netdev(base), parts[0]+
-		",hostfwd=tcp:0.0.0.0:20000-:3000"+
+		",hostfwd=tcp:127.0.0.1:21000-:3000"+
 		",guestfwd="+parts[1]; got != want {
 		t.Fatalf("-netdev with LAN on = %q, want %q", got, want)
 	}
