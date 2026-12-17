@@ -19,7 +19,7 @@ import (
 type Paths = sandbox.Paths
 
 // haproxyConfTemplate is the bash haproxy_config_text heredoc verbatim, with
-// the four substituted values marked as tokens. The explanatory comment block
+// the three substituted values marked as tokens. The explanatory comment block
 // is part of the config and must be preserved byte-for-byte.
 const haproxyConfTemplate = `global
   log stdout format raw local0
@@ -42,36 +42,21 @@ backend llm_out
   server llm {{LLM_HOST}}:{{LLM_PORT}}
   option accept-invalid-http-response
 
-# The agent port is shared by both agents and republished by HAProxy. QEMU
-# listens only on 127.0.0.1:{{AGENT_VM}}, while HAProxy publishes it on
-# every host interface. Exactly one agent unit runs at a time, so the one
-# backend is whichever 'run --agent' started (OpenCode behind Basic auth, or
-# the Hermes web UI behind its own sign-in); with nothing running the check
-# fails and connections are refused.
-frontend agent_in
-  mode tcp
-  bind 0.0.0.0:{{AGENT_WEB}}
-  default_backend agent_out
-
-backend agent_out
-  mode tcp
-  server agent 127.0.0.1:{{AGENT_VM}} check
-  timeout connect 2s
-  timeout server 1h
+# The agent port is no longer republished here: agentsandboxd's own
+# authenticated agent proxy serves it (session-gated, relaying to the
+# guest agent), so this config carries only the LLM port family.
 `
 
 // HAProxyConf renders the config for one sandbox's port family and local LLM.
 // When the LAN toggle is on and forwards are declared, each forward also gets
 // a tcp frontend: the family port bound on every host interface, relaying to
-// the forward's internal loopback port (the agent-port pattern — slirp's own
-// non-loopback hostfwd accepts but does not relay).
+// the forward's internal loopback port (slirp's own non-loopback hostfwd
+// accepts but does not relay).
 func HAProxyConf(ports sandbox.Ports, llmHost string, llmPort int, forwards []sandbox.ForwardPort, lan bool) string {
 	replacer := strings.NewReplacer(
 		"{{LLM_PROXY}}", strconv.Itoa(ports.LLMProxy),
 		"{{LLM_HOST}}", llmHost,
 		"{{LLM_PORT}}", strconv.Itoa(llmPort),
-		"{{AGENT_WEB}}", strconv.Itoa(ports.AgentWeb),
-		"{{AGENT_VM}}", strconv.Itoa(ports.AgentVM),
 	)
 	conf := replacer.Replace(haproxyConfTemplate)
 	if !lan || len(forwards) == 0 {
@@ -81,8 +66,8 @@ func HAProxyConf(ports sandbox.Ports, llmHost string, llmPort int, forwards []sa
 	b.WriteString(conf)
 	b.WriteString("\n# Declared port forwards republished on every host interface while\n" +
 		"# the LAN toggle is on: QEMU slirp keeps its loopback bind on the internal\n" +
-		"# port, and these frontends carry the LAN-side connection (the agent-port\n" +
-		"# pattern above, one pair per forward).\n")
+		"# port, and these frontends carry the LAN-side connection (one pair per\n" +
+		"# forward).\n")
 	for i, f := range forwards {
 		fmt.Fprintf(&b, "\nfrontend fwd_in_%d\n"+
 			"  mode tcp\n"+
@@ -153,10 +138,12 @@ func waitListen(port int, timeout time.Duration, what, logPath string) error {
 	}
 }
 
-// StartHAProxy publishes the LLM and agent ports on all host interfaces, plus
-// the LAN forward ports when the config republishes them. HAProxy is started
-// in the foreground/debug mode used by bash (-db -d), and its pidfile is
-// written from the shell's $! rather than by a -p flag.
+// StartHAProxy publishes the LLM port on all host interfaces, plus the LAN
+// forward ports when the config republishes them. The agent port is no
+// longer published here — agentsandboxd's authenticated agent proxy owns
+// that bind. HAProxy is started in the foreground/debug mode used by bash
+// (-db -d), and its pidfile is written from the shell's $! rather than by a
+// -p flag.
 func StartHAProxy(p Paths, ports sandbox.Ports, conf string, lanPorts []int, logf func(string)) error {
 	if vm.Running("haproxy", p.HAProxyPID) {
 		if logf != nil {
@@ -167,16 +154,13 @@ func StartHAProxy(p Paths, ports sandbox.Ports, conf string, lanPorts []int, log
 	if portInUse(ports.LLMProxy) {
 		return fmt.Errorf("ERROR: Port %d already in use", ports.LLMProxy)
 	}
-	if portInUse(ports.AgentWeb) {
-		return fmt.Errorf("ERROR: Port %d already in use (HAProxy publishes the agent UI there)", ports.AgentWeb)
-	}
 	for _, port := range lanPorts {
 		if portInUse(port) {
 			return fmt.Errorf("ERROR: Port %d already in use (HAProxy publishes a LAN forward there)", port)
 		}
 	}
 	if logf != nil {
-		logf(fmt.Sprintf("Starting haproxy (LLM :%d, agent :%d)...", ports.LLMProxy, ports.AgentWeb))
+		logf(fmt.Sprintf("Starting haproxy (LLM :%d)...", ports.LLMProxy))
 	}
 	if err := os.MkdirAll(filepath.Dir(p.HAProxyConf), 0700); err != nil {
 		return fmt.Errorf("create haproxy config directory: %w", err)

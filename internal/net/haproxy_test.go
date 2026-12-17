@@ -19,15 +19,34 @@ func fixturePath(name string) string {
 }
 
 // TestHAProxyConfFixture freezes the rendered config against the bash
-// haproxy_config_text heredoc, including its explanatory comments.
+// haproxy_config_text heredoc, including its explanatory comments. The raw
+// agent publication is gone (agentsandboxd's authenticated agent proxy owns
+// the AgentWeb bind), so the config carries only the llm_in/llm_out family.
 func TestHAProxyConfFixture(t *testing.T) {
 	want, err := os.ReadFile(fixturePath("haproxy.conf"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := HAProxyConf(sandbox.PortsForSlot(0), "127.0.0.1", 8080, nil, false)
+	ports := sandbox.PortsForSlot(0)
+	got := HAProxyConf(ports, "127.0.0.1", 8080, nil, false)
 	if got != string(want) {
 		t.Fatalf("HAProxyConf differs from bash fixture:\n got:\n%s\nwant:\n%s", got, want)
+	}
+	for _, bad := range []string{
+		"agent_in",
+		"agent_out",
+		"mode tcp",
+		fmt.Sprintf("bind 0.0.0.0:%d", ports.AgentWeb),
+		strconv.Itoa(ports.AgentVM), // the guest-agent loopback block is gone
+		"{{AGENT_WEB}}",
+		"{{AGENT_VM}}",
+	} {
+		if strings.Contains(got, bad) {
+			t.Errorf("haproxy conf still references the raw agent port (%q):\n%s", bad, got)
+		}
+	}
+	if !strings.Contains(got, "authenticated agent proxy") {
+		t.Errorf("haproxy conf comment no longer explains where the agent port went:\n%s", got)
 	}
 }
 
@@ -44,6 +63,9 @@ func freePort(t *testing.T) int {
 	return port
 }
 
+// TestStartHAProxyRejectsBusyPort pins the LLM refusal: a busy LLMProxy
+// port still fails StartHAProxy before haproxy is spawned. (A busy AgentWeb
+// port no longer blocks the start — see TestStartHAProxyIgnoresBusyAgentWeb.)
 func TestStartHAProxyRejectsBusyPort(t *testing.T) {
 	busy, err := stdnet.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -67,6 +89,54 @@ func TestStartHAProxyRejectsBusyPort(t *testing.T) {
 	}
 	if spawned {
 		t.Fatal("haproxy was spawned despite a busy port")
+	}
+}
+
+// TestStartHAProxyIgnoresBusyAgentWeb pins the new ownership split: HAProxy
+// no longer publishes the agent port, so a listener holding ports.AgentWeb
+// must NOT block StartHAProxy — the agentproxy Manager owns that bind — and
+// the startup log must no longer mention any agent port.
+func TestStartHAProxyIgnoresBusyAgentWeb(t *testing.T) {
+	agentWeb, err := stdnet.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agentWeb.Close()
+	agentWebPort := agentWeb.Addr().(*stdnet.TCPAddr).Port
+
+	p := sandbox.PathsFor(t.TempDir(), "inst-1")
+	ports := sandbox.Ports{LLMProxy: freePort(t), AgentWeb: agentWebPort}
+	conf := HAProxyConf(ports, "127.0.0.1", 8080, nil, false)
+
+	oldStart, oldPoll := haproxyStart, listenPoll
+	t.Cleanup(func() { haproxyStart, listenPoll = oldStart, oldPoll })
+	listenPoll = 5 * time.Millisecond
+	var fake stdnet.Listener
+	haproxyStart = func(bin, logPath, pidFile string, args ...string) error {
+		var err error
+		fake, err = stdnet.Listen("tcp", stdnet.JoinHostPort("127.0.0.1", strconv.Itoa(ports.LLMProxy)))
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(pidFile, []byte("4242\n"), 0600)
+	}
+	t.Cleanup(func() {
+		if fake != nil {
+			fake.Close()
+		}
+	})
+
+	var logs []string
+	if err := StartHAProxy(p, ports, conf, nil, func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatalf("busy AgentWeb port %d blocked StartHAProxy: %v", agentWebPort, err)
+	}
+	for _, l := range logs {
+		if strings.Contains(l, "agent") || strings.Contains(l, strconv.Itoa(agentWebPort)) {
+			t.Errorf("haproxy startup log still references the agent port: %q", l)
+		}
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], fmt.Sprintf("Starting haproxy (LLM :%d)", ports.LLMProxy)) {
+		t.Errorf("haproxy startup log = %q", logs)
 	}
 }
 
@@ -173,8 +243,8 @@ func TestRegistryConfMatchesBashText(t *testing.T) {
 // TestHAProxyConfForwardLAN pins the LAN republish: with the toggle on and
 // forwards declared, the config gains one tcp frontend per forward — the
 // family port bound on every host interface, relaying to the forward's
-// internal loopback port (the agent-port pattern). With the toggle off, or
-// with no forwards, the config stays the LLM+agent-only one.
+// internal loopback port. With the toggle off, or with no forwards, the
+// config stays the LLM-only one.
 func TestHAProxyConfForwardLAN(t *testing.T) {
 	ports := sandbox.PortsForSlot(0)
 	fwd := []sandbox.ForwardPort{{Host: 20000, Guest: 3000}, {Host: 20001, Guest: 5173}}
