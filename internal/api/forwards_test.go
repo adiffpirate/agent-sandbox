@@ -14,7 +14,8 @@ import (
 type detailForwards struct {
 	ForwardPorts []sandbox.ForwardPort `json:"forwardPorts"`
 	Settings     struct {
-		Forwards []int `json:"forwards"`
+		Forwards    []int `json:"forwards"`
+		ForwardsLAN bool  `json:"forwards_lan"`
 	} `json:"settings"`
 }
 
@@ -237,5 +238,62 @@ func TestDetailForwardsNil(t *testing.T) {
 	}
 	if len(detail.Settings.Forwards) != 0 {
 		t.Fatalf("settings.forwards = %v, want empty/absent", detail.Settings.Forwards)
+	}
+}
+
+// TestPatchForwardsLANBounce pins the LAN toggle: a flipped toggle on a live
+// box rides the bounce ladder (the netdev bind is boot-frozen) and persists as
+// forwards_lan; an identical save on the now-live box never bounces; the
+// detail DTO exposes the toggle for the panel.
+func TestPatchForwardsLANBounce(t *testing.T) {
+	svc, h, ops, dir := newTestService(t)
+	sb, err := svc.reg.Create("lan box", "", sandbox.Settings{
+		Agent: "opencode", Model: "code", ContextSize: 124000,
+		Memory: "4G", NetworkMode: "model-only", Forwards: []int{3000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true
+	url := "/api/sandboxes/" + sb.ID + "/settings"
+
+	code, raw := doRequest(t, h, http.MethodPatch, url, map[string]any{"forwardsLAN": true})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH forwardsLAN = %d %s, want 200", code, raw)
+	}
+	var resp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Restart || resp.Job.ID == "" {
+		t.Fatalf("PATCH forwardsLAN response = %s, want restart:true with a job", raw)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("bounce job = %#v", snap)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Settings.ForwardsLAN {
+		t.Fatalf("forwards_lan after PATCH = false, want true")
+	}
+
+	before := ops.stops
+	code, raw = doRequest(t, h, http.MethodPatch, url, map[string]any{"forwardsLAN": true})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH identical forwardsLAN = %d %s, want 200", code, raw)
+	}
+	if !strings.Contains(string(raw), `"restart":false`) {
+		t.Fatalf("PATCH identical forwardsLAN response = %s, want restart:false", raw)
+	}
+	if ops.stops != before {
+		t.Fatalf("identical forwardsLAN save bounced the live box: stops %d -> %d", before, ops.stops)
+	}
+	if d := getDetailForwards(t, h, sb.ID); !d.Settings.ForwardsLAN {
+		t.Fatalf("detail settings.forwards_lan = false, want true")
 	}
 }

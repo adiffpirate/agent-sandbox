@@ -382,3 +382,60 @@ func TestQEMUArgvForwards(t *testing.T) {
 		t.Fatalf("-netdev with forwards = %q, want %q", gotNetdev, want)
 	}
 }
+
+// TestQEMUArgvForwardLAN pins the LAN toggle's effect on the bind address:
+// declared forwards ride 0.0.0.0 when the toggle is on and 127.0.0.1 when it
+// is off, while the fixed control pair (ssh/agentVM) never leaves loopback in
+// either state.
+func TestQEMUArgvForwardLAN(t *testing.T) {
+	stateDir := t.TempDir()
+	p := sandbox.PathsFor(stateDir, "inst-1")
+	if err := os.MkdirAll(filepath.Dir(p.OVMFVars), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "OVMF_CODE.fd"), []byte("code"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.OVMFVars, []byte("vars"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ports := sandbox.PortsForSlot(0)
+	netdevData, err := os.ReadFile(fixturePath("qemu-netdev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.SplitN(string(netdevData), ",guestfwd=", 2)
+	if len(parts) != 2 {
+		t.Fatal("fixture has no guestfwd segment to split on")
+	}
+	netdev := func(cfg RunConfig) string {
+		t.Helper()
+		argv := QEMUArgv(p, ports, cfg)
+		for i, arg := range argv {
+			if arg == "-netdev" && i+1 < len(argv) {
+				return argv[i+1]
+			}
+		}
+		t.Fatal("no -netdev in argv")
+		return ""
+	}
+	base := RunConfig{
+		VMName: "agent-sandbox-inst-1", Memory: "4G", Threads: 8,
+		Accel: "kvm", CPUModel: "host", Restrict: true,
+		Forwards: []sandbox.ForwardPort{{Host: 20000, Guest: 3000}},
+	}
+	// Toggle off: the declared forward stays loopback-only.
+	if got, want := netdev(base), parts[0]+
+		",hostfwd=tcp:127.0.0.1:20000-:3000"+
+		",guestfwd="+parts[1]; got != want {
+		t.Fatalf("-netdev with LAN off = %q, want %q", got, want)
+	}
+	// Toggle on: the declared forward rides 0.0.0.0; the fixed pair (inside
+	// parts[0]) does not move with it.
+	base.ForwardsLAN = true
+	if got, want := netdev(base), parts[0]+
+		",hostfwd=tcp:0.0.0.0:20000-:3000"+
+		",guestfwd="+parts[1]; got != want {
+		t.Fatalf("-netdev with LAN on = %q, want %q", got, want)
+	}
+}

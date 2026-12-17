@@ -897,6 +897,7 @@ type patchSettingsRequest struct {
 	NetworkMode  *string                   `json:"networkMode"`
 	Domains      *[]string                 `json:"domains"`
 	Forwards     *[]int                    `json:"forwards"`
+	ForwardsLAN  *bool                     `json:"forwardsLAN"`
 	Instructions *string                   `json:"instructions"`
 	WorkdirRO    *bool                     `json:"workdirRO"`
 	Addons       *map[string]sandbox.Addon `json:"addons"`
@@ -951,6 +952,15 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 			bounce = true
 		}
 		settings.Forwards = *body.Forwards
+	}
+	if body.ForwardsLAN != nil {
+		// The LAN toggle changes the netdev bind address, which is frozen
+		// at boot: a flipped toggle rides the same changed-only ladder as
+		// the list itself.
+		if settings.ForwardsLAN != *body.ForwardsLAN {
+			bounce = true
+		}
+		settings.ForwardsLAN = *body.ForwardsLAN
 	}
 	if body.Instructions != nil {
 		// The instruction file installs at agent start, so a CHANGED text

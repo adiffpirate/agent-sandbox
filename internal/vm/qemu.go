@@ -27,6 +27,10 @@ type RunConfig struct {
 	// slot's reserved host family. The netdev forward table is frozen at
 	// boot: an empty list renders the pre-forwards netdev byte-identically.
 	Forwards []sandbox.ForwardPort
+	// ForwardsLAN is the operator's LAN toggle: on, the declared forwards'
+	// hostfwd binds every host interface; off keeps them loopback-only. The
+	// fixed control pair never rides it.
+	ForwardsLAN bool
 }
 
 // QEMUArgv builds the complete qemu command line in the exact order used by
@@ -41,9 +45,15 @@ func QEMUArgv(p Paths, ports sandbox.Ports, cfg RunConfig) []string {
 		"hostfwd=tcp:127.0.0.1:%d-:%d",
 		restrict, ports.SSH, ports.AgentVM, ports.AgentVM)
 	// Declared forwards ride between the fixed hostfwd pair and the
-	// guestfwds; the loopback-only bind is the appliance's exposure rule.
+	// guestfwds. The bind follows the LAN toggle: loopback-only by default,
+	// every interface when the operator turned exposure on. The fixed
+	// control pair above never leaves loopback either way.
+	bind := "127.0.0.1"
+	if cfg.ForwardsLAN {
+		bind = "0.0.0.0"
+	}
 	for _, f := range cfg.Forwards {
-		netdev += fmt.Sprintf(",hostfwd=tcp:127.0.0.1:%d-:%d", f.Host, f.Guest)
+		netdev += fmt.Sprintf(",hostfwd=tcp:%s:%d-:%d", bind, f.Host, f.Guest)
 	}
 	netdev += fmt.Sprintf(",guestfwd=tcp:10.0.2.100:11434-cmd:socat - TCP:127.0.0.1:%d,"+
 		"guestfwd=tcp:10.0.2.100:5000-cmd:socat - TCP:127.0.0.1:%d,"+

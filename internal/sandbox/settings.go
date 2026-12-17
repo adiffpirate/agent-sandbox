@@ -18,6 +18,10 @@ type Settings struct {
 	NetworkMode string   `json:"network_mode"`
 	Domains     []string `json:"domains"`
 	Forwards    []int    `json:"forwards"`
+	// ForwardsLAN is the operator's LAN toggle for the whole forward list:
+	// on, the declared hostfwd binds every host interface; off (the default)
+	// keeps them loopback-only. The fixed control pair never rides it.
+	ForwardsLAN bool `json:"forwards_lan"`
 	// Instructions is the operator's optional global instruction text: it
 	// rides under the appliance's standing notice in both agents' instruction
 	// files at every boot (guest.RenderNotice). Empty = the notice alone.

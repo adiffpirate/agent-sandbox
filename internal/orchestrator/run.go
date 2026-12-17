@@ -371,13 +371,16 @@ func qemuConfig(sb *sandbox.Sandbox, cfg *config.ServerConfig, restrict bool, po
 	// Declared port forwards resolve through the slot's reserved family
 	// (sandbox.Settings.Forwards); a nil sandbox carries none.
 	var forwards []sandbox.ForwardPort
+	forwardsLAN := false
 	if sb != nil {
 		forwards = sandbox.ForwardHostPorts(ports, sb.Settings.Forwards)
+		forwardsLAN = sb.Settings.ForwardsLAN
 	}
 	return vm.RunConfig{
 		VMName: name, Memory: memory, Threads: threads,
 		Accel: accel, CPUModel: cpu, Restrict: restrict, WebPipe: webPipe,
-		Forwards: forwards,
+		Forwards:    forwards,
+		ForwardsLAN: forwardsLAN,
 	}
 }
 
