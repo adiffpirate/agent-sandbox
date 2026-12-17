@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -444,5 +446,245 @@ func TestFirstRunModelExemption(t *testing.T) {
 	responseCode(t, authRec, http.StatusOK)
 	if cfg.ModelPort != 18001 {
 		t.Errorf("authenticated model save did not persist: %+v", cfg)
+	}
+}
+
+// TestSessionsCookieNameContract pins the exported session cookie name and
+// the internal alias: agentproxy and the browser helpers must agree on
+// "as_session" with auth.go, and cookieName must stay an alias so existing
+// references cannot drift to a different literal.
+func TestSessionsCookieNameContract(t *testing.T) {
+	if SessionCookieName != "as_session" {
+		t.Errorf("SessionCookieName = %q, want %q", SessionCookieName, "as_session")
+	}
+	if cookieName != SessionCookieName {
+		t.Errorf("cookieName = %q, want it to alias SessionCookieName %q", cookieName, SessionCookieName)
+	}
+}
+
+// TestCheckLiveAndRejectedTokens covers the Check truth table: live tokens
+// pass; empty, unknown, malformed, and expired tokens fail; a nil store
+// fails closed instead of panicking.
+func TestCheckLiveAndRejectedTokens(t *testing.T) {
+	sessions := NewSessions(t.TempDir())
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	sessions.now = func() time.Time { return now }
+	token, err := sessions.Issue()
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if !sessions.Check(token) {
+		t.Error("Check rejected a live token")
+	}
+
+	if sessions.Check("") {
+		t.Error("Check accepted an empty token")
+	}
+
+	malformed := []string{
+		"not-a-session-token",
+		token[:len(token)-1],
+		token + "x",
+		"\x00\xff\xfe binary garbage",
+		strings.Repeat("A", sessionTokenSize*2),
+	}
+	for _, bad := range malformed {
+		if sessions.Check(bad) {
+			t.Errorf("Check accepted malformed token %q", bad)
+		}
+	}
+
+	// Past the 30-day TTL the token is expired, even though Check itself
+	// never prunes or rewrites anything.
+	now = now.Add(sessionTTL + time.Hour)
+	if sessions.Check(token) {
+		t.Error("Check accepted an expired token")
+	}
+
+	var nilSessions *Sessions
+	if nilSessions.Check(token) {
+		t.Error("nil Sessions accepted a token")
+	}
+}
+
+// TestCheckReadOnlyNoWrite pins the read-only contract the agentproxy gate
+// depends on: Check must never create or rewrite sessions.json, no matter
+// how often it is called or what it finds.
+func TestCheckReadOnlyNoWrite(t *testing.T) {
+	// A store that has never been saved: Check against in-memory tokens
+	// must not create sessions.json or leave temp files behind.
+	stateDir := t.TempDir()
+	path := filepath.Join(stateDir, "sessions.json")
+	sessions := NewSessions(stateDir)
+	sessions.mu.Lock()
+	sessions.tokens["in-memory-token"] = time.Now().Add(sessionTTL)
+	sessions.mu.Unlock()
+	for i := 0; i < 5; i++ {
+		if !sessions.Check("in-memory-token") {
+			t.Fatalf("Check rejected in-memory live token on call %d", i)
+		}
+		if sessions.Check("nope") {
+			t.Fatalf("Check accepted unknown token on call %d", i)
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Check created %s (stat err = %v)", path, err)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("Check left files in the state dir: %v", names)
+	}
+
+	// An existing sessions.json keeps its exact bytes, mtime, and directory
+	// contents across repeated Check calls, including calls against an
+	// expired clock and a wrong token.
+	stateDir = t.TempDir()
+	path = filepath.Join(stateDir, "sessions.json")
+	sessions = NewSessions(stateDir)
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	sessions.now = func() time.Time { return now }
+	token, err := sessions.Issue()
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	infoBefore, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	dirBefore, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+
+	for i := 0; i < 10; i++ {
+		if !sessions.Check(token) {
+			t.Fatalf("Check rejected a live token on call %d", i)
+		}
+		if sessions.Check("wrong") {
+			t.Fatalf("Check accepted a wrong token on call %d", i)
+		}
+	}
+	now = now.Add(sessionTTL + time.Hour)
+	if sessions.Check(token) {
+		t.Fatal("Check accepted an expired token")
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile after: %v", err)
+	}
+	infoAfter, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat after: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("Check rewrote sessions.json:\nbefore %q\nafter  %q", before, after)
+	}
+	if !infoBefore.ModTime().Equal(infoAfter.ModTime()) {
+		t.Errorf("Check touched sessions.json mtime: %v -> %v", infoBefore.ModTime(), infoAfter.ModTime())
+	}
+	dirAfter, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatalf("ReadDir after: %v", err)
+	}
+	if len(dirBefore) != len(dirAfter) {
+		t.Errorf("Check changed the state dir contents: %d -> %d entries", len(dirBefore), len(dirAfter))
+	}
+}
+
+// TestCheckDoesNotSlideExpiry pins that Check treats the stored expiry as
+// immutable: repeated checks near the deadline do not extend it, the token
+// dies exactly at the original deadline, and Check never prunes the map.
+func TestCheckDoesNotSlideExpiry(t *testing.T) {
+	sessions := NewSessions(t.TempDir())
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	sessions.now = func() time.Time { return now }
+	token, err := sessions.Issue()
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	expiry := now.Add(sessionTTL)
+
+	// Checks just before the deadline pass...
+	now = expiry.Add(-time.Hour)
+	if !sessions.Check(token) {
+		t.Fatal("Check rejected a token one hour before expiry")
+	}
+	now = expiry.Add(-time.Minute)
+	if !sessions.Check(token) {
+		t.Fatal("Check rejected a token one minute before expiry")
+	}
+
+	// ...and one hour past it the token is dead. If any Check had slid the
+	// expiry, the token would still be live here.
+	now = expiry.Add(time.Hour)
+	if sessions.Check(token) {
+		t.Error("Check accepted a token past its original expiry (expiry was slid)")
+	}
+
+	// The stored deadline is untouched and the expired entry was not pruned.
+	sessions.mu.Lock()
+	got, ok := sessions.tokens[token]
+	sessions.mu.Unlock()
+	if !ok {
+		t.Fatal("Check pruned the stored token")
+	}
+	if !got.Equal(expiry) {
+		t.Errorf("stored expiry = %v, want %v (Check must not slide)", got, expiry)
+	}
+}
+
+// TestSessionsValidSlidesAndSaves pins that Valid keeps its sliding-session
+// semantics after Check lands: a check near expiry moves the stored deadline
+// forward by 30 days and persists the new deadline to sessions.json.
+func TestSessionsValidSlidesAndSaves(t *testing.T) {
+	stateDir := t.TempDir()
+	path := filepath.Join(stateDir, "sessions.json")
+	sessions := NewSessions(stateDir)
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	sessions.now = func() time.Time { return now }
+	token, err := sessions.Issue()
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	now = now.Add(sessionTTL - time.Hour)
+	if !sessions.Valid(token) {
+		t.Fatal("Valid rejected a live token")
+	}
+	wantExpiry := now.Add(sessionTTL)
+	sessions.mu.Lock()
+	got, ok := sessions.tokens[token]
+	sessions.mu.Unlock()
+	if !ok {
+		t.Fatal("Valid dropped the token")
+	}
+	if !got.Equal(wantExpiry) {
+		t.Errorf("stored expiry after slide = %v, want %v", got, wantExpiry)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile after: %v", err)
+	}
+	if bytes.Equal(before, after) {
+		t.Error("Valid did not persist the slid expiry to sessions.json")
+	}
+	if !strings.Contains(string(after), token) {
+		t.Error("sessions.json lost the slid token")
 	}
 }

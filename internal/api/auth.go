@@ -29,7 +29,13 @@ const (
 	passphraseSaltBytes  = 16
 	passphraseHashBytes  = 32
 
-	cookieName       = "as_session"
+	// SessionCookieName is the exported contract name of the household
+	// session cookie. Keep in lockstep with cookieName and the browser and
+	// agentproxy helper assumptions: a drift here silently changes which
+	// cookie every consumer reads.
+	SessionCookieName = "as_session"
+
+	cookieName       = SessionCookieName
 	csrfHeader       = "X-Requested-With"
 	csrfValue        = "fetch"
 	sessionTokenSize = 32
@@ -282,6 +288,34 @@ func (s *Sessions) Valid(token string) bool {
 	s.tokens[matched] = now.Add(sessionTTL)
 	_ = s.saveLocked()
 	return true
+}
+
+// Check reports whether token matches a live, unexpired session. Unlike
+// Valid it is strictly read-only: it never slides an expiry, never prunes
+// expired tokens, and never writes sessions.json, so callers that validate
+// on every request (the agent proxy gate) cannot trigger a disk-write storm.
+// The comparison is constant time over every stored token: entries are all
+// examined, never short-circuited on the first match. A nil store answers
+// false. Expired tokens are treated as invalid but left on disk until a
+// mutating call prunes them.
+func (s *Sessions) Check(token string) bool {
+	if s == nil || token == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	supplied := []byte(token)
+	matched := false
+	for stored, expires := range s.tokens {
+		if !now.Before(expires) {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(stored), supplied) == 1 {
+			matched = true
+		}
+	}
+	return matched
 }
 
 // Revoke removes a token, e.g. on sign-out.
