@@ -1,8 +1,10 @@
 /* sandbox.js — the sandbox management page at #/s/<id> (Plan C Task 5),
-   plus the dispatch of its two sub-hashes to the real files and logs
-   sub-pages (js/views/files.js, js/views/logs.js; Task 6 replaced the
-   honest placeholders, the router resolution and cleanup contract are
-   untouched — renderSandbox still dispatches on params.sub). The modal
+   plus the dispatch of its sub-hashes to the real files and logs sub-pages
+   (js/views/files.js, js/views/logs.js; Task 6 replaced the honest
+   placeholders) and to the same-tab assistant stage (js/views/assistant.js,
+   Task 3.2 — #/s/<id>/assistant renders in place through the hash router:
+   no new tab, no reload). The router resolution and cleanup contract are
+   untouched — renderSandbox still dispatches on params.sub. The modal
    builders — every digest-pinned confirm/change dialog — live in
    js/views/sandboxmodals.js.
 
@@ -62,6 +64,7 @@ import { el, svgIcon, clear, toast } from "/js/ui.js";
 import { createSandboxModals } from "/js/views/sandboxmodals.js";
 import { renderFiles } from "/js/views/files.js";
 import { renderLogs } from "/js/views/logs.js";
+import { renderAssistant } from "/js/views/assistant.js";
 
 const AGENT_WORDS = { opencode: "OpenCode", hermes: "Hermes" };
 
@@ -91,8 +94,11 @@ const SERVER_WORDS = {
   "update-install": "installing an update",
 };
 
-// The assistant URL is built from the host the BROWSER already uses (same
-// LAN box), never from a daemon-reported address — the dashboard's rule.
+// The Address card's URL is built from the host the BROWSER already uses
+// (same LAN box), never from a daemon-reported address — the dashboard's
+// rule. The "Open assistant" anchor is a same-tab hash route (Task 3.2)
+// and does not go through here; the assistant view builds its frame URL
+// from the same rule.
 function agentUrl(port) {
   return "http://" + location.hostname + ":" + port;
 }
@@ -111,9 +117,12 @@ export function renderSandbox(ctx, params) {
   const view = document.getElementById("view");
   clear(view);
 
-  // Task 6's two sub-pages live in their own view files; they ride this
-  // route's sub dispatch (unchanged resolution + cleanup contract) and
-  // own their DOM and hooks from here on.
+  // Task 6's two sub-pages and Task 3.2's assistant stage live in their
+  // own view files; they ride this route's sub dispatch (unchanged
+  // resolution + cleanup contract) and own their DOM and hooks from here
+  // on. The assistant check MUST come before the files/logs pair: the
+  // bare `if (params.sub)` below would swallow every other sub-hash.
+  if (params.sub === "assistant") return renderAssistant(ctx, params);
   if (params.sub === "logs") return renderLogs(ctx, params);
   if (params.sub) return renderFiles(ctx, params);
 
@@ -489,10 +498,12 @@ export function renderSandbox(ctx, params) {
       head.appendChild(restart);
     }
     if (running && port) {
+      // Same-tab navigation (Task 3.2): a hash anchor into the assistant
+      // route, not an external URL — the hash router renders
+      // js/views/assistant.js in place, no new tab and no reload. The
+      // oversized filled accent (the screen's one) stays.
       const open = el("a", "btn btn-primary sb-open", "Open assistant");
-      open.href = agentUrl(port) + "/";
-      open.target = "_blank";
-      open.rel = "noopener noreferrer";
+      open.href = "#/s/" + encodeURIComponent(id) + "/assistant";
       head.appendChild(open);
     }
     view.appendChild(head);

@@ -25,9 +25,14 @@
    - (create is NOT a route: the wizard renders in the create overlay over the
      current page — js/views/wizard.js — opened by the topbar action or the
      dashboard ghost tile; an old #/new deep link falls back to #/)
-   - #/s/<id>  sandbox page (js/views/sandbox.js); optional /files and
-               /logs sub-hashes, id and sub passed to the view as
-               params = {id, sub} (the id is percent-decoded from the hash)
+   - #/s/<id>  sandbox page (js/views/sandbox.js); optional /files,
+               /logs, and /assistant sub-hashes, id and sub passed to
+               the view as params = {id, sub} (the id is percent-decoded
+               from the hash). The #/s/<id>/assistant sub-route
+               (Task 3.2, js/views/assistant.js) autohides the shell:
+               topbar and footer out, the sidebar an overlay drawer
+               opened by the floating Homebase pill, main a
+               full-viewport stage for the agent's framed web UI.
    - #/signin  sign-in (guest-only)
    - #/setup   first-run setup (guest-only; reached from the sign-in
                screen's own entry point — unauthenticated GET /api/state
@@ -159,11 +164,11 @@ const ROUTES = {
 };
 
 // The sandbox routes carry their id in the hash, so they cannot live in the
-// exact-match ROUTES table. The /files and /logs sub-hashes reach
-// renderSandbox's params.sub, which dispatches to js/views/files.js and
-// js/views/logs.js (Task 6); this resolution and the cleanup contract are
-// untouched by that dispatch.
-const SANDBOX_HASH = /^#\/s\/([^/]+)(?:\/(files|logs))?$/;
+// exact-match ROUTES table. The /files, /logs, and /assistant sub-hashes
+// reach renderSandbox's params.sub, which dispatches to js/views/files.js,
+// js/views/logs.js (Task 6), and js/views/assistant.js (Task 3.2); this
+// resolution and the cleanup contract are untouched by that dispatch.
+const SANDBOX_HASH = /^#\/s\/([^/]+)(?:\/(files|logs|assistant))?$/;
 const SANDBOX_ROUTE = { view: renderSandbox };
 
 function resolveRoute() {
@@ -195,6 +200,10 @@ const ctx = {
     hadSession = true;
     unreachableError = null;
     setStatus(state);
+    // Ring the bell for views that follow live state WITHOUT re-rendering
+    // (the assistant route reconciles its sandbox against every refresh;
+    // plan §1.8). The fresh DTO rides as detail.
+    window.dispatchEvent(new CustomEvent("asb:state", { detail: state }));
   },
   afterSignIn() {
     ctx.note = "";
@@ -267,6 +276,14 @@ function sandboxInState(id) {
   return null;
 }
 
+/* The router's assistant classification (Task 3.2): only the /assistant
+   sub-route of a sandbox flips the shell into autohide mode
+   (setShellMode assistant:true); every other route — including the guest,
+   401, and unreachable paths — keeps the normal panel shell. */
+function isAssistant(params) {
+  return Boolean(params && params.sub === "assistant");
+}
+
 function renderRoute() {
   cleanupView();
   closeDrawer(); // a route change always dismisses an open drawer
@@ -281,7 +298,12 @@ function renderRoute() {
   }
   const { route, params } = resolveRoute();
   if (session === null) return; // boot() renders when the state arrives
-  setShellMode({ authed: Boolean(session), assistant: false });
+  // Task 3.2: the /assistant sub-route autohides the shell. isAssistant is
+  // the pure params classification; the session term in the call is the
+  // guard that keeps the guest/401/unreachable paths at assistant: false —
+  // a signed-out deep link must render the sign-in screen with normal
+  // chrome, never an empty full-viewport stage.
+  setShellMode({ authed: Boolean(session), assistant: isAssistant(params) && Boolean(session) });
   setActiveNav(location.hash || "#/");
   if (session) {
     setStatus(session);

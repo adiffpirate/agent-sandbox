@@ -137,14 +137,14 @@ export function renderDashboard(ctx) {
       card.appendChild(chip);
       follow(job, chip);
     } else if (running && sb.agentWebPort) {
-      // Choice C's oversized Open. The URL is built from the HOST THE BROWSER
-      // ALREADY USES for the panel (the same machine on the LAN), never from
-      // any daemon-reported address — the port is the sandbox's published
-      // agent web port from the DTO.
+      // Choice C's oversized Open — now a SAME-TAB hash route (Task 3.2):
+      // #/s/<id>/assistant renders js/views/assistant.js through the hash
+      // router in place, no new tab and no reload. The frame inside that
+      // route is the only consumer of the agent web port, and it builds
+      // its URL from the HOST THE BROWSER ALREADY USES for the panel (the
+      // same machine on the LAN), never from a daemon-reported address.
       const open = el("a", "btn btn-primary btn-open", "Open assistant");
-      open.href = "http://" + location.hostname + ":" + sb.agentWebPort + "/";
-      open.target = "_blank";
-      open.rel = "noopener noreferrer";
+      open.href = "#/s/" + encodeURIComponent(sb.id) + "/assistant";
       card.appendChild(open);
     } else if (!running) {
       const start = el("button", "btn btn-outline", "Start");

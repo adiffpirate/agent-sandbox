@@ -427,10 +427,10 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 /* data-shell="assistant" (set by shell.js for #/s/<id>/assistant): topbar
    and footer out, the view becomes a full-viewport stage, the sidebar hides
    as an overlay drawer (opened by the Homebase pill) above the frame.
-   Z-order checklist: assistant frame (stage, auto) < drawer backdrop (45,
-   covers the iframe so clicks cannot reach the agent) < Homebase pill (46,
-   clickable only while the drawer is closed — the open sidebar covers it)
-   < drawer sidebar (50). */
+   Z-order checklist: assistant frame (1) < loading veil (2) < drawer
+   backdrop (45, covers the iframe so clicks cannot reach the agent) <
+   Homebase pill (46, clickable only while the drawer is closed — hidden
+   while the open drawer covers it) < drawer sidebar (50). */
 .app-shell[data-shell="assistant"] .topbar { display: none; }
 .app-shell[data-shell="assistant"] .footer-note { display: none; }
 .app-shell[data-shell="assistant"] .app-main { margin-left: 0; }
@@ -440,6 +440,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   padding: 0;
   height: 100vh;
   height: 100dvh;
+  overflow: hidden; /* the stage fills the viewport; the assistant UI owns its own scrolling */
 }
 .app-shell[data-shell="assistant"] .sidebar {
   transform: translateX(-100%);
@@ -480,6 +481,55 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   width: 100%; height: 100%;
   border: 0;
   background: var(--surface);
+}
+
+/* The full-viewport stage the route renders into (Task 3.2): the frame and
+   its veil are absolutely positioned children; the honest state card
+   centers in the same box. The stage never scrolls — the assistant UI
+   owns its own scrolling. */
+.assistant-stage {
+  position: relative;
+  width: 100%; height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+/* The frame fills the stage (z-index 1: above nothing shell-owned, below
+   the backdrop — the checklist above). */
+.assistant-stage .assistant-frame {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  border: 0;
+  background: var(--surface);
+  z-index: 1;
+}
+/* The loading veil covers the frame until its first load event (removed
+   by assistant.js then); above the frame (1), below everything
+   shell-owned. */
+.assistant-veil {
+  position: absolute; inset: 0;
+  z-index: 2;
+  display: grid; place-items: center;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 14px;
+}
+/* The honest non-iframe states (missing / stopped / no port): one
+   centered card, no frame at all. */
+.assistant-state {
+  height: 100%;
+  display: grid; place-items: center;
+  padding: 24px;
+}
+.assistant-state-card { width: 100%; max-width: 440px; }
+.assistant-state-card h1 { margin-bottom: 10px; }
+.assistant-state-card .assistant-state-reason { color: var(--muted); margin-bottom: 16px; }
+.assistant-state-card .btn { display: inline-flex; }
+/* While the drawer is open it covers the pill anyway (sidebar 50 > pill
+   46) — hide it so nothing peeks out from under the drawer edge and no
+   tap can reach it through the backdrop. */
+.app-shell[data-shell="assistant"].drawer-open .homebase-pill {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* ------------------------------- guest chrome ---------------------------- */
