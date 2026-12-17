@@ -193,6 +193,11 @@ func TestProxyRequestSanitization(t *testing.T) {
 	r.Header.Add("X-Forwarded-For", "5.6.7.8")
 	r.Header.Set("X-Forwarded-Host", "evil.example")
 	r.Header.Set("X-Forwarded-Proto", "https")
+	// The wildcard gap the review caught: variants beyond For/Host/Proto must
+	// be stripped too, not just the three ReverseProxy removes on its own.
+	r.Header.Set("X-Forwarded-Port", "444")
+	r.Header.Set("X-Forwarded-By", "evil.example")
+	r.Header.Set("X-Forwarded-Ssl", "on")
 	r.Header.Set("Forwarded", "for=1.2.3.4;host=evil.example;proto=https")
 	r.Header.Set("Connection", "keep-alive")
 	r.Header.Set("Keep-Alive", "timeout=5")
@@ -214,11 +219,20 @@ func TestProxyRequestSanitization(t *testing.T) {
 	// Everything the browser must not smuggle is gone.
 	for _, name := range []string{
 		"Cookie", "Proxy-Authorization", "X-Forwarded-For", "X-Forwarded-Host",
-		"X-Forwarded-Proto", "Forwarded", "Connection", "Keep-Alive",
+		"X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-By",
+		"X-Forwarded-Ssl", "Forwarded", "Connection", "Keep-Alive",
 		"Proxy-Connection", "Te", "Trailer",
 	} {
 		if vals := got.header.Values(name); len(vals) != 0 {
 			t.Errorf("upstream saw %s = %q, want stripped", name, vals)
+		}
+	}
+	// Belt-and-braces: no X-Forwarded-* claim of any kind reached upstream,
+	// so a future variant (X-Forwarded-ProtoBandwidth, -Via, ...) cannot slip
+	// through a fixed list.
+	for name := range got.header {
+		if strings.HasPrefix(name, "X-Forwarded-") {
+			t.Errorf("upstream saw %s = %q, want every X-Forwarded-* stripped", name, got.header.Values(name))
 		}
 	}
 	// The injected credential is the only Authorization, even though the

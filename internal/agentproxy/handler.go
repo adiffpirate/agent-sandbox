@@ -273,19 +273,29 @@ type credentialRetryKey struct{}
 // (§1.5 steps 5-6). It runs inside Rewrite, so it applies to every dispatch
 // — including a retry after a credential reload.
 func sanitizeOutboundRequest(out *http.Request, h *handler) {
+	// X-Forwarded-*: the constraint is absolute — no forwarding claim of any
+	// kind may reach the agent. A stale client or a compromised same-origin
+	// script (e.g. the agent UI itself) could otherwise influence the
+	// agent's scheme/port inference and redirect construction via
+	// X-Forwarded-Port/-By/-Ssl/... ReverseProxy's Rewrite flow removes only
+	// X-Forwarded-For/-Host/-Proto, so sweep the whole canonical prefix here.
+	// Header keys are canonicalized by textproto, so a prefix check on the map
+	// keys is exact; deleting during range is safe per the Go spec.
+	for name := range out.Header {
+		if strings.HasPrefix(name, "X-Forwarded-") {
+			delete(out.Header, name)
+		}
+	}
 	// Authorization/Cookie: the browser's own credentials are irrelevant to
 	// the agent, and the household session cookie must never leak into the
-	// sandbox. ReverseProxy already removes the hop-by-hop family
-	// (Proxy-Authorization et al.) and the X-Forwarded-* family in the
-	// Rewrite flow; stripping them here as well keeps this handler's
-	// sanitization contract independent of standard-library details.
+	// sandbox. Proxy-Authorization is hop-by-hop (ReverseProxy already drops
+	// it) and Forwarded is the RFC 7239 sibling of the X-Forwarded family;
+	// both are stripped explicitly so this handler's contract does not depend
+	// on standard-library details.
 	for _, name := range []string{
 		"Authorization",
 		"Proxy-Authorization",
 		"Cookie",
-		"X-Forwarded-For",
-		"X-Forwarded-Host",
-		"X-Forwarded-Proto",
 		"Forwarded",
 	} {
 		out.Header.Del(name)
