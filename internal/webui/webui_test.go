@@ -74,6 +74,7 @@ func TestAppAssetsServeWithTheirTypes(t *testing.T) {
 	wants := map[string]string{
 		"/css/app.css":               "text/css",
 		"/js/app.js":                 "text/javascript",
+		"/js/command.js":             "text/javascript",
 		"/js/shell.js":               "text/javascript",
 		"/js/api.js":                 "text/javascript",
 		"/js/ui.js":                  "text/javascript",

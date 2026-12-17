@@ -734,6 +734,79 @@ a.chip:hover { border-color: var(--muted); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+/* ------------------------------ command palette --------------------------- */
+/* Task 3.4 (js/command.js builds the DOM once, hidden). Z-order: above
+   every other layer — modal backdrop (40), drawer backdrop (45), drawer
+   sidebar (50), toast (50), create overlay (60) — the palette is the one
+   dialog that owns the screen while it is open. Tokens only; the entrance
+   collapses under prefers-reduced-motion at the foot of the file. */
+.palette-backdrop {
+  position: fixed; inset: 0; z-index: 70;
+  background: rgba(10, 12, 16, 0.55);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 12vh 16px 16px;
+}
+.palette-backdrop[hidden] { display: none; }
+.command-palette {
+  width: 100%;
+  max-width: 560px;
+  max-height: min(70vh, 560px);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-lg);
+  animation: palette-in 0.16s var(--ease);
+}
+@keyframes palette-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.palette-search {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.palette-search-icon { color: var(--muted); flex: none; width: 16px; height: 16px; }
+/* The input's own outline is suppressed inside the dialog (the global
+   :focus-visible ring would double up against the row); the search row
+   paints the accent line instead, so keyboard focus is never invisible. */
+.palette-search:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
+/* Scoped under .palette-search: the global input[type="text"] form rule
+   outranks a bare class on specificity (attribute selectors count), and
+   the palette field is deliberately borderless on the dialog surface. */
+.palette-search .palette-input {
+  flex: 1; min-width: 0;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  font: inherit; font-size: 15px;
+  padding: 4px 0;
+}
+.palette-search .palette-input:focus { outline: none; }
+.palette-search .palette-input::placeholder { color: var(--muted); }
+.palette-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
+.palette-group { padding: 4px 0; }
+.palette-group-label {
+  padding: 8px 10px 4px;
+  font-size: 11px; font-weight: 600;
+  letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--muted);
+}
+.palette-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 10px;
+  border-radius: var(--radius-btn);
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+/* The active option rides the pinned accent pair (WCAG AA in both ramps,
+   color_contract_test). */
+.palette-option.is-active { background: var(--accent); color: var(--accent-ink); }
+.palette-empty { margin: 0; padding: 18px 12px; color: var(--muted); font-size: 14px; }
+
 /* -------------------------------- toast -------------------------------- */
 .toast {
   position: fixed; left: 20px; bottom: 20px; z-index: 50;
@@ -1203,6 +1276,13 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   .nav-link { padding: 8px 10px; min-height: 44px; }
   .back-link { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
   .chip-x { min-width: 32px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; }
+
+  /* The palette fits the phone viewport (Task 3.4): the backdrop hugs the
+     edges, the dialog takes the height it needs, and the input stays at
+     the 16px no-zoom floor. */
+  .palette-backdrop { padding: 12px; }
+  .command-palette { max-height: calc(100vh - 24px); }
+  .palette-search .palette-input { font-size: 16px; }
 }
 
 /* ------------------------------- motion -------------------------------- */
@@ -1215,4 +1295,8 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   .card-dash:hover { transform: none; }
   /* The press-feedback travel is motion too: collapse it. */
   .btn:active:not(:disabled), .btn-open:active:not(:disabled), .dash-ghost:active { transform: none; }
+  /* The palette entrance collapses like every other motion (explicit
+     next to the design it belongs to; the universal rule above already
+     covers it). */
+  .command-palette { animation: none !important; }
 }

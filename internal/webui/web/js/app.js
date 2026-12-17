@@ -15,7 +15,10 @@
    shell, Task 3.1); this file drives it at the same points where it used
    to poke the header directly: setShellMode where setChromeAuthed was,
    setActiveNav where updateActiveNav was, setStatus/setContextTitle/
-   setSidebarContext at the chrome update points below.
+   setSidebarContext at the chrome update points below. The command
+   palette (Task 3.4) lives in js/command.js; this file wires its state
+   accessor, hash navigation, and the shared theme cycle at boot, and
+   closes it on every route change, 401 swap, and the unreachable screen.
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
@@ -67,6 +70,7 @@ import {
   setSidebarContext,
   closeDrawer,
 } from "/js/shell.js";
+import { initCommandPalette, openPalette, closePalette } from "/js/command.js";
 import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
@@ -111,21 +115,49 @@ function applyTheme(mode) {
   );
 }
 
-function initTheme() {
-  let mode = storedTheme();
+/* The cycle lives in module state so the toggle button and the command
+   palette action (Task 3.4, js/command.js) share ONE implementation:
+   themeMode is the current choice, cycleTheme advances it, setTheme
+   persists + applies it. The stored contract is unchanged: key
+   "asb-theme", order auto -> light -> dark -> auto, setItem for
+   light/dark, removeItem for auto, and <html data-theme> via applyTheme
+   (the index.html pre-apply snippet reads the same key before first
+   paint). */
+
+let themeMode = "auto";
+
+function persistTheme(mode) {
+  try {
+    if (mode === "auto") localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, mode);
+  } catch { /* storage blocked: cycle still applies for this visit */ }
+}
+
+function setTheme(mode) {
+  themeMode = mode;
+  persistTheme(mode);
   applyTheme(mode);
+}
+
+/* The two accessors the command palette consumes. */
+function getTheme() {
+  return themeMode;
+}
+
+function cycleTheme() {
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(themeMode) + 1) % THEME_ORDER.length];
+  setTheme(next);
+  return next;
+}
+
+function initTheme() {
+  themeMode = storedTheme();
+  applyTheme(themeMode);
   const button = document.getElementById("theme-toggle");
   if (!button) return;
-  button.addEventListener("click", () => {
-    mode = THEME_ORDER[(THEME_ORDER.indexOf(mode) + 1) % THEME_ORDER.length];
-    try {
-      if (mode === "auto") localStorage.removeItem(THEME_KEY);
-      else localStorage.setItem(THEME_KEY, mode);
-    } catch { /* storage blocked: cycle still applies for this visit */ }
-    applyTheme(mode);
-  });
+  button.addEventListener("click", () => cycleTheme());
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    if (mode === "auto") applyTheme(mode);
+    if (themeMode === "auto") applyTheme(themeMode);
   });
 }
 
@@ -287,6 +319,7 @@ function isAssistant(params) {
 function renderRoute() {
   cleanupView();
   closeDrawer(); // a route change always dismisses an open drawer
+  closePalette(); // …and the command palette: a hashchange must never leave it floating (Task 3.4)
   if (unreachableError) {
     // Sticky: while the daemon is unreachable we refuse to render ANY
     // route — a sign-in screen would claim knowledge we cannot have.
@@ -329,6 +362,7 @@ function renderRoute() {
 /* Unreachable daemon (network error, not 401): state cannot be known. */
 function renderUnreachable(err) {
   setShellMode({ authed: false, assistant: false }); // nav + primary action go nowhere while offline
+  closePalette(); // the honest offline screen never carries the palette
   setContextTitle("");
   setSidebarContext(null);
   const view = document.getElementById("view");
@@ -434,6 +468,7 @@ window.addEventListener("asb:unauthorized", () => {
   // renderRoute to hide them).
   setShellMode({ authed: false, assistant: false });
   closeDrawer();
+  closePalette(); // the sign-out swap dismisses the palette too (Task 3.4)
   setContextTitle("");
   setSidebarContext(null);
   const view = document.getElementById("view");
@@ -448,6 +483,19 @@ window.addEventListener("hashchange", renderRoute);
 
 initTheme();
 initNewSandbox();
-initShell({ onPalette: () => {} }); // Task 3.4 wires the real palette; the shell only gates + forwards
+initShell({ onPalette: () => openPalette() }); // the shell gates the trigger on auth and forwards here
+/* Task 3.4: the command palette. getState IS the auth gate — a guest
+   (false), a cold boot (null), or the unreachable screen all read as
+   null, so the palette never opens without a session (and the shell
+   hides the trigger for guests anyway). navigate rides the hash router;
+   openCreate is the existing wizard opener; the theme actions reuse the
+   shared cycle above. */
+initCommandPalette({
+  getState: () => (session && typeof session === "object" ? session : null),
+  navigate: (hash) => { location.hash = hash; },
+  openCreate: openCreateOverlay,
+  getTheme,
+  cycleTheme,
+});
 setShellMode({ authed: false, assistant: false }); // guest-first: no authenticated chrome flashes before boot resolves
 boot();
