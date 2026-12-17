@@ -17,6 +17,7 @@ package webui
 // across themes.
 
 import (
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -245,6 +246,69 @@ func TestOutlineButtonsStayVisibleOnDark(t *testing.T) {
 		}
 		if ink == line || ir+ig+ib <= lr+lg+lb {
 			t.Errorf("dark --outline-ink %s is not clearly brighter than --line %s — button text was rendering like disabled gray", ink, line)
+		}
+	}
+}
+
+// wcagChannel linearizes one 8-bit channel per WCAG 2.1 relative
+// luminance.
+func wcagChannel(v int) float64 {
+	c := float64(v) / 255
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func wcagLuminance(t *testing.T, hex string) float64 {
+	t.Helper()
+	r, g, b := rgbOf(t, hex)
+	return 0.2126*wcagChannel(r) + 0.7152*wcagChannel(g) + 0.0722*wcagChannel(b)
+}
+
+// contrastRatio is the WCAG 2.1 contrast ratio between two token colors
+// (1..21, lighter normalized on top).
+func contrastRatio(t *testing.T, fg, bg string) float64 {
+	t.Helper()
+	l1 := wcagLuminance(t, fg)
+	l2 := wcagLuminance(t, bg)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+// TestKeyTokenPairsMeetWcagAA pins §1.8's contrast INTENT at the token
+// level: body ink and muted ink on the page background, the accent
+// button's ink-on-accent, the sidebar ink on the graphite sidebar, and the
+// focus ring against the page — in both ramps. Exact hexes may move with
+// art direction; the WCAG AA floors may not (4.5:1 normal text, 3:1 for
+// UI/large incl. focus rings). A future palette that "tunes for dark" into
+// unreadability fails here instead of in a screenshot review.
+func TestKeyTokenPairsMeetWcagAA(t *testing.T) {
+	css := mustReadCSS(t)
+	type pair struct {
+		fg  string
+		bg  string
+		min float64
+	}
+	pairs := []pair{
+		{"--ink", "--bg", 4.5},
+		{"--muted", "--bg", 4.5},
+		{"--accent-ink", "--accent", 4.5},
+		{"--sidebar-ink", "--sidebar-bg", 4.5},
+		{"--focus-ring", "--bg", 3.0},
+	}
+	ramps := map[string]string{
+		"light": cssBlock(t, css, ":root {"),
+		"dark":  cssBlock(t, css, `[data-theme="dark"] {`),
+	}
+	for name, block := range ramps {
+		for _, p := range pairs {
+			ratio := contrastRatio(t, cssToken(t, block, p.fg), cssToken(t, block, p.bg))
+			if ratio < p.min {
+				t.Errorf("%s ramp: %s on %s = %.2f:1, below the %.1f:1 WCAG AA floor — text/ring must stay readable", name, p.fg, p.bg, ratio, p.min)
+			}
 		}
 	}
 }

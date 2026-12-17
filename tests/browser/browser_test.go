@@ -95,6 +95,14 @@ func TestFirstRunSetup(t *testing.T) {
 	defer tab.cancelTab()
 
 	tab.navigate(fix.baseURL + "/")
+	// Guest chrome contract (Task 3.1 shell): the minimal strip — wordmark +
+	// theme toggle — stays visible for a signed-out visitor, and the footer
+	// honesty sentence rides every normal page, guest included. The
+	// auth-aware half (nav/primary hidden) is pinned in scenario (e).
+	if got := tab.jsStr(guestChromeExpr()); got != "visible/visible" {
+		t.Fatalf("guest chrome lost the wordmark/theme-toggle strip (%s)", got)
+	}
+	tab.wantText("This page speaks plain HTTP on your local network", "a-guest-footer-note")
 	// The guest sign-in screen. On a COLD first visit (no cookie ever) the
 	// panel shows its plain entry copy — nothing has "ended" — and the
 	// "The session ended. Sign in again." line is pinned ABSENT (it may
@@ -1338,6 +1346,50 @@ func drawerToggleVisibleExpr() string {
 	return `(function(){var e=document.getElementById('sidebar-toggle');return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';})()`
 }
 
+// guestChromeExpr reports whether the guest-minimal chrome — the wordmark
+// and the theme toggle, the only two surfaces a signed-out visitor keeps —
+// is actually visible. offsetParent catches display:none subtrees and
+// unrendered nodes; computed display/visibility catch the CSS hides. The
+// companion inert/aria-hidden pins prove the strip is LIVE chrome, not a
+// decorative corpse.
+func guestChromeExpr() string {
+	return `(function(){function vis(e){if(!e)return 'missing';var s=getComputedStyle(e);if(s.display==='none'||s.visibility==='hidden')return 'hidden';return e.offsetParent!==null?'visible':'hidden';}return vis(document.querySelector('a.wordmark'))+'/'+vis(document.getElementById('theme-toggle'));})()`
+}
+
+// sidebarInertExpr reports whether #sidebar currently carries the inert
+// attribute, and sidebarAriaHiddenExpr its aria-hidden value — the honest
+// visibility contract: inert+aria-hidden exactly when the sidebar is NOT
+// effectively visible (phone drawer closed, assistant closed), never when
+// it is real chrome (desktop, open drawer, guest strip).
+func sidebarInertExpr() string {
+	return `String(document.getElementById('sidebar').hasAttribute('inert'))`
+}
+
+func sidebarAriaHiddenExpr() string {
+	return `String(document.getElementById('sidebar').getAttribute('aria-hidden'))`
+}
+
+// waitForShellAuthed polls until #app carries the given data-authed value.
+// The shell is guest-first BY DESIGN (the HTML ships data-authed="false" so
+// no authenticated chrome can flash), and boot() flips the attribute once
+// GET /api/state resolves — so pinning authenticated chrome immediately
+// after a navigate() races the boot. Wait for the flip, then pin.
+func (b *browserTab) waitForShellAuthed(want string) {
+	b.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		got := b.jsStr(`document.getElementById('app').getAttribute('data-authed') || ''`)
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			b.shot("FAILED-shell-authed")
+			b.t.Fatalf("shell data-authed stayed %q, want %q", got, want)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // overlayOpen reports whether the create overlay's backdrop is in the DOM —
 // the single source of truth for "the wizard is floating over the page".
 func (b *browserTab) overlayOpen() bool {
@@ -1382,6 +1434,13 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
 		t.Fatalf("auth-aware chrome did not hide nav + New sandbox for a guest (sidebar-nav/new-sandbox: %s)", got)
 	}
+	// The KEPT half of guest chrome: wordmark + theme toggle visible, and
+	// the footer honesty sentence present — hiding the auth-aware chrome
+	// must not leave a branded void.
+	if got := tab.jsStr(guestChromeExpr()); got != "visible/visible" {
+		t.Fatalf("guest chrome lost the wordmark/theme-toggle strip (%s)", got)
+	}
+	tab.wantText("This page speaks plain HTTP on your local network", "e-guest-footer-note")
 	tab.signInUI(pass)
 	tab.wantText("No sandboxes yet.", "e-empty-dashboard")
 	// The empty dashboard's absent-golden guidance (m6): shown only when the
@@ -1546,14 +1605,20 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	// not overflow horizontally. (Task 4.3 deepens the drawer/phone pins.)
 	tab.setViewport(390, 844)
 	tab.navigate(fix.baseURL + "/")
+	// Guest-first boot: wait for the authenticated flip before pinning the
+	// phone chrome (see waitForShellAuthed).
+	tab.waitForShellAuthed("true")
 	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
 		t.Fatalf("phone viewport hid nav or New sandbox (sidebar-nav/new-sandbox: %s)", got)
 	}
 	if got := tab.jsStr(drawerToggleVisibleExpr()); got != "visible" {
 		t.Fatalf("phone viewport hid the drawer menu toggle (#sidebar-toggle: %s)", got)
 	}
-	// The drawer opens from the topbar toggle over the content, and Escape
-	// closes it again (focus returns to the opener).
+	// The drawer opens from the topbar toggle over the content. An open
+	// drawer must be REAL chrome, not aria-hidden decoration: no inert, no
+	// aria-hidden, the toggle announces expanded, and focus lands inside the
+	// sidebar. (This pin exists for the inert bug: a visibly open drawer
+	// that is inert is dead to taps and to assistive tech end-to-end.)
 	tab.call(`jsClick('#sidebar-toggle')`, "e-phone-drawer-open")
 	if got := tab.jsStr(`String(document.getElementById('sidebar').classList.contains('drawer-open'))`); got != "true" {
 		t.Fatalf("phone drawer did not open from the topbar toggle (drawer-open: %s)", got)
@@ -1561,10 +1626,48 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(`getComputedStyle(document.getElementById('sidebar')).visibility`); got != "visible" {
 		t.Fatalf("open phone drawer sidebar is not visibility:visible (%s)", got)
 	}
+	if got := tab.jsStr(sidebarInertExpr()); got != "false" {
+		t.Fatalf("open phone drawer sidebar is inert — dead taps and dead focus (inert: %s)", got)
+	}
+	if got := tab.jsStr(sidebarAriaHiddenExpr()); got != "null" {
+		t.Fatalf("open phone drawer sidebar carries aria-hidden=%s — hidden from assistive tech", got)
+	}
+	if got := tab.jsStr(`document.getElementById('sidebar-toggle').getAttribute('aria-expanded')`); got != "true" {
+		t.Fatalf("open drawer did not announce aria-expanded=true (%s)", got)
+	}
+	if got := tab.jsStr(`String(document.getElementById('sidebar').contains(document.activeElement))`); got != "true" {
+		t.Fatalf("open drawer did not move focus inside the sidebar (activeElement outside: %s)", got)
+	}
 	tab.shot("e07b-phone-drawer")
+	// Escape closes it again, restoring the hidden state honestly: inert +
+	// aria-hidden back on, the toggle un-expanded, focus back on the opener.
 	tab.js(`(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return 'OK';})()`)
 	if got := tab.jsStr(`String(document.getElementById('sidebar').classList.contains('drawer-open'))`); got != "false" {
 		t.Fatalf("phone drawer did not close on Escape (drawer-open: %s)", got)
+	}
+	if got := tab.jsStr(`document.getElementById('sidebar-toggle').getAttribute('aria-expanded')`); got != "false" {
+		t.Fatalf("closed drawer did not un-expand the toggle (aria-expanded: %s)", got)
+	}
+	if got := tab.jsStr(sidebarInertExpr()); got != "true" {
+		t.Fatalf("closed phone drawer sidebar is not inert again (inert: %s)", got)
+	}
+	if got := tab.jsStr(sidebarAriaHiddenExpr()); got != "true" {
+		t.Fatalf("closed phone drawer sidebar is not aria-hidden again (%s)", got)
+	}
+	if got := tab.jsStr(`String(document.activeElement === document.getElementById('sidebar-toggle'))`); got != "true" {
+		t.Fatalf("closed drawer did not return focus to the opener (#sidebar-toggle)")
+	}
+	// Reopen and navigate FROM INSIDE the drawer: the nav link click must
+	// work (an inert sidebar swallows it), route to the new page, and close
+	// the drawer so no drawer chrome floats over it.
+	tab.call(`jsClick('#sidebar-toggle')`, "e-phone-drawer-reopen")
+	tab.clickText(`a.nav-link[href="#/server"]`, "Settings", "e-phone-drawer-nav")
+	tab.wantTextTimeout("System image", "e-phone-drawer-navigated", 30*time.Second)
+	if got := tab.jsStr(`document.getElementById('sidebar-toggle').getAttribute('aria-expanded')`); got != "false" {
+		t.Fatalf("nav-link navigation left the drawer open (aria-expanded: %s)", got)
+	}
+	if got := tab.jsStr(sidebarInertExpr()); got != "true" {
+		t.Fatalf("sidebar is not inert again after the drawer closed on navigation (inert: %s)", got)
 	}
 	if over := tab.jsStr(`String(document.documentElement.scrollWidth - document.documentElement.clientWidth)`); over != "0" {
 		t.Fatalf("phone viewport overflows horizontally by %s px", over)
@@ -1586,6 +1689,23 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
 		t.Fatalf("after a 401 the chrome stayed visible (sidebar-nav/new-sandbox: %s)", got)
 	}
+	// The 401 swap lands on a PHONE viewport here: the guest chrome must be
+	// the minimal LIVE strip, not a dead drawer — brand + theme toggle stay
+	// visible and not inert, and the theme toggle still answers a tap (the
+	// guest is never locked out of the one control that stays).
+	if got := tab.jsStr(guestChromeExpr()); got != "visible/visible" {
+		t.Fatalf("phone guest chrome lost the wordmark/theme-toggle strip (%s)", got)
+	}
+	if got := tab.jsStr(sidebarInertExpr()); got != "false" {
+		t.Fatalf("phone guest sidebar is inert — brand/theme toggle dead to taps and AT (inert: %s)", got)
+	}
+	themeBefore := tab.jsStr(`document.documentElement.getAttribute('data-theme') || 'auto'`)
+	tab.call(`jsClick('#theme-toggle')`, "e-401-phone-theme")
+	themeAfter := tab.jsStr(`document.documentElement.getAttribute('data-theme') || 'auto'`)
+	if themeAfter == themeBefore {
+		t.Fatalf("guest theme toggle did not respond at phone viewport (before %s, after %s)", themeBefore, themeAfter)
+	}
+	tab.shot("e09-phone-guest")
 
 	tab.checkAirGap()
 	tab.checkNoDialogs()

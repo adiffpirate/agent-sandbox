@@ -488,9 +488,13 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    context, status, account, the whole topbar, and every auth-aware action
    are hidden, not merely inert: a signed-out visitor has no sandboxes to
    navigate to and cannot create one, so showing them would be a fake
-   affordance (spec decision). These rules outrank the drawer rules by
-   specificity, so a guest never sees off-canvas sidebar states. */
-.app-shell[data-authed="false"] .sidebar {
+   affordance (spec decision). Keyed on the #app ID (not .app-shell class)
+   so these rules outrank every drawer/assistant CLASS rule regardless of
+   source order — the 899px drawer block below sits later in the file at
+   equal class specificity, and a comment alone would not keep a guest out
+   of off-canvas states. shell.js additionally refuses to open the drawer
+   for guests, so .drawer-open never rides a guest strip. */
+#app[data-authed="false"] .sidebar {
   position: static;
   width: auto;
   height: auto;
@@ -506,18 +510,18 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   transition: none;
   z-index: auto;
 }
-.app-shell[data-authed="false"] .sidebar-footer {
+#app[data-authed="false"] .sidebar-footer {
   margin-top: 0; margin-left: auto;
   padding-top: 0; border-top: 0;
 }
-.app-shell[data-authed="false"] #sidebar-nav,
-.app-shell[data-authed="false"] #sidebar-context,
-.app-shell[data-authed="false"] #server-status,
-.app-shell[data-authed="false"] #sidebar-account,
-.app-shell[data-authed="false"] #sidebar-toggle,
-.app-shell[data-authed="false"] #topbar,
-.app-shell[data-authed="false"] #new-sandbox { display: none; }
-.app-shell[data-authed="false"] .app-main { margin-left: 0; }
+#app[data-authed="false"] #sidebar-nav,
+#app[data-authed="false"] #sidebar-context,
+#app[data-authed="false"] #server-status,
+#app[data-authed="false"] #sidebar-account,
+#app[data-authed="false"] #sidebar-toggle,
+#app[data-authed="false"] #topbar,
+#app[data-authed="false"] #new-sandbox { display: none; }
+#app[data-authed="false"] .app-main { margin-left: 0; }
 
 /* -------------------------------- cards -------------------------------- */
 .card {
@@ -624,7 +628,7 @@ a.chip:hover { border-color: var(--muted); }
 
 /* ------------------------------- progress ------------------------------ */
 .progress { height: 8px; border-radius: var(--radius-pill); background: var(--progress-track); overflow: hidden; }
-.progress-fill { height: 100%; border-radius: var(--radius-pill); background: var(--accent); transition: width 0.3s var(--ease); }
+.progress-fill { height: 100%; border-radius: var(--radius-pill); background: var(--accent); transition: width var(--dur) var(--ease); }
 
 /* -------------------------------- modal -------------------------------- */
 .modal-backdrop {

@@ -46,10 +46,18 @@ function isMobileViewport() {
 }
 
 /* True when the sidebar is real chrome the user can see and tab into:
-   desktop panel (always), or either drawer mode while it is open. */
+   - GUEST: the minimal strip (brand + theme toggle) is always visible
+     chrome — never inert, never aria-hidden, or the sign-in screen's only
+     live controls die to taps and to assistive tech.
+   - ASSISTANT: only the overlay drawer (opened by the Homebase pill).
+   - PANEL: the desktop's fixed sidebar; on a phone viewport only while
+     the drawer is open.
+   The drawer-open term is what keeps an OPEN phone drawer live: a visibly
+   sliding drawer that stays inert is dead to taps and to AT end-to-end. */
 function sidebarEffectivelyVisible() {
+  if (!modeAuthed) return true;
   if (modeAssistant) return drawerOpen;
-  return !isMobileViewport();
+  return drawerOpen || !isMobileViewport();
 }
 
 function focusablesInSidebar() {
