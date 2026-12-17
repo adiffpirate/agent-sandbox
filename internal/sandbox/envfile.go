@@ -108,15 +108,15 @@ func ValidateAPIKey(key string) error {
 // file is created, including its parent directories.
 func LoadEnv(envFile string) (*Env, error) {
 	data, err := os.ReadFile(envFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read settings file %s: %w", envFile, err)
-	}
-
 	e := &Env{}
 	if err == nil {
-		e.LLMAPIKey = envValue(data, "LLM_API_KEY")
-		e.OpenCodePassword = decodePassword(envValue(data, "OPENCODE_PASSWORD"))
-		e.HermesPassword = decodePassword(envValue(data, "HERMES_PASSWORD"))
+		parsed, perr := parseEnvFile(data)
+		if perr != nil {
+			return nil, perr
+		}
+		e = parsed
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read settings file %s: %w", envFile, err)
 	}
 
 	// A blank password means "generate one", never "run without a password".
@@ -126,10 +126,38 @@ func LoadEnv(envFile string) (*Env, error) {
 	if e.HermesPassword == "" {
 		e.HermesPassword = RandomSecret()
 	}
-	if err := ValidateAPIKey(e.LLMAPIKey); err != nil {
+	if err := WriteEnv(envFile, e); err != nil {
 		return nil, err
 	}
-	if err := WriteEnv(envFile, e); err != nil {
+	return e, nil
+}
+
+// ReadEnv parses an existing settings file without generating passwords or
+// rewriting the file: blank passwords stay blank (the manager and handler
+// fail closed on a missing credential instead of inventing one), and the
+// file is only ever read. A missing file returns an error wrapping
+// os.ErrNotExist; nothing is created, not even the parent directories. The
+// parsing rules are the shared parseEnvFile helper, so ReadEnv sees exactly
+// what LoadEnv would store.
+func ReadEnv(envFile string) (*Env, error) {
+	data, err := os.ReadFile(envFile)
+	if err != nil {
+		return nil, fmt.Errorf("read settings file %s: %w", envFile, err)
+	}
+	return parseEnvFile(data)
+}
+
+// parseEnvFile is the one parser behind LoadEnv and ReadEnv: the awk
+// reference value semantics (envValue), the asb64: marker decoding, and the
+// API-key validation. Keeping a single parser is what guarantees the
+// read-only credential path cannot drift from the write path.
+func parseEnvFile(data []byte) (*Env, error) {
+	e := &Env{
+		LLMAPIKey:        envValue(data, "LLM_API_KEY"),
+		OpenCodePassword: decodePassword(envValue(data, "OPENCODE_PASSWORD")),
+		HermesPassword:   decodePassword(envValue(data, "HERMES_PASSWORD")),
+	}
+	if err := ValidateAPIKey(e.LLMAPIKey); err != nil {
 		return nil, err
 	}
 	return e, nil
