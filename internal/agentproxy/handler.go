@@ -7,6 +7,8 @@
 package agentproxy
 
 import (
+	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html/template"
@@ -88,28 +90,68 @@ func NewHandler(cfg HandlerConfig) http.Handler {
 	h.proxy = &httputil.ReverseProxy{
 		// Fixed upstream: the request can never choose where we dial. The
 		// inbound path/query are preserved byte-for-byte and Host stays the
-		// agent origin the browser used (§1.5 step 7). Request sanitization,
-		// credential injection, and response framing land with the full
-		// proxy mechanics task.
+		// agent origin the browser used (§1.5 step 7).
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = upstream.Scheme
 			pr.Out.URL.Host = upstream.Host
 			pr.Out.Host = pr.In.Host
+			// Preserve the inbound query byte-for-byte. ReverseProxy runs
+			// cleanQueryParams on the outbound query before Rewrite, and
+			// under this module's Go version that re-encodes (or drops) any
+			// query with a % escape, a semicolon, or an odd shape — the
+			// agent UI's asset/API parameter strings must survive untouched.
+			// Copying the inbound RawQuery back is the documented mechanism.
+			// This is safe here because the upstream is the fixed loopback
+			// sandbox (never request-steered) and the client is already
+			// session- and CSRF-gated, so there is no proxy/upstream query
+			// interpretation mismatch to smuggle through.
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+			sanitizeOutboundRequest(pr.Out, h)
+		},
+		// FlushInterval -1 flushes every chunk for SSE and streamed agent
+		// responses. Go also auto-flushes text/event-stream and unknown-length
+		// responses, so the streaming tests pin the observable behavior, not
+		// this knob alone (spike homebase-opencode.md §6 caveat 2).
+		FlushInterval: -1,
+		ModifyResponse: func(res *http.Response) error {
+			return h.modifyUpstreamResponse(res)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			// Never surface the dial error (it can contain the upstream
-			// address) to the browser; log only the sandbox, method, and
-			// error class.
-			if cfg.Logf != nil {
-				cfg.Logf(fmt.Sprintf("agentproxy: sandbox %s: %s %s upstream error (%T)", cfg.SandboxID, r.Method, r.URL.Path, err))
-			}
-			writeErrorPage(w, cfg, http.StatusBadGateway, upstreamGonePage(panelOriginOf(r.Host, cfg.PanelPort), cfg.SandboxID))
+			h.handleProxyError(w, r, err)
 		},
 	}
 	if cfg.Transport != nil {
 		h.proxy.Transport = cfg.Transport
+	} else {
+		h.proxy.Transport = newTunedTransport()
 	}
 	return h
+}
+
+// newTunedTransport is the §1.5 step 7 transport: a fixed direct dial to the
+// loopback sandbox, never steered by the environment, with compression off so
+// no layer between upstream and browser can mutate bytes (the CSP sha256 pin
+// and the byte-for-byte body rule depend on it). Agent turns can take long,
+// so there is deliberately no ResponseHeaderTimeout; the dial itself is capped
+// at 2s so a stopped sandbox fails fast into the generic 502.
+func newTunedTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 nil,
+		DialContext:           agentDialer().DialContext,
+		DisableCompression:    true,
+		ResponseHeaderTimeout: 0,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   32,
+	}
+}
+
+// agentDialer is split out so tests can pin the dial timeout: 2s to connect
+// to the loopback sandbox, or the request fails fast into the generic 502.
+func agentDialer() *net.Dialer {
+	return &net.Dialer{
+		Timeout:   2 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 }
 
 type handler struct {
@@ -192,8 +234,181 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5-7. The request passed every gate: hand it to the fixed upstream.
+	// 6. Credential availability (§1.5 step 6): the OpenCode flow injects
+	//    Basic auth from the per-sandbox credential cache; an unknown agent
+	//    or empty password fails closed with a generic 502 before the dial,
+	//    with no secret in the message or log. The Hermes credential flow
+	//    (server-side session jar) lands with its own task; until then a
+	//    hermes handler proxies without injection.
+	if h.cfg.Agent == agentOpenCode {
+		if creds, err := h.loadCredentials(); !h.credentialsValid(creds, err) {
+			h.logf("agentproxy: sandbox %s: %s refused, credentials unavailable", h.cfg.SandboxID, r.Method)
+			writeErrorPage(w, h.cfg, http.StatusBadGateway, upstreamGonePage(panelOrigin, h.cfg.SandboxID))
+			return
+		}
+	}
+
+	// 7-8. The request passed every gate: hand it to the fixed upstream.
 	h.proxy.ServeHTTP(w, r)
+}
+
+// errCredentialRetry and errCredentialFinal are ModifyResponse sentinels
+// routed to ErrorHandler: an upstream auth challenge is never forwarded, it
+// either buys one credential-reload retry (safe methods only) or fails
+// closed with the generic 502. errNoResponseRequest covers the impossible
+// case of a response with no request reference — also fail-closed 502.
+var (
+	errCredentialRetry = errors.New("agentproxy: upstream auth challenge; retry once with reloaded credentials")
+	errCredentialFinal = errors.New("agentproxy: upstream auth challenge")
+	errNoResponseReq   = errors.New("agentproxy: upstream response without a request reference")
+)
+
+// credentialRetryKey marks an outbound request that has already consumed its
+// single credential-reload retry (§1.6), so a second challenge fails closed
+// instead of looping.
+type credentialRetryKey struct{}
+
+// sanitizeOutboundRequest strips the request headers a browser must not be
+// able to smuggle to the agent and injects the OpenCode credential
+// (§1.5 steps 5-6). It runs inside Rewrite, so it applies to every dispatch
+// — including a retry after a credential reload.
+func sanitizeOutboundRequest(out *http.Request, h *handler) {
+	// Authorization/Cookie: the browser's own credentials are irrelevant to
+	// the agent, and the household session cookie must never leak into the
+	// sandbox. ReverseProxy already removes the hop-by-hop family
+	// (Proxy-Authorization et al.) and the X-Forwarded-* family in the
+	// Rewrite flow; stripping them here as well keeps this handler's
+	// sanitization contract independent of standard-library details.
+	for _, name := range []string{
+		"Authorization",
+		"Proxy-Authorization",
+		"Cookie",
+		"X-Forwarded-For",
+		"X-Forwarded-Host",
+		"X-Forwarded-Proto",
+		"Forwarded",
+	} {
+		out.Header.Del(name)
+	}
+	if h.cfg.Agent != agentOpenCode {
+		// The Hermes session jar (Task 1.4) will inject its cookie pair
+		// here; until then hermes proxies without injection.
+		return
+	}
+	creds, err := h.loadCredentials()
+	if !h.credentialsValid(creds, err) {
+		// The pre-dial gate already answers this shape with a 502; never
+		// half-inject if the cache turns bad between the two calls.
+		return
+	}
+	// Exactly Basic base64("opencode:"+password), recomputed per request so
+	// a password rotation takes effect on the next dial (§1.6). base64 makes
+	// header injection impossible even for hostile password characters.
+	out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(agentOpenCode+":"+creds.OpenCodePassword)))
+}
+
+// modifyUpstreamResponse is the ModifyResponse hook: it routes upstream auth
+// challenges to the retry/502 machinery and applies the response sanitizer
+// to everything else. Returning an error makes ReverseProxy close the
+// response body and call ErrorHandler before anything reaches the client.
+func (h *handler) modifyUpstreamResponse(res *http.Response) error {
+	if res.Request == nil {
+		// Without the outbound request there is no agent host and no panel
+		// origin to frame against: fail closed rather than emit a
+		// half-sanitized response.
+		return errNoResponseReq
+	}
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		// §1.6: an upstream 401/403 challenge (with its WWW-Authenticate)
+		// never reaches the iframe — it would show a credential wall the
+		// user cannot complete. Safe methods get exactly one credential
+		// reload + retry; unsafe methods are never replayed, and a second
+		// challenge fails closed.
+		if isSafeMethod(res.Request.Method) &&
+			res.Request.Context().Value(credentialRetryKey{}) == nil {
+			return errCredentialRetry
+		}
+		return errCredentialFinal
+	}
+	sanitizeUpstreamResponse(res,
+		panelOriginOf(res.Request.Host, h.cfg.PanelPort),
+		h.upstream.Host,
+		res.Request.Host)
+	return nil
+}
+
+// handleProxyError is the ReverseProxy ErrorHandler. It answers transport
+// failures and terminal auth challenges with the generic 502, and performs
+// the single credential-reload retry for safe methods. The dial error string
+// can carry the upstream address, so logs get the error class only — never
+// headers, cookies, passwords, bodies, or the upstream URL (§1.5 step 7).
+func (h *handler) handleProxyError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errCredentialRetry) {
+		h.retryWithReloadedCredentials(w, r)
+		return
+	}
+	h.logf("agentproxy: sandbox %s: %s upstream error (%T)", h.cfg.SandboxID, r.Method, err)
+	h.writeUpstreamGone(w, r)
+}
+
+// retryWithReloadedCredentials reloads the credential cache once and
+// re-dispatches the outbound request a single time. r is the outbound
+// request ReverseProxy built; nothing has been written to the client yet
+// (ModifyResponse runs before the first byte), so re-dispatching through the
+// same proxy is safe. The retry marker in the context caps the loop at one.
+func (h *handler) retryWithReloadedCredentials(w http.ResponseWriter, r *http.Request) {
+	creds, err := h.loadCredentials()
+	if !h.credentialsValid(creds, err) {
+		h.logf("agentproxy: sandbox %s: %s credentials unavailable on auth retry", h.cfg.SandboxID, r.Method)
+		h.writeUpstreamGone(w, r)
+		return
+	}
+	h.logf("agentproxy: sandbox %s: %s upstream auth challenge, retrying once with reloaded credentials", h.cfg.SandboxID, r.Method)
+	retried := r.Clone(context.WithValue(r.Context(), credentialRetryKey{}, true))
+	h.proxy.ServeHTTP(w, retried)
+}
+
+// writeUpstreamGone answers the generic 502 for a request that already
+// passed every gate. r is the outbound request, whose Host is the agent
+// origin; the panel link is built from that validated Host.
+func (h *handler) writeUpstreamGone(w http.ResponseWriter, r *http.Request) {
+	writeErrorPage(w, h.cfg, http.StatusBadGateway,
+		upstreamGonePage(panelOriginOf(r.Host, h.cfg.PanelPort), h.cfg.SandboxID))
+}
+
+// loadCredentials reads the credential cache, tolerating a nil function so
+// the fail-closed path never panics.
+func (h *handler) loadCredentials() (Credentials, error) {
+	if h.cfg.Credentials == nil {
+		return Credentials{}, errors.New("agentproxy: no credentials function")
+	}
+	return h.cfg.Credentials()
+}
+
+// credentialsValid validates resolved credentials for the handler's agent.
+// OpenCode requires the resolved credentials to name opencode with a
+// non-empty password (§1.5 step 6); hermes validation belongs to the session
+// jar task (1.4), so a hermes handler only requires the lookup to succeed.
+func (h *handler) credentialsValid(c Credentials, err error) bool {
+	if err != nil {
+		return false
+	}
+	if h.cfg.Agent == agentOpenCode {
+		return c.Agent == agentOpenCode && c.OpenCodePassword != ""
+	}
+	return true
+}
+
+func (h *handler) logf(format string, args ...any) {
+	if h.cfg.Logf != nil {
+		h.cfg.Logf(fmt.Sprintf(format, args...))
+	}
+}
+
+// isSafeMethod reports GET/HEAD: the only methods with no request body, and
+// therefore the only ones a credential reload may retry (§1.6).
+func isSafeMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead
 }
 
 // closedHandler answers 503 to everything and never dials upstream or reads

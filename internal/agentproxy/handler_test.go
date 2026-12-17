@@ -269,12 +269,19 @@ func TestHandlerGate(t *testing.T) {
 			}
 		}
 
-		// Credentials are not needed by the 1.2 gates (injection lands in Task 1.3).
+		// Task 1.3: the OpenCode flow injects Basic auth from the credential
+		// cache, so a nil Credentials function now fails closed with a generic
+		// 502 before the dial (§1.5 step 6). The 1.2 "gates don't need creds"
+		// control is superseded by the fail-closed contract.
 		cfg := gateCfg(up.url(), store)
 		cfg.Credentials = nil
 		h2 := NewHandler(cfg)
+		noDialBefore := up.hitCount()
 		rec = gateServe(h2, gateRequest(http.MethodGet, "/", gateHostPort, gateCookieHeader(gateValidTok)))
-		gateWantStatus(t, rec, http.StatusOK, "nil Credentials control")
+		gateWantStatus(t, rec, http.StatusBadGateway, "nil Credentials fails closed")
+		if up.hitCount() != noDialBefore {
+			t.Errorf("nil Credentials: upstream hits %d -> %d, want no dial", noDialBefore, up.hitCount())
+		}
 	})
 
 	t.Run("local_error_page_headers_and_copy", func(t *testing.T) {
