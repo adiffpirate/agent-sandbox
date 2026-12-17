@@ -918,4 +918,105 @@ func TestErrorPageRendering(t *testing.T) {
 			t.Errorf("escaped sandbox ID missing from page: %q", body)
 		}
 	})
+
+	// Task 1.5: the hostile-ID fixture extended to every quoting character
+	// the sandbox ID could carry (<>&"' — even though production IDs are
+	// generated hex, the page must prove no XSS for any of them). The ID is
+	// url.PathEscape-d before it reaches the link, and html/template escapes
+	// the attribute context on top of that.
+	t.Run("hostile_sandbox_id_quote_chars", func(t *testing.T) {
+		up := newCountingUpstream(t)
+		cfg := gateCfg(up.url(), newFakeSessionStore(gateValidTok))
+		cfg.SandboxID = `<>&"'`
+		h := NewHandler(cfg)
+		rec := gateServe(h, gateRequest(http.MethodGet, "/", gateHostPort, nil))
+		gateWantStatus(t, rec, http.StatusUnauthorized, "quote-char sandbox id")
+		body := rec.Body.String()
+		if strings.Contains(body, `<>&"'`) {
+			t.Errorf("hostile sandbox id reached the page verbatim: %q", body)
+		}
+		for _, bad := range []string{"<img", "<script", "onerror", "<b "} {
+			if strings.Contains(body, bad) {
+				t.Errorf("sandbox ID produced executable markup %q: %q", bad, body)
+			}
+		}
+		if !strings.Contains(body, "%3C%3E") {
+			t.Errorf("path-escaped sandbox id missing from page: %q", body)
+		}
+		if !strings.Contains(body, `target="_top"`) || !strings.Contains(body, "/#/s/") {
+			t.Errorf("401 page missing the target=_top panel link: %q", body)
+		}
+	})
+
+	// Task 1.5: the 502 page carries the exact §1.6 copy plus the link back
+	// to the sandbox page, and the local-page header discipline.
+	t.Run("error_page_502_links_back_to_sandbox", func(t *testing.T) {
+		up := newCountingUpstream(t)
+		cfg := gateCfg(up.url(), newFakeSessionStore(gateValidTok))
+		cfg.Credentials = nil // fail closed before any dial
+		h := NewHandler(cfg)
+		before := up.hitCount()
+		rec := gateServe(h, gateRequest(http.MethodGet, "/", gateHostPort, gateCookieHeader(gateValidTok)))
+		gateWantStatus(t, rec, http.StatusBadGateway, "502 page")
+		gateWantNoDial(t, up, before, "502 page")
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("502 Cache-Control = %q, want no-store", cc)
+		}
+		if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+			t.Errorf("502 X-Content-Type-Options = %q, want nosniff", nosniff)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{
+			"The assistant did not answer. Make sure the sandbox is running, then try again.",
+			`target="_top"`,
+			gatePanelOrigin + "/#/s/" + gateSandboxID,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("502 body missing %q: %q", want, body)
+			}
+		}
+	})
+
+	// Task 1.5: the error template is the proxy's only HTML surface and must
+	// stay script-free (AGENTS.md: no scripts in anything the appliance
+	// serves; the web-UI hygiene test pins the panel JS, this pins the proxy
+	// template).
+	t.Run("error_template_is_script_free", func(t *testing.T) {
+		lower := strings.ToLower(errorPageHTML)
+		if strings.Contains(lower, "<script") {
+			t.Error("error template contains a <script tag")
+		}
+		if strings.Contains(lower, "innerhtml") {
+			t.Error("error template contains innerHTML")
+		}
+		if strings.Contains(lower, "javascript:") {
+			t.Error("error template contains a javascript: URL")
+		}
+	})
+
+	// Task 1.5: a local error page is purely local — the upstream response
+	// (status, body, headers) must never leak into it, even on the
+	// auth-challenge path where ReverseProxy discards the upstream answer.
+	t.Run("local_pages_never_echo_upstream_headers", func(t *testing.T) {
+		const marker = "LEAK-MARKER-9"
+		up := newRecordingUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="`+marker+`"`)
+			w.Header().Set("X-Upstream-Marker", marker)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "UPSTREAM-401-BODY")
+		})
+		h := NewHandler(gateCfg(up.url(), newFakeSessionStore(gateValidTok)))
+		rec := gateServe(h, gateRequest(http.MethodGet, "/", gateHostPort, gateCookieHeader(gateValidTok)))
+		gateWantStatus(t, rec, http.StatusBadGateway, "challenge 502")
+		body := rec.Body.String()
+		if strings.Contains(body, marker) || strings.Contains(body, "UPSTREAM-401-BODY") {
+			t.Errorf("upstream marker/body echoed into the local 502 page: %q", body)
+		}
+		if wa := rec.Header().Get("WWW-Authenticate"); wa != "" {
+			t.Errorf("upstream WWW-Authenticate forwarded: %q", wa)
+		}
+		if um := rec.Header().Get("X-Upstream-Marker"); um != "" {
+			t.Errorf("upstream marker header forwarded: %q", um)
+		}
+	})
 }

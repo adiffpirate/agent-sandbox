@@ -189,3 +189,43 @@ func TestMountRegistersRootSubtree(t *testing.T) {
 		t.Errorf("mounted GET / lacks the wordmark: %q", rec.Body.String())
 	}
 }
+
+// TestPanelSecurityHeaders pins §1.7: EVERY response the panel handler
+// serves — shell HTML, CSS/JS assets, fonts, the shell-fallback deep link,
+// and the 404/405 error paths — carries the anti-framing policy. The panel
+// itself must never be framed (clickjacking: an attacker page embedding the
+// panel could drive the operator's household session), so frame-ancestors
+// is 'none' here; the agent proxy is the opposite case — it replaces the
+// upstream's framing with the exact "frame-ancestors <panelOrigin>" so only
+// Homebase may frame the agent UI (internal/agentproxy/response.go).
+func TestPanelSecurityHeaders(t *testing.T) {
+	h := Handler()
+	cases := []struct {
+		method string
+		target string
+		what   string
+	}{
+		{http.MethodGet, "/", "shell HTML"},
+		{http.MethodGet, "/css/app.css", "stylesheet"},
+		{http.MethodGet, "/js/app.js", "module entry"},
+		{http.MethodGet, "/fonts/archivo-400.woff2", "font asset"},
+		{http.MethodGet, "/deep/link", "shell fallback deep link"},
+		{http.MethodGet, "/js/typo.js", "404 asset path"},
+		{http.MethodPost, "/", "405 method path"},
+	}
+	want := [][2]string{
+		{"X-Frame-Options", "DENY"},
+		{"Content-Security-Policy", "frame-ancestors 'none'"},
+		{"X-Content-Type-Options", "nosniff"},
+		{"Referrer-Policy", "same-origin"},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.target, nil))
+		for _, kv := range want {
+			if got := rec.Header().Get(kv[0]); got != kv[1] {
+				t.Errorf("%s %s (%s): %s = %q, want %q", tc.method, tc.target, tc.what, kv[0], got, kv[1])
+			}
+		}
+	}
+}

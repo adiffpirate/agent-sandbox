@@ -1089,6 +1089,7 @@ func TestHeadersResponseSanitization(t *testing.T) {
 			h := w.Header()
 			h.Add("X-Frame-Options", "DENY")
 			h.Add("X-Frame-Options", "SAMEORIGIN")
+			h.Add("X-Frame-Options", "ALLOW-FROM http://evil.example")
 			h.Add("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-DvjbVLSCqgtwL7bnRLffODAPpW63X4inV+gVnQBZwBw='; frame-ancestors 'self' https://evil.example")
 			h.Add("Content-Security-Policy", "frame-ancestors 'none'")
 			h.Set("Content-Security-Policy-Report-Only", "default-src 'none'; frame-ancestors 'none'; report-uri https://reports.example")
@@ -1173,103 +1174,6 @@ func TestHeadersResponseSanitization(t *testing.T) {
 	})
 }
 
-// TestHeadersCSPDirectiveParsing pins the small CSP parser directly (the
-// brief requires a tested parser, not a regex over the whole header). The
-// frame-ancestors directive is matched by its first whitespace-delimited
-// token, case-insensitively; every other directive survives byte-for-byte.
-func TestHeadersCSPDirectiveParsing(t *testing.T) {
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{"empty", "", ""},
-		{"whitespace_only", "   ", ""},
-		{"only_frame_ancestors", "frame-ancestors 'self'", ""},
-		{"only_frame_ancestors_padded", "  frame-ancestors   'none'  ", ""},
-		{"ancestors_first", "frame-ancestors 'none'; default-src 'self'", " default-src 'self'"},
-		{"ancestors_last", "default-src 'self'; frame-ancestors 'none'", "default-src 'self'"},
-		{"ancestors_middle", "default-src 'self'; frame-ancestors 'self' https://evil; script-src 'x'", "default-src 'self'; script-src 'x'"},
-		{"case_insensitive", "default-src 'self'; FRAME-ANCESTORS 'none'; Script-Src 'y'", "default-src 'self'; Script-Src 'y'"},
-		{"mixed_case", "default-src 'self'; Frame-Ancestors 'none'", "default-src 'self'"},
-		{"prefix_lookalikes_kept", "frame-src 'self'; x-frame-options 'DENY'; framed-ancestors-x 'y'", "frame-src 'self'; x-frame-options 'DENY'; framed-ancestors-x 'y'"},
-		{"value_mentions_frame_ancestors", "require-trusted-types-for 'frame-ancestors'; default-src 'self'", "require-trusted-types-for 'frame-ancestors'; default-src 'self'"},
-		{"no_space_separator", "default-src 'self';frame-ancestors 'none'", "default-src 'self'"},
-		{"tab_separator", "default-src 'self';\tframe-ancestors 'none'", "default-src 'self'"},
-		{"trailing_semicolon", "default-src 'self';", "default-src 'self'"},
-		{"double_semicolon", "a;;b", "a;b"},
-		{"all_dropped", "frame-ancestors 'none'; frame-ancestors 'self'", ""},
-		{"unrelated_untouched", "default-src 'self'; script-src 'self' 'sha256-abc='", "default-src 'self'; script-src 'self' 'sha256-abc='"},
-		{"frame_ancestors_no_value", "default-src 'self'; frame-ancestors", "default-src 'self'"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := stripFrameAncestors(tc.in); got != tc.want {
-				t.Errorf("stripFrameAncestors(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestHeadersSanitizeResponseUnit pins sanitizeUpstreamResponse directly with
-// a hand-built response, so the header surgery is covered precisely (and the
-// nil-header defensive branch cannot panic).
-func TestHeadersSanitizeResponseUnit(t *testing.T) {
-	t.Run("nil_header_is_defensive", func(t *testing.T) {
-		sanitizeUpstreamResponse(&http.Response{}, "http://panel.test:19091", "127.0.0.1:9999", "agent.test:19090")
-	})
-
-	t.Run("full_surgery", func(t *testing.T) {
-		res := &http.Response{
-			Header: http.Header{
-				"X-Frame-Options":                     {"DENY", "SAMEORIGIN"},
-				"Content-Security-Policy":             {"default-src 'self'; frame-ancestors 'none'", "frame-ancestors 'self'"},
-				"Content-Security-Policy-Report-Only": {"default-src 'none'; frame-ancestors 'none'"},
-				"Set-Cookie":                          {"a=1", "b=2"},
-				"X-Content-Type-Options":              {"sniff"},
-				"Referrer-Policy":                     {"unsafe-url"},
-				"Location":                            {"http://127.0.0.1:9999/x?y=1#f"},
-			},
-		}
-		sanitizeUpstreamResponse(res, "http://panel.test:19091", "127.0.0.1:9999", "agent.test:19090")
-		h := res.Header
-
-		if v := h.Values("X-Frame-Options"); len(v) != 0 {
-			t.Errorf("X-Frame-Options = %q, want deleted", v)
-		}
-		wantCSP := []string{
-			"default-src 'self'",
-			"frame-ancestors http://panel.test:19091",
-		}
-		if got := h.Values("Content-Security-Policy"); !slices.Equal(got, wantCSP) {
-			t.Errorf("Content-Security-Policy = %q, want %q", got, wantCSP)
-		}
-		if got := h.Get("Content-Security-Policy-Report-Only"); got != "default-src 'none'; frame-ancestors 'none'" {
-			t.Errorf("Report-Only altered: %q", got)
-		}
-		if v := h.Values("Set-Cookie"); len(v) != 0 {
-			t.Errorf("Set-Cookie = %q, want deleted", v)
-		}
-		if got := h.Get("X-Content-Type-Options"); got != "nosniff" {
-			t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
-		}
-		if got := h.Get("Referrer-Policy"); got != "same-origin" {
-			t.Errorf("Referrer-Policy = %q, want same-origin", got)
-		}
-		if got := h.Get("Location"); got != "http://agent.test:19090/x?y=1#f" {
-			t.Errorf("Location = %q, want the agent-origin rewrite", got)
-		}
-	})
-
-	t.Run("foreign_and_relative_locations_untouched", func(t *testing.T) {
-		res := &http.Response{
-			Header: http.Header{
-				"Location": {"http://external.example:9/x"},
-			},
-		}
-		sanitizeUpstreamResponse(res, "http://panel.test:19091", "127.0.0.1:9999", "agent.test:19090")
-		if got := res.Header.Get("Location"); got != "http://external.example:9/x" {
-			t.Errorf("foreign Location = %q, want untouched", got)
-		}
-	})
-}
+// The CSP parser table and the sanitizeUpstreamResponse unit surgery live in
+// response_test.go (Task 1.5 moved them next to the code they pin); the
+// integration-level matrix above is the end-to-end counterpart.

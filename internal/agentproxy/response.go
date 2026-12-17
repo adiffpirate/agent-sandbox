@@ -72,21 +72,58 @@ func sanitizeUpstreamResponse(res *http.Response, panelOrigin, upstreamHost, age
 // parser — directive names are the first whitespace-delimited token, matched
 // case-insensitively — not a regex over the whole header: a regex would
 // mangle directives whose values legitimately mention "frame-ancestors".
+//
+// The split is QUOTE-AWARE (Task 1.5): a ';' inside a single- or double-
+// quoted source is part of the directive value, not a directive separator,
+// and a backslash inside quotes escapes the next character. A naive
+// strings.Split(";") chops such directives in half, which both leaves a
+// dangling tail when a frame-ancestors value contains ';' and — worse —
+// deletes a quoted fragment of an unrelated directive that merely starts
+// with the words "frame-ancestors ...", silently corrupting the upstream
+// policy the sha256-pinned OpenCode UI depends on (spike homebase-opencode.
+// md §9 caveat 1). An unclosed quote makes the policy invalid to every
+// browser; treating the rest of the string as one directive and dropping it
+// on a frame-ancestors match is the fail-closed reading. Backslash outside
+// quotes is a literal character, not an escape (CSP grammar).
 func stripFrameAncestors(policy string) string {
-	parts := strings.Split(policy, ";")
-	kept := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if cspDirectiveName(part) == "frame-ancestors" {
-			continue
+	var kept []string
+	start := 0
+	quote := byte(0) // 0 = outside quotes; '\'' or '"' = inside a quoted source
+	escaped := false // previous byte escaped the current one, inside quotes
+	for i := 0; i < len(policy); i++ {
+		c := policy[i]
+		switch {
+		case escaped:
+			escaped = false
+		case quote != 0:
+			switch {
+			case c == '\\':
+				escaped = true
+			case c == quote:
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == ';':
+			kept = appendCSPDirective(kept, policy[start:i])
+			start = i + 1
 		}
-		if strings.TrimSpace(part) == "" {
-			// Empty or whitespace-only fragments carry no directive; CSP
-			// parsers ignore them, and dropping them keeps the result clean.
-			continue
-		}
-		kept = append(kept, part)
 	}
+	kept = appendCSPDirective(kept, policy[start:])
 	return strings.Join(kept, ";")
+}
+
+// appendCSPDirective appends one raw directive span unless it carries no
+// directive at all (empty/whitespace-only) or is the frame-ancestors
+// directive the caller must strip. The span is kept byte-for-byte.
+func appendCSPDirective(kept []string, directive string) []string {
+	if strings.TrimSpace(directive) == "" {
+		return kept
+	}
+	if cspDirectiveName(directive) == "frame-ancestors" {
+		return kept
+	}
+	return append(kept, directive)
 }
 
 // cspDirectiveName returns the lower-cased first token of a CSP directive.
