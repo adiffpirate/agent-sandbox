@@ -14,11 +14,13 @@ in-process stub OpenAI endpoint (`/v1/models` with two canned model names:
 
 | Scenario | VM? | Drives |
 |---|---|---|
-| `TestFirstRunSetup` (a) | no | cold daemon → sign-in → "Set up this server" → model endpoint vs stub → passphrase → Settings-page checklist (honest absent-golden, live probe, done dots) |
+| `TestFirstRunSetup` (a) | no | cold daemon → sign-in (Homebase guest chrome: minimal wordmark/theme strip, hidden sidebar nav + topbar + palette trigger + New sandbox, and a REAL Ctrl+K refused by the session gate) → "Set up this server" → model endpoint vs stub → passphrase → Settings-page checklist (honest absent-golden, live probe, done dots) + the authed shell returns (nav visible, trigger visible, active Settings nav marker) |
 | `TestCreateWizardLive` (b) | **one 4 GB VM** | 5-step wizard incl. the XSS name refusal, live model select, the Context-window field (number input, blank-by-default = detect from the server, editable + helper line pinned), web browse ON at step 5 as a plain pill on a **model-only** draft (row desc pinned verbatim; the interlock era is deleted — model-only + web creates), create progress, mid-job RELOAD → dashboard chip, Running card (clean status) |
 | `TestSandboxPageFlows` (c) | reuses (b)'s | header Restart verb (running-only, strip narration + RUNNING again through state), Reveal/Hide, file named `<img src=x onerror=alert(1)>.png` end-to-end (text-render + dialog trap + encoded download href), delete confirm, logs, amber Stop, dashboard Start, final stop (doubles as the restore-armed gate's setup), restore gate armed side, a second dashboard Start (the Add-ons bounce pins need the live premise — the shipped modal's restart note is gated on the page running), Add-ons card line `Docker: off · Web browse: on`, Add-ons modal web-on pin (pill "On ▾", NO provider tiles, plain "Save"), Internet modal: selected tile still "Nothing but the model (default)" (web never moves the mode), then the site-chip draft walk with plain user chips only (every chip carries ×; pasted web addresses saved as suffix-host chips, dedup + refusal lines; modal CANCELLED, never Saved), Assistant modal Context-window field (prefilled with the stored context_size, editable, honest helper line; CANCELLED, never Saved — a context PATCH would bounce the live box), web-off toggle → live-box restart-job bounce (conditional restart note, "Restarting…" strip, RUNNING again through state, card flip; the next-start toast is stopped-box-only now), set-password modal (mismatch refuses inline and leaves the modal mounted; match sets verbatim through the bounce; the next Reveal shows exactly the set value — `c02b` evidence shot), Port forwarding card "None" + modal draft walk (loopback + all-interfaces + LAN-exposure notes pinned verbatim, LAN toggle walk — checking it arms the restart note and shows the warning, unchecking disarms both — restart note gated on live-and-differs, add 3000 → chip + note flips visible, 80-port client refusal line, × removes the chip and the note hides again, CANCELLED, never Saved — a forwards PATCH would bounce the live box), Global instructions card "Standard notice" + modal walk (read-only pre.notice-fixed shows the server-rendered fixed part via GET /api/sandboxes/{id}/notice, textarea EMPTY for the operator's own text — the fixed part is not in it, restart note gated on live-and-differs against the saved text, typing arms it, "Reset to default" clears and disarms, CANCELLED, never Saved) |
-| `TestServerPageFlows` (d) | no | web browse card honest branch (three service rows when the host's docker answers, the absence sentence when it does not), model Test + Change modal prefill + two-step key arm, passphrase round trip (orig → temp → orig) with the session surviving, theme persistence, runtime SEMANTIC HUE pins (header live dot green-dominant in dark AND auto/light; outline-button ink ≠ hairline color), dev-build About honesty |
-| `TestServerChromeAndDialogs` (e) | no | shell digest ("ready — 0 sandboxes") + header nav (wordmark / Sandboxes / Settings / New sandbox primary action), the server page's SEVEN-card roster in render order, seeded-golden Built line + Rebuild affordance (presence only, never clicked), Docker card branch honesty + Manage dialog (empty-name Pull refusal, its verbatim sentence, and NO job queued) + Close verified, Health card honest line + Details dialog report rows ("/dev/kvm", disk/RAM/app lines, advisory note) + Close verified |
+| `TestServerPageFlows` (d) | no | web browse card honest branch (three service rows when the host's docker answers, the absence sentence when it does not), model Test + Change modal prefill + two-step key arm, passphrase round trip (orig → temp → orig) with the session surviving, theme persistence (toggle now lives in the sidebar footer — pinned in place and visible before it is cycled), the shell's active-nav marker points at Settings, runtime SEMANTIC HUE pins (header live dot green-dominant in dark AND auto/light; outline-button ink ≠ hairline color), dev-build About honesty |
+| `TestServerChromeAndDialogs` (e) | no | shell digest ("ready — 0 sandboxes") visible in the sidebar footer + nav placement (Sandboxes/Settings in #sidebar-nav, New sandbox in #topbar) + the palette trigger's desktop label/kbd, the server page's SEVEN-card roster in render order, seeded-golden Built line + Rebuild affordance (presence only, never clicked), Docker card branch honesty + Manage dialog (empty-name Pull refusal, its verbatim sentence, and NO job queued) + Close verified, Health card honest line + Details dialog report rows ("/dev/kvm", disk/RAM/app lines, advisory note) + Close verified, phone drawer opens with a PAINTED backdrop and Escape hides it again, and a mid-session 401 re-hides the auth-aware chrome (nav, trigger, drawer toggle) |
+| `TestHomebaseAssistant` | no (FAKE VM) | the assistant route on a seeded fake pair: alpha "runs" via a copied sleep process (cmdline satisfies vm.Running) + a recording loopback fake agent on its AgentVM; beta stopped (files only). Same-tab hash nav from the dashboard/sandbox-page Open assistant (exact href, no target), shell autohide, the exact iframe contract (src/title/sandbox token list/referrerpolicy/full-viewport fill), proxied round trip (injected Basic auth on every request, browser Cookie stripped, no X-Forwarded-*/Proxy-Auth, same-origin POST proof, SSE payload posted back, upstream framing bait neutralized, upstream Set-Cookie stripped from the panel), pill drawer WITHOUT unmounting the iframe (expando marker), Escape/backdrop/nav-link close paths, the real daemon gate (401 cookie-less, 403 no-CSRF, 200 proven, sanitized document), honest stopped/missing states. NO real VM boots. |
+| `TestHomebasePalette` | no | the command palette on a seeded STOPPED beta (files only): trigger label + platform kbd hint, dialog role/aria-modal + focused combobox, grouped list (Go to Sandboxes/Settings, New sandbox, Theme, Open beta — NO Open assistant for the stopped beta), real ArrowDown/ArrowUp active-option walk (aria-activedescendant), real typing filter + real Enter navigation, real Ctrl+K open (no stray chord text), honest "No matches." empty state, real Escape + backdrop close with focus restore to the trigger, the create action opening the existing wizard overlay (real Escape closes, route unchanged), the beta action landing on the stopped sandbox page (no assistant frame), the theme action cycling auto→light through the real shared mechanism, phone-viewport palette fit (dialog inside the viewport, Esc kbd visible, trigger kbd collapsed, no horizontal overflow, scrollable list), strict panel-only air-gap. NO VM, NO agent origin. |
 
 ## Coverage map (AGENTS.md principle 3 — binding)
 
@@ -29,14 +31,56 @@ listed with a pin, treat that feature as NOT finished; every new feature,
 rewrite, or fix lands with its browser pin AND its map line.
 
 Pinned by scenario:
-- (a) cold daemon → sign-in form → first-run setup → model endpoint vs stub → passphrase → checklist honesty
+- (a) cold daemon → sign-in form (Homebase guest chrome: minimal wordmark/theme
+  strip; hidden nav/topbar/trigger/New sandbox; real Ctrl+K refused) → first-run
+  setup → model endpoint vs stub → passphrase → checklist honesty → the authed
+  shell returns with the active Settings nav
 - (b) 5-step wizard (XSS name refusal, live model select, Context-window field —
   a number input, blank-by-default meaning "detect from the model server",
   editable, with its honest helper line pinned verbatim — web-browse pill),
   create job, mid-job RELOAD, Running card (clean status word)
 - (c) sandbox page: everyday cards grouped apart from a visually separated danger group (Stop/Reset/Delete), clean Running/Stopped status, Restart/Stop/Start verbs + state strips, password Reveal/Hide, file upload/list/download/delete incl. the XSS-named file, logs panel visible + Refresh request proof, Add-ons card line + modal, Internet modal tile default + site-chip walk, Assistant modal Context-window prefill + editability (the existing-box PATCH surface), Port forwarding card + modal draft walk (notes, LAN toggle walk with conditional restart note, chip add/remove, client range refusal, Cancel), Global instructions card + modal walk (read-only server-rendered fixed part, empty editable textarea, conditional restart note, Reset to default clears, Cancel), web-off toggle bounce
-- (d) dashboard header "Your sandboxes" + empty state, web browse card branches, model Test/Change modal (prefill, never-read-back key, two-step arm), passphrase round trip + session survival, theme auto→light→dark persistence, About dev honesty
-- (e) shell chrome (digest, nav, auth-aware hide/show), create overlay (opens as a panel over the current page, steps, Cancel, Escape, ghost-tile door, and the route-change cleanup contract), 401 re-hides the auth-aware chrome, phone-viewport chrome (nav + primary action reachable, no horizontal overflow) + phone create overlay, empty dashboard's absent-golden Settings pointer, server card census in order, golden Built/Rebuild affordances, Docker card branches + Manage dialog refusal pin, Health line + Details dialog + Closes verified
+- (d) dashboard header "Your sandboxes" + empty state, authed chrome returns
+  after sign-in, active-nav marker on Settings (Sandboxes not active), web
+  browse card branches, model Test/Change modal (prefill, never-read-back key,
+  two-step arm), passphrase round trip + session survival, theme toggle in the
+  sidebar footer (pinned in place) cycling auto→light→dark with persistence
+  across reloads, About dev honesty
+- (e) shell chrome (sidebar-footer digest + sidebar-nav/topbar placement,
+  palette trigger label/kbd, auth-aware hide/show), create overlay (opens as a
+  panel over the current page, steps, Cancel, Escape, ghost-tile door, and the
+  route-change cleanup contract), 401 re-hides the auth-aware chrome (nav,
+  trigger, drawer toggle included), phone-viewport chrome (nav + primary action
+  reachable, drawer opens with a painted backdrop and Escape hides it, no
+  horizontal overflow) + phone create overlay, empty dashboard's absent-golden
+  Settings pointer, server card census in order, golden Built/Rebuild
+  affordances, Docker card branches + Manage dialog refusal pin, Health line +
+  Details dialog + Closes verified
+- Homebase shell: the sidebar (wordmark, Sandboxes/Settings nav with the active
+  marker, sidebar-footer digest + theme toggle), the topbar (drawer toggle,
+  contextual title, palette trigger, New sandbox), the guest-minimal chrome
+  (auth-aware hide, real-Ctrl+K refusal), the authed return after sign-in and
+  after first-run setup, and the 401 swap re-hiding everything auth-aware
+- assistant route (TestHomebaseAssistant, fake VM — no real VM boot): same-tab
+  hash nav (dashboard + sandbox page), shell autohide, the exact iframe
+  contract (src/title/sandbox/referrerpolicy/full-viewport fill), the pill
+  drawer overlay (the iframe is never unmounted), honest stopped/missing
+  states, fake-agent auth injection + cookie strip + CSRF same-origin proof +
+  SSE, and the ONE exact-origin air-gap exception while the route is framed
+- command palette (TestHomebasePalette): trigger click + real Ctrl/⌘+K open,
+  grouped filtered list, real arrow-key active-descendant walk, real Enter
+  actions (navigate / create overlay / theme cycle), the honest "No matches."
+  empty state, real Escape + backdrop close with focus restore to the trigger,
+  guest refusal (a), one-dialog-at-a-time over the create wizard, phone fit +
+  the visible Esc kbd chip
+- phone drawer/backdrop/overlay (e): the topbar toggle opens the off-canvas
+  drawer with a painted backdrop, Escape closes it (focus back to the opener),
+  nav from inside closes it, no horizontal overflow, and the create overlay
+  stays usable near-fullscreen
+- live scenarios note: the LIVE OpenCode/Hermes iframe content (real agent UI
+  mounted inside the frame, real auth/CSRF flows) arrives with Task 4.4 —
+  TestHomebaseAssistant pins the proxy/framing contract against a FAKE agent,
+  not the real agents' UI. Don't claim the live content is pinned yet.
 
 Known gaps — open work, each needs a scenario pin before its surface is
 "done": the VM-bound sandbox-page modals for Reset and
@@ -46,23 +90,32 @@ Copy verbs, the stopped-box "applies at the next start" toast, the "Sandbox
 not found." redirect, the wizard Back verb and its create-failure block,
 files folder-browsing, the log-tab switching and the logs page's back-link
 (the files→logs sibling link IS clicked in c), the
-first-run Save refusal, the active-nav marker, the Rebuild dialog body, and
+first-run Save refusal, the Rebuild dialog body, and
 overlay backdrop-click dismissal; wizard option-copy not yet pinned (Hermes
 tile desc, the three internet-mode description lines, the Large tile,
 Folder-writes labels); the sandbox-page log tab labels rendering non-empty;
 the update flow on a NON-dev stamped build (Check → latest verdict → install
-confirm) — needs a versioned fixture; wrong-passphrase sign-in refusal; the
-"Open assistant" affordance (external target — only its label is pinned in b;
-neither its href nor whether the link is ever followed is asserted).
+confirm) — needs a versioned fixture; wrong-passphrase sign-in refusal.
+(The old "Open assistant" affordance gap is closed: TestHomebaseAssistant
+pins the exact same-tab hash href, the drawer, and the proxy story against
+a FAKE agent — the live OpenCode/Hermes iframe content arrives with Task
+4.4 and is not claimed here. The old "active-nav marker" gap is closed:
+(d) pins the Settings marker and the non-active Sandboxes link.)
 
 Order matters: **(b) and (c) share one fixture in one process** — run the
-whole suite unfiltered (no `-run` that drops (b)). (a) and (d) are VM-free by
-construction (they never seed a golden image and never post a VM verb).
+whole suite unfiltered (no `-run` that drops (b)). (a), (d),
+TestHomebaseAssistant and TestHomebasePalette are VM-free by construction
+(they never seed a golden image and never post a VM verb; the assistant
+scenario's "running" box is a seeded fake process, not a VM).
 
 Cross-cutting pins every tab enforces: the **air-gap rule** (every http(s)
-request the page made must hit the panel's own host:port) and the **JS-dialog
-tripwire** (any `alert()`/`prompt()` firing fails the scenario — that is the
-XSS pin's teeth — asserted in all five scenarios, not just (c)).
+request the page made must hit the panel's own host:port — the ONE exception
+is the exact-origin agent allowance in the `tests/browser/airgap` policy
+package, opted into only while an assistant route is framed via
+setAgentOrigin/clearAgentOrigin in TestHomebaseAssistant; every other
+scenario, TestHomebasePalette included, stays strict panel-only) and the
+**JS-dialog tripwire** (any `alert()`/`prompt()` firing fails the scenario —
+that is the XSS pin's teeth — asserted in every scenario, not just (c)).
 Request-audit pins too: the logs Refresh proof in (c) demands a second
 `GET .../logs` within 3 s of the button click. Every step writes a
 screenshot `NN-<slug>.png` into `$ASB_SHOTS_DIR/<runid>/` (runid = UTC
@@ -80,12 +133,19 @@ dir.
 Gate (mandatory): without `ASB_BROWSER_E2E=1` the whole suite prints why it
 is skipped and exits 0.
 
-VM-free subset (safe anywhere a browser is allowed, ~250 MB peak):
+The air-gap policy's pure unit tests need no browser and no gate:
+
+```sh
+cd tests/browser && go test ./airgap -count=1
+```
+
+VM-free subset (safe anywhere a browser is allowed, ~250 MB peak; includes
+the two Homebase scenarios — no real VM boots from any of them):
 
 ```sh
 cd tests/browser
-ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 10m \
-  -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs'
+ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 15m \
+  -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestHomebaseAssistant|TestHomebasePalette'
 ```
 
 Full suite including the live create (boots ONE 4 GB sandbox VM; needs a

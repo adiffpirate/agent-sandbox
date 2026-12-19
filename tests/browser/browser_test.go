@@ -1,4 +1,5 @@
-// Scenario files for the web panel browser e2e (Plan C Task 10, decision 10).
+// Scenario files for the web panel browser e2e (Plan C Task 10, decision
+// 10; the Homebase scenarios arrived with Plan 2026-12-17, Tasks 4.2/4.3).
 //
 // Ordering contract (controller runs the whole suite in ONE process, no
 // -run filtering of (b)/(c) apart):
@@ -9,13 +10,28 @@
 //	(d) TestServerPageFlows    — VM-free  (I run it myself)
 //	(e) TestServerChromeAndDialogs — VM-free (card census + dialogs the (a)/(d) flows never opened)
 //
+// The Homebase scenarios live in their own files (homebase_assistant_test.go
+// and homebase_palette_test.go) and run AFTER (a)-(e) in source order. They
+// never touch the shared vmFixture, and NO real VM boots from them:
+//
+//	TestHomebaseAssistant — VM-free FAKE VM: a seeded fake qemu process (a
+//	                         copied sleep whose /proc cmdline satisfies
+//	                         vm.Running) + a stopped beta + a recording
+//	                         loopback fake agent; the assistant route story
+//	                         end-to-end (framing, proxy auth, drawer, honest
+//	                         stopped/missing states, daemon gate).
+//	TestHomebasePalette   — VM-free: a seeded STOPPED beta (files only, no
+//	                         process at all) drives the command palette, the
+//	                         phone palette fit, and the shell's guest/authed
+//	                         chrome. No VM, no agent origin.
+//
 // Go runs tests in source order, so (b) seeds the package-level vmFixture +
 // vmSandboxID that (c) requires; (c) fails loudly if it was run without (b).
 // The shared VM fixture is torn down by TestMain, after the last scenario.
 //
 // VM-free scenarios NEVER seed a golden image and never POST a sandbox verb,
-// so no VM can boot from them — the acceptance runs (a)/(d) stay safe on a
-// memory-tight host.
+// so no VM can boot from them — the acceptance runs (a)/(d) and both
+// Homebase scenarios stay safe on a memory-tight host.
 package browser
 
 import (
@@ -98,11 +114,46 @@ func TestFirstRunSetup(t *testing.T) {
 	// Guest chrome contract (Task 3.1 shell): the minimal strip — wordmark +
 	// theme toggle — stays visible for a signed-out visitor, and the footer
 	// honesty sentence rides every normal page, guest included. The
-	// auth-aware half (nav/primary hidden) is pinned in scenario (e).
+	// auth-aware half (nav/primary hidden) is pinned below AND in (e).
 	if got := tab.jsStr(guestChromeExpr()); got != "visible/visible" {
 		t.Fatalf("guest chrome lost the wordmark/theme-toggle strip (%s)", got)
 	}
 	tab.wantText("This page speaks plain HTTP on your local network", "a-guest-footer-note")
+	// The Homebase shell's guest half (Task 3.1, pinned here per Task 4.3):
+	// the document title and the wordmark brand the minimal strip; the
+	// auth-aware chrome — sidebar nav, the whole topbar (palette trigger
+	// included), New sandbox — is HIDDEN for a signed-out visitor, not
+	// merely inert (a link that goes nowhere is a fake affordance).
+	if got := tab.jsStr(`document.title`); got != "Homebase" {
+		t.Fatalf("document.title = %q, want Homebase", got)
+	}
+	if got := tab.jsStr(`(function(){var w=document.querySelector('a.wordmark');return w?norm(w.textContent):'NOWORDMARK';})()`); !strings.Contains(got, "Homebase") {
+		t.Fatalf("guest wordmark = %q, want it to carry Homebase", got)
+	}
+	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
+		t.Fatalf("guest chrome hid nothing (sidebar-nav/new-sandbox: %s)", got)
+	}
+	// The trigger is guest-INVISIBLE in effect: the guest CSS hides #topbar
+	// wholesale, so the trigger renders nothing (offsetParent null, no
+	// client rects) even though its own display computes inline-flex.
+	if got := tab.jsStr(commandTriggerVisibleExpr()); got == "visible" {
+		t.Fatalf("guest command trigger is effectively visible (%s) — the topbar must be guest-hidden", got)
+	}
+	if got := tab.jsStr(`(function(){var t=document.getElementById('topbar');return t?getComputedStyle(t).display:'NOTOPBAR';})()`); got != "none" {
+		t.Fatalf("guest topbar display = %q, want none", got)
+	}
+	// The REAL Ctrl+K as a guest: the palette's session gate refuses before
+	// any UI shows — the backdrop stays hidden and the search never takes
+	// focus. Focus is released first so the shortcut's typing-yield path
+	// cannot be what does the refusing.
+	tab.js(blurActiveExpr)
+	tab.pressKey("k", "ctrl")
+	if got := tab.jsStr(`String(document.getElementById('command-palette-backdrop').hasAttribute('hidden'))`); got != "true" {
+		t.Fatal("the guest Ctrl+K opened the command palette (backdrop visible)")
+	}
+	if got := tab.jsStr(`String(document.activeElement===document.getElementById('command-palette-input'))`); got != "false" {
+		t.Fatal("the guest Ctrl+K focused the palette input")
+	}
 	// The guest sign-in screen. On a COLD first visit (no cookie ever) the
 	// panel shows its plain entry copy — nothing has "ended" — and the
 	// "The session ended. Sign in again." line is pinned ABSENT (it may
@@ -139,6 +190,19 @@ func TestFirstRunSetup(t *testing.T) {
 	tab.wantTextTimeout("System image", "a-land-checklist", 30*time.Second)
 	if got := tab.jsStr(`norm(document.querySelector('.srv-title') ? document.querySelector('.srv-title').textContent : '')`); got != "Settings" {
 		t.Fatalf("first-run did not land on the Settings page (h1: %q)", got)
+	}
+	// The shell continuity pin: after the setup the visitor is AUTHED — the
+	// auth-aware chrome is back (nav + primary action visible), the palette
+	// trigger lives in the topbar again, and the Settings nav link carries
+	// the active marker for #/server.
+	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
+		t.Fatalf("after setup the authed chrome did not return (sidebar-nav/new-sandbox: %s)", got)
+	}
+	if got := tab.jsStr(commandTriggerVisibleExpr()); got != "visible" {
+		t.Fatalf("the command trigger did not return after the setup (%s)", got)
+	}
+	if got := tab.jsStr(activeNavExpr("#/server")); got != "active|page" {
+		t.Fatalf("Settings nav after setup = %q, want active|page", got)
 	}
 	// System image card: the honest absent-golden state (nothing was seeded).
 	tab.wantText("No system image yet — a sandbox cannot start until one is built. A build takes 15–25 minutes.", "a-golden-honest")
@@ -1165,10 +1229,23 @@ func TestServerPageFlows(t *testing.T) {
 	tab.navigate(fix.baseURL + "/")
 	tab.signInUI(pass)
 	tab.wantText("Your sandboxes", "d-dashboard-header")
+	// The authed chrome is back for a signed-in visitor (the guest half is
+	// pinned in (a)/(e)).
+	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
+		t.Fatalf("authed chrome did not return after sign-in (sidebar-nav/new-sandbox: %s)", got)
+	}
 	tab.wantText("No sandboxes yet.", "d-dashboard")
 	tab.shot("d01-dashboard")
 	tab.clickText("a", "Settings", "d-nav-server")
 	tab.wantTextTimeout("System image", "d-server-page", 30*time.Second)
+	// The active-nav marker points at Settings (the shell's wayfinding,
+	// shell.js setActiveNav); the Sandboxes link is not active.
+	if got := tab.jsStr(activeNavExpr("#/server")); got != "active|page" {
+		t.Fatalf("Settings nav active marker = %q, want active|page", got)
+	}
+	if got := tab.jsStr(activeNavExpr("#/")); got != "inactive|null" {
+		t.Fatalf("Sandboxes nav active marker = %q, want inactive|null", got)
+	}
 	tab.shot("d02-server-page")
 
 	// Web browse card (Plan E, read-only): which branch the page must show
@@ -1260,7 +1337,13 @@ func TestServerPageFlows(t *testing.T) {
 	tab.shot("d09-pass-roundtrip")
 
 	// Theme toggle: cycle auto → light, survives a reload (the index.html
-	// pre-apply), continue to dark + reload + localStorage.
+	// pre-apply), continue to dark + reload + localStorage. The toggle now
+	// lives in the sidebar footer (the Homebase shell, Task 3.1) — pinned
+	// in place and visible on desktop BEFORE it is exercised; the cycle
+	// itself is the same one the palette action rides (app.js).
+	if got := tab.jsStr(`(function(){var b=document.getElementById('theme-toggle');if(!b)return 'NOTOGGLE';if(!b.closest('.sidebar-footer'))return 'NOFOOTER';var s=getComputedStyle(b);if(s.display==='none')return 'DISPLAY-NONE';if(b.getClientRects().length===0)return 'NO-RECTS';return 'OK';})()`); got != "OK" {
+		t.Fatalf("theme toggle placement/visibility = %q, want OK (visible in .sidebar-footer on desktop)", got)
+	}
 	if got := tab.jsStr(`document.documentElement.getAttribute('data-theme') || 'auto'`); got != "auto" {
 		t.Fatalf(`initial data-theme = %q, want auto`, got)
 	}
@@ -1338,12 +1421,32 @@ func navVisibilityExpr() string {
 	return `(function(){function v(id){var e=document.getElementById(id);return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';}return v('sidebar-nav')+'/'+v('new-sandbox');})()`
 }
 
+// activeNavExpr reports the active-nav marker state of one sidebar nav
+// link (by href): "active|page" when the link carries .is-active +
+// aria-current="page" — the shell's wayfinding for the current destination
+// (shell.js setActiveNav) — and "inactive|null" otherwise.
+func activeNavExpr(href string) string {
+	return fmt.Sprintf(`(function(){var l=document.querySelector('a.nav-link[href=%s]');if(!l)return 'NOLINK';return (l.classList.contains('is-active')?'active':'inactive')+'|'+String(l.getAttribute('aria-current'));})()`, q(href))
+}
+
 // drawerToggleVisibleExpr reports whether the phone drawer's entry point
 // (#sidebar-toggle in the topbar) is currently shown. Desktop hides it;
 // phones (max-width 899px) must show it — the only door to the sidebar
 // there.
 func drawerToggleVisibleExpr() string {
 	return `(function(){var e=document.getElementById('sidebar-toggle');return e?(getComputedStyle(e).display==='none'?'hidden':'visible'):'missing';})()`
+}
+
+// commandTriggerVisibleExpr reports whether the palette trigger is
+// EFFECTIVELY visible: "visible" only when its own computed display is not
+// none AND it actually renders (offsetParent + client rects). The guest CSS
+// hides #topbar WHOLESALE (the trigger's parent), so the trigger's own
+// computed display can read inline-flex while nothing renders at all —
+// offsetParent/rects are the honest "can the guest see or tap it" test
+// (the same pattern guestChromeExpr uses). "visible" or a named hidden
+// reason.
+func commandTriggerVisibleExpr() string {
+	return `(function(){var t=document.getElementById('command-trigger');if(!t)return 'missing';var s=getComputedStyle(t);if(s.display==='none')return 'display-none';if(s.visibility==='hidden')return 'vis-hidden';if(t.offsetParent===null||t.getClientRects().length===0)return 'not-rendered';return 'visible';})()`
 }
 
 // guestChromeExpr reports whether the guest-minimal chrome — the wordmark
@@ -1458,16 +1561,35 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if txt := tab.jsStr(`norm(document.body.innerText)`); !strings.Contains(txt, "ready \u2014 0 sandboxes") {
 		t.Fatalf("digest chip missing; page text: %s", snippet(txt, 200))
 	}
+	// The digest is REAL chrome in the sidebar footer: visible (computed
+	// style + client rects, not a hidden leftover) and located inside
+	// .sidebar-footer — the shell's placement contract.
+	if got := tab.jsStr(`(function(){var s=document.getElementById('server-status');if(!s)return 'NOSTATUS';if(!s.closest('.sidebar-footer'))return 'NOFOOTER';var cs=getComputedStyle(s);if(cs.display==='none')return 'DISPLAY-NONE';if(cs.visibility==='hidden')return 'VIS-HIDDEN';if(s.getClientRects().length===0)return 'NO-RECTS';return 'OK';})()`); got != "OK" {
+		t.Fatalf("server-status digest placement/visibility = %q, want OK (visible in .sidebar-footer)", got)
+	}
 	for _, sel := range []string{"a.wordmark", `a.nav-link[href="#/"]`, `a.nav-link[href="#/server"]`, "#new-sandbox"} {
 		if got := fmt.Sprint(tab.js(fmt.Sprintf("all(%s).length", q(sel)))); got == "0" {
 			t.Fatalf("shell nav %s missing from the shell", sel)
 		}
+	}
+	// The placement contract: the two nav destinations live in the SIDEBAR
+	// nav and the primary action in the TOPBAR (the Homebase shell, Task
+	// 3.1) — not merely present, but where the shell puts them.
+	if got := tab.jsStr(`(function(){var a=document.querySelector('a.nav-link[href="#/"]');var b=document.querySelector('a.nav-link[href="#/server"]');var n=document.getElementById('new-sandbox');return [(a&&a.closest('#sidebar-nav')?'sidebar':'elsewhere'),(b&&b.closest('#sidebar-nav')?'sidebar':'elsewhere'),(n&&n.closest('#topbar')?'topbar':'elsewhere')].join('|');})()`); got != "sidebar|sidebar|topbar" {
+		t.Fatalf("shell placement = %q, want sidebar|sidebar|topbar (nav links in #sidebar-nav, New sandbox in #topbar)", got)
 	}
 	// Auth-aware chrome, authed half: signed in, the nav and the primary
 	// action are VISIBLE (the census above proves they exist; this proves
 	// they are not left hidden by the guest rule).
 	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
 		t.Fatalf("auth-aware chrome hid nav or New sandbox for a signed-in visitor (sidebar-nav/new-sandbox: %s)", got)
+	}
+	// The palette trigger: present and visible on desktop with its verbatim
+	// label and the platform-true kbd hint (shell.js rewrites ⌘K → Ctrl K
+	// off macOS; the expected value comes from the page's own navigator).
+	wantKbd := tab.jsStr(`/Mac|iP(hone|ad|od)/.test(navigator.platform||navigator.userAgent)?'\u2318K':'Ctrl K'`)
+	if got := tab.jsStr(`(function(){var t=document.getElementById('command-trigger');if(!t)return 'NOTRIGGER';var s=getComputedStyle(t);if(s.display==='none')return 'DISPLAY-NONE';if(t.getClientRects().length===0)return 'NO-RECTS';var l=t.querySelector('.command-trigger-label');var k=t.querySelector('.command-kbd');return (l?norm(l.textContent):'NOLABEL')+'|'+(k?norm(k.textContent):'NOKBD');})()`); got != "Search or jump to…|"+wantKbd {
+		t.Fatalf("command trigger on desktop = %q, want Search or jump to…|%s", got, wantKbd)
 	}
 	// Desktop is static chrome: the phone drawer toggle must NOT show here
 	// (the sidebar is already on screen — a hamburger would be a fake
@@ -1638,6 +1760,12 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(`String(document.getElementById('sidebar').contains(document.activeElement))`); got != "true" {
 		t.Fatalf("open drawer did not move focus inside the sidebar (activeElement outside: %s)", got)
 	}
+	// The backdrop is REAL while the drawer overlays the content: the
+	// hidden attribute is gone and the backdrop paints (a click can never
+	// reach what is behind an open drawer).
+	if got := tab.jsStr(`(function(){var bd=document.getElementById('home-drawer-backdrop');if(!bd)return 'NOBACKDROP';if(bd.hasAttribute('hidden'))return 'HIDDEN';var s=getComputedStyle(bd);if(s.display==='none')return 'DISPLAY-NONE';if(s.visibility==='hidden')return 'VIS-HIDDEN';if(bd.getClientRects().length===0)return 'NO-RECTS';return 'visible';})()`); got != "visible" {
+		t.Fatalf("open phone drawer backdrop = %q, want visible", got)
+	}
 	tab.shot("e07b-phone-drawer")
 	// Escape closes it again, restoring the hidden state honestly: inert +
 	// aria-hidden back on, the toggle un-expanded, focus back on the opener.
@@ -1656,6 +1784,11 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	}
 	if got := tab.jsStr(`String(document.activeElement === document.getElementById('sidebar-toggle'))`); got != "true" {
 		t.Fatalf("closed drawer did not return focus to the opener (#sidebar-toggle)")
+	}
+	// The backdrop is hidden again with the closed drawer (the hidden
+	// attribute is the source of truth; no dead click-catcher left over).
+	if got := tab.jsStr(`String(document.getElementById('home-drawer-backdrop').hasAttribute('hidden'))`); got != "true" {
+		t.Fatal("closed phone drawer left the backdrop visible")
 	}
 	// Reopen and navigate FROM INSIDE the drawer: the nav link click must
 	// work (an inert sidebar swallows it), route to the new page, and close
@@ -1688,6 +1821,17 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.wantText("Sign in", "e-401-signin")
 	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
 		t.Fatalf("after a 401 the chrome stayed visible (sidebar-nav/new-sandbox: %s)", got)
+	}
+	// The palette trigger and the phone drawer toggle are guest-hidden too:
+	// the 401 swap collapses the chrome to the minimal strip (the topbar —
+	// trigger included — is display:none for guests, so the trigger renders
+	// nothing, and so is the phone menu button; the guest never gets the
+	// drawer).
+	if got := tab.jsStr(commandTriggerVisibleExpr()); got == "visible" {
+		t.Fatalf("after a 401 the command trigger is still effectively visible (%s)", got)
+	}
+	if got := tab.jsStr(drawerToggleVisibleExpr()); got != "hidden" {
+		t.Fatalf("after a 401 the phone drawer toggle stayed visible (#sidebar-toggle: %s)", got)
 	}
 	// The 401 swap lands on a PHONE viewport here: the guest chrome must be
 	// the minimal LIVE strip, not a dead drawer — brand + theme toggle stay

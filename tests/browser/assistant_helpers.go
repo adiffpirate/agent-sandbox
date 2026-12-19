@@ -167,23 +167,71 @@ func reserveFreeSlots(count int) ([]int, error) {
 	return free, nil
 }
 
+// writeSandboxFiles creates the on-disk shape internal/sandbox expects for
+// one seeded sandbox: the instance directory with its 0600 .env, and the
+// project folder (ConfineFolder's root). No process, no pidfile — the caller
+// decides whether the sandbox LOOKS running (startFakeQemu) or stopped
+// (files only).
+//
+// instances/<id>/.env (0600): OPENCODE_PASSWORD carries the known fake
+// secret the proxy injects (parseEnvFile reads plaintext fine; the asb64:
+// marker is optional). LLM_API_KEY blank is valid (ValidateAPIKey allows
+// empty).
+func writeSandboxFiles(stateDir string, sb fakeSandbox) error {
+	instanceDir := filepath.Join(stateDir, "instances", sb.ID)
+	if err := os.MkdirAll(instanceDir, 0700); err != nil {
+		return fmt.Errorf("mkdir instance %s: %w", sb.ID, err)
+	}
+	folder := filepath.Join(stateDir, "projects", sb.ID)
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		return fmt.Errorf("mkdir project %s: %w", sb.ID, err)
+	}
+	envBody := fmt.Sprintf("LLM_API_KEY=\nOPENCODE_PASSWORD=%s\nHERMES_PASSWORD=\n", fakeAgentPassword)
+	if err := os.WriteFile(filepath.Join(instanceDir, ".env"), []byte(envBody), 0600); err != nil {
+		return fmt.Errorf("write .env %s: %w", sb.ID, err)
+	}
+	return nil
+}
+
+// registryEntry builds one sandboxes.json map entry in the exact shape
+// internal/sandbox reads: a JSON OBJECT MAP keyed by sandbox id
+// (Registry.Open unmarshals straight into map[string]*Sandbox); Sandbox's
+// own keys are lowercase, sandbox.Ports has NO json tags (so its keys are
+// the capitalized Go field names), and Settings uses snake_case. Both seed
+// paths — the fake-sandbox pair (Task 4.2) and the palette scenario's
+// stopped beta (Task 4.3) — ride this ONE shape.
+func registryEntry(stateDir string, sb fakeSandbox) map[string]any {
+	folder := filepath.Join(stateDir, "projects", sb.ID)
+	return map[string]any{
+		"id":     sb.ID,
+		"name":   sb.Name,
+		"folder": folder,
+		"slot":   sb.Slot,
+		"ports": map[string]int{
+			"SSH": sb.Ports.SSH, "LLMProxy": sb.Ports.LLMProxy,
+			"AgentWeb": sb.Ports.AgentWeb, "AgentVM": sb.Ports.AgentVM,
+			"Registry": sb.Ports.Registry, "HostProxy": sb.Ports.HostProxy,
+			"WebPipe": sb.Ports.WebPipe,
+		},
+		"settings": map[string]any{
+			"agent": "opencode", "model": "stub-model-a", "context_size": 0,
+			"memory": "4G", "network_mode": "model-only",
+			"domains": []string{}, "forwards": []int{}, "forwards_lan": false,
+			"instructions": "", "workdir_ro": false, "addons": map[string]any{},
+		},
+		"created": time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
 // seedFakeSandboxes writes the full registry + instance shape for one
 // running (alpha) and one stopped (beta) sandbox into stateDir, in the exact
-// shapes internal/sandbox reads:
+// shapes internal/sandbox reads (writeSandboxFiles + registryEntry below):
 //
-//   - sandboxes.json: a JSON OBJECT MAP keyed by sandbox id (Registry.Open
-//     unmarshals straight into map[string]*Sandbox). sandbox.Ports has no
-//     json tags, so its keys are the capitalized Go field names; Sandbox
-//     itself uses lowercase keys; Settings uses snake_case.
-//   - instances/<id>/.env (0600): OPENCODE_PASSWORD carries the known fake
-//     secret the proxy injects (parseEnvFile reads plaintext fine; the
-//     asb64: marker is optional). LLM_API_KEY blank is valid
-//     (ValidateAPIKey allows empty).
-//   - projects/<id>: the sandbox folder (ConfineFolder's root).
 //   - instances/<id>/qemu-system-x86_64 + qemu.pid for the RUNNING one: a
 //     copy of /bin/sleep started with argv [copy, "300"], so
 //     /proc/<pid>/cmdline contains "qemu-system" and vm.Running("qemu",
 //     pidFile) reports live. argv[0] IS the copy path — never rewritten.
+//     The stopped beta gets no process and no pidfile.
 //
 // On any error the partially started state is cleaned up (fake child, copy,
 // pidfile) before returning.
@@ -205,20 +253,9 @@ func seedFakeSandboxes(t *testing.T, stateDir string) (*fakeSandboxSeed, error) 
 
 	registry := map[string]any{}
 	for _, sb := range []fakeSandbox{seed.Alpha, seed.Beta} {
-		instanceDir := filepath.Join(stateDir, "instances", sb.ID)
-		if err := os.MkdirAll(instanceDir, 0700); err != nil {
+		if err := writeSandboxFiles(stateDir, sb); err != nil {
 			seed.cleanup()
-			return nil, fmt.Errorf("mkdir instance %s: %w", sb.ID, err)
-		}
-		folder := filepath.Join(stateDir, "projects", sb.ID)
-		if err := os.MkdirAll(folder, 0700); err != nil {
-			seed.cleanup()
-			return nil, fmt.Errorf("mkdir project %s: %w", sb.ID, err)
-		}
-		envBody := fmt.Sprintf("LLM_API_KEY=\nOPENCODE_PASSWORD=%s\nHERMES_PASSWORD=\n", fakeAgentPassword)
-		if err := os.WriteFile(filepath.Join(instanceDir, ".env"), []byte(envBody), 0600); err != nil {
-			seed.cleanup()
-			return nil, fmt.Errorf("write .env %s: %w", sb.ID, err)
+			return nil, err
 		}
 		if sb.Running {
 			if err := startFakeQemu(seed, sb); err != nil {
@@ -226,25 +263,7 @@ func seedFakeSandboxes(t *testing.T, stateDir string) (*fakeSandboxSeed, error) 
 				return nil, err
 			}
 		}
-		registry[sb.ID] = map[string]any{
-			"id":     sb.ID,
-			"name":   sb.Name,
-			"folder": folder,
-			"slot":   sb.Slot,
-			"ports": map[string]int{
-				"SSH": sb.Ports.SSH, "LLMProxy": sb.Ports.LLMProxy,
-				"AgentWeb": sb.Ports.AgentWeb, "AgentVM": sb.Ports.AgentVM,
-				"Registry": sb.Ports.Registry, "HostProxy": sb.Ports.HostProxy,
-				"WebPipe": sb.Ports.WebPipe,
-			},
-			"settings": map[string]any{
-				"agent": "opencode", "model": "stub-model-a", "context_size": 0,
-				"memory": "4G", "network_mode": "model-only",
-				"domains": []string{}, "forwards": []int{}, "forwards_lan": false,
-				"instructions": "", "workdir_ro": false, "addons": map[string]any{},
-			},
-			"created": time.Now().UTC().Format(time.RFC3339),
-		}
+		registry[sb.ID] = registryEntry(stateDir, sb)
 	}
 
 	raw, err := json.MarshalIndent(registry, "", "  ")
@@ -259,6 +278,44 @@ func seedFakeSandboxes(t *testing.T, stateDir string) (*fakeSandboxSeed, error) 
 	t.Logf("seeded fake sandboxes: alpha %s (slot %d, AgentWeb %d, AgentVM %d, running) + beta %s (slot %d, stopped) in %s",
 		seed.Alpha.ID, seed.Alpha.Slot, seed.Alpha.Ports.AgentWeb, seed.Alpha.Ports.AgentVM,
 		seed.Beta.ID, seed.Beta.Slot, stateDir)
+	return seed, nil
+}
+
+// seedStoppedSandbox seeds ONE stopped sandbox (files only: registry entry,
+// project folder, 0600 instance .env — NO fake process, no pidfile, no
+// golden image) and returns its record. The palette scenario (Task 4.3)
+// uses it: the palette's state-dependent actions are real without booting
+// anything — "Open <name>" exists, "Open assistant for <name>" does not
+// (command.js gates that entry on status==="on" && agentWebPort). The
+// daemon binds AgentWeb for EVERY registered sandbox at startup, so
+// reserveFreeSlots keeps that bind honest (it checks AgentVM too, which
+// stays free — nothing binds it for a stopped box). Cleanup is the
+// fixture's teardown (stateDir removal); seed.cleanup() is a no-op here
+// (no child to reap) and is still registered for symmetry.
+func seedStoppedSandbox(t *testing.T, stateDir, id, name string) (*fakeSandboxSeed, error) {
+	t.Helper()
+	slots, err := reserveFreeSlots(1)
+	if err != nil {
+		return nil, err
+	}
+	seed := &fakeSandboxSeed{stateDir: stateDir}
+	seed.Beta = fakeSandbox{
+		ID: id, Name: name, Slot: slots[0],
+		Ports: portsForSlot(slots[0]), Running: false,
+	}
+	if err := writeSandboxFiles(stateDir, seed.Beta); err != nil {
+		return nil, err
+	}
+	registry := map[string]any{id: registryEntry(stateDir, seed.Beta)}
+	raw, err := json.MarshalIndent(registry, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal registry: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "sandboxes.json"), append(raw, '\n'), 0600); err != nil {
+		return nil, fmt.Errorf("write sandboxes.json: %w", err)
+	}
+	t.Logf("seeded stopped sandbox: %s %s (slot %d, AgentWeb %d) in %s",
+		id, name, seed.Beta.Slot, seed.Beta.Ports.AgentWeb, stateDir)
 	return seed, nil
 }
 

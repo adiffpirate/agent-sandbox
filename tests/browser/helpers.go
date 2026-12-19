@@ -46,10 +46,12 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	rt "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 // --------------------------- environment -------------------------------
@@ -1044,6 +1046,78 @@ func (b *browserTab) setViewport(w, h int) {
 	b.t.Helper()
 	if err := chromedp.Run(b.ctx, chromedp.EmulateViewport(int64(w), int64(h))); err != nil {
 		b.t.Fatalf("set viewport %dx%d: %v", w, h, err)
+	}
+}
+
+// pressKey dispatches a REAL CDP keyboard event — a kb-encoded special
+// key (kb.ArrowDown, kb.Enter, kb.Escape, …; the literal control strings,
+// NOT the words) or a plain character — through Chrome's real input
+// pipeline (never a synthetic JS KeyboardEvent), with optional modifiers
+// named "ctrl", "meta", "shift", "alt".
+//
+// pressKey sends the keyDown/keyUp pair ONLY — it never inserts text;
+// typeText is the text-typing path. Two reasons the char event stays out:
+//
+//   - Production listens on keydown only (the palette's arrows/Enter, the
+//     global Ctrl/⌘+K, the drawer/overlay Escape); a keyUp-only pair is
+//     exactly what a real browser delivers to the app for a shortcut.
+//   - A char event dispatched AFTER the key event can activate whatever
+//     gained focus mid-sequence: the palette's Enter closes the dialog and
+//     focuses #command-trigger, and chromedp's Enter char ("\r") would
+//     then synthesize a button click that REOPENS the palette — a harness
+//     artifact a real browser never produces (a default-prevented keydown
+//     suppresses the keypress/char event).
+//
+// Modified chords (Ctrl/⌘+K) ride the same path with the modifier bit set
+// on keyDown/keyUp, so the chord provably types no stray character.
+func (b *browserTab) pressKey(key string, mods ...string) {
+	b.t.Helper()
+	var modifiers input.Modifier
+	for _, m := range mods {
+		switch strings.ToLower(m) {
+		case "ctrl", "control":
+			modifiers |= input.ModifierCtrl
+		case "meta", "cmd", "command":
+			modifiers |= input.ModifierMeta
+		case "shift":
+			modifiers |= input.ModifierShift
+		case "alt":
+			modifiers |= input.ModifierAlt
+		default:
+			b.t.Fatalf("pressKey: unknown modifier %q (want ctrl/meta/shift/alt)", m)
+		}
+	}
+	var actions []chromedp.Action
+	for _, r := range key {
+		for _, k := range kb.Encode(r) {
+			if k.Type == input.KeyChar {
+				continue // pressKey never inserts text (see the doc above)
+			}
+			k.Modifiers |= modifiers
+			actions = append(actions, chromedp.ActionFunc(func(ctx context.Context) error {
+				return k.Do(ctx)
+			}))
+		}
+	}
+	if len(actions) == 0 {
+		b.t.Fatalf("pressKey(%q): no key events to dispatch", key)
+	}
+	if err := chromedp.Run(b.ctx, actions...); err != nil {
+		b.shot("FAILED-presskey")
+		b.t.Fatalf("pressKey(%q, %v): %v", key, mods, err)
+	}
+}
+
+// typeText types text into the element that CURRENTLY holds focus, through
+// real CDP key events (keyDown/char/keyUp per character — chromedp's
+// canonical text encoding). The palette scenario relies on openPalette
+// having focused the search input; callers pin that focus before typing
+// (a bare key sequence goes to whatever holds focus).
+func (b *browserTab) typeText(text string) {
+	b.t.Helper()
+	if err := chromedp.Run(b.ctx, chromedp.KeyEvent(text)); err != nil {
+		b.shot("FAILED-typetext")
+		b.t.Fatalf("typeText(%q): %v", text, err)
 	}
 }
 
