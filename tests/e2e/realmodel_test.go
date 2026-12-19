@@ -107,13 +107,13 @@ func TestRealModelOpenCodeWebSearch(t *testing.T) {
 	requireRealModel(t)
 	auditScenario(t)
 	sb := realPipeSandbox(t, "Real Model Pipe OC", "opencode")
-	infoURL := fmt.Sprintf("http://127.0.0.1:%d/api/info", sb.Ports.AgentWeb)
+	infoURL := agentUpstream(sb) + "/api/info"
 	if err := waitHTTP(infoURL, 120*time.Second); err != nil {
 		t.Fatalf("OpenCode /api/info: %v", err)
 	}
 	pw := sandboxPassword(t, sb.ID)
 
-	reply := realOpenCodePrompt(t, sb.Ports.AgentWeb, pw, realPipePrompt())
+	reply := realOpenCodePrompt(t, sb, pw, realPipePrompt())
 	t.Logf("OpenCode real-model reply:\n%s", truncate(reply, 2500))
 	assertPipeProof(t, sb, reply)
 
@@ -134,9 +134,9 @@ func TestRealModelOpenCodeWebSearch(t *testing.T) {
 // waits for the final REALPIPE-shaped assistant text (the run's last
 // message). The stub-era opencodePrompt waits for stub markers and cannot
 // serve a live upstream.
-func realOpenCodePrompt(t *testing.T, port int, password, text string) string {
+func realOpenCodePrompt(t *testing.T, sb liveSandbox, password, text string) string {
 	t.Helper()
-	root := fmt.Sprintf("http://127.0.0.1:%d", port)
+	root := agentUpstream(sb)
 	created := opencodeRequest(t, http.MethodPost, root+"/api/session", password,
 		map[string]any{"title": "real-model pipe smoke"})
 	var session struct {
@@ -181,15 +181,15 @@ func TestRealModelHermesWebSearch(t *testing.T) {
 	requireRealModel(t)
 	auditScenario(t)
 	sb := realPipeSandbox(t, "Real Model Pipe HM", "hermes")
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", sb.Ports.AgentWeb)
+	healthURL := agentUpstream(sb) + "/health"
 	if err := waitHTTP(healthURL, 180*time.Second); err != nil {
 		t.Fatalf("Hermes /health: %v", err)
 	}
 	pw := sandboxPassword(t, sb.ID)
 
-	client := hermesLogin(t, sb.Ports.AgentWeb, pw)
-	sid := hermesNewSession(t, client, sb.Ports.AgentWeb)
-	answer := hermesSyncChat(t, client, sb.Ports.AgentWeb, sid, realPipePrompt())
+	client := hermesLogin(t, sb, pw)
+	sid := hermesNewSession(t, client, sb)
+	answer := hermesSyncChat(t, client, sb, sid, realPipePrompt())
 	t.Logf("Hermes real-model answer:\n%s", truncate(answer, 2500))
 	assertPipeProof(t, sb, answer)
 
@@ -204,27 +204,27 @@ func TestRealModelHermesWebSearch(t *testing.T) {
 	}
 }
 
-// hermesLogin signs into the webui (POST /api/auth/login, cookie session).
-// Verified against the pinned v0.52.735 bundle: password-only body, no
-// CSRF needed for non-browser clients (routes.py gates CSRF on
-// Origin/Referer presence only).
-func hermesLogin(t *testing.T, port int, password string) *http.Client {
+// hermesLogin signs into the webui (POST /api/auth/login, cookie session)
+// over the sandbox's loopback upstream. Verified against the pinned
+// v0.52.735 bundle: password-only body, no CSRF needed for non-browser
+// clients (routes.py gates CSRF on Origin/Referer presence only).
+func hermesLogin(t *testing.T, sb liveSandbox, password string) *http.Client {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatalf("cookiejar: %v", err)
 	}
 	client := &http.Client{Jar: jar, Timeout: 15 * time.Minute}
-	out := hermesPOST(t, client, port, "/api/auth/login", map[string]any{"password": password})
+	out := hermesPOST(t, client, sb, "/api/auth/login", map[string]any{"password": password})
 	if out["ok"] != true {
 		t.Fatalf("hermes login = %+v, want ok=true", out)
 	}
 	return client
 }
 
-func hermesNewSession(t *testing.T, client *http.Client, port int) string {
+func hermesNewSession(t *testing.T, client *http.Client, sb liveSandbox) string {
 	t.Helper()
-	out := hermesPOST(t, client, port, "/api/session/new", map[string]any{})
+	out := hermesPOST(t, client, sb, "/api/session/new", map[string]any{})
 	sid := findStringKey(out, "session_id")
 	if sid == "" {
 		sid = findStringKey(out, "id")
@@ -235,9 +235,9 @@ func hermesNewSession(t *testing.T, client *http.Client, port int) string {
 	return sid
 }
 
-func hermesSyncChat(t *testing.T, client *http.Client, port int, sessionID, text string) string {
+func hermesSyncChat(t *testing.T, client *http.Client, sb liveSandbox, sessionID, text string) string {
 	t.Helper()
-	out := hermesPOST(t, client, port, "/api/chat", map[string]any{
+	out := hermesPOST(t, client, sb, "/api/chat", map[string]any{
 		"session_id": sessionID, "message": text,
 	})
 	if e, ok := out["error"]; ok {
@@ -253,14 +253,13 @@ func hermesSyncChat(t *testing.T, client *http.Client, port int, sessionID, text
 	return answer
 }
 
-func hermesPOST(t *testing.T, client *http.Client, port int, path string, payload any) map[string]any {
+func hermesPOST(t *testing.T, client *http.Client, sb liveSandbox, path string, payload any) map[string]any {
 	t.Helper()
 	body, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatalf("marshal %s: %v", path, err)
 	}
-	req, err := http.NewRequest(http.MethodPost,
-		fmt.Sprintf("http://127.0.0.1:%d%s", port, path), bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, agentUpstream(sb)+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("request %s: %v", path, err)
 	}
