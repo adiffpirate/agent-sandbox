@@ -65,6 +65,26 @@ function sidebarEffectivelyVisible() {
   return drawerOpen || !isMobileViewport();
 }
 
+/* Fixed-safe visibility for focus restore (Task 3.5 review): the drawer
+   opener on the assistant route is the Homebase pill, which is
+   position:fixed — and per CSSOM offsetParent is null for fixed elements,
+   so gating on it would refuse the pill and strand focus on <body>. The
+   check is: connected, focusable, not inside an inert subtree, computed
+   style not hidden (display:none, visibility:hidden/collapse), and still
+   owning client rects (display:none leaves none; visibility:hidden keeps
+   them, so the computed-style term is required). getComputedStyle is
+   guarded for environments without it. */
+function isVisibleFocusTarget(node) {
+  if (!node || !node.isConnected || typeof node.focus !== "function") return false;
+  if (typeof node.closest === "function" && node.closest("[inert]")) return false;
+  if (typeof window.getComputedStyle === "function") {
+    const style = window.getComputedStyle(node);
+    if (style.display === "none") return false;
+    if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+  }
+  return typeof node.getClientRects === "function" && node.getClientRects().length > 0;
+}
+
 function focusablesInSidebar() {
   const sidebar = byId("sidebar");
   if (!sidebar) return [];
@@ -181,7 +201,12 @@ export function setDrawerOpen(open) {
   evacuateFocus();
   const opener = drawerOpener;
   drawerOpener = null;
-  if (opener && opener.isConnected && opener.offsetParent !== null && typeof opener.focus === "function") {
+  // Fixed-safe restore: on the assistant route the opener is the pill
+  // (position:fixed), so a plain offset-parent gate would report it hidden
+  // and strand focus on <body>. The .drawer-open class and the background
+  // inert are already gone by this point (the sync above), so the pill is
+  // visible and focusable again.
+  if (isVisibleFocusTarget(opener)) {
     opener.focus();
   }
 }

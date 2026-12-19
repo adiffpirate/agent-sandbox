@@ -28,9 +28,11 @@ import (
 //     while it is open for an authed visitor (guests never get the drawer,
 //     so they are never inert); the opener is captured BEFORE the inert
 //     mutation (a focused control inside an inert subtree stops being
-//     readable as document.activeElement); and Escape respects
-//     defaultPrevented so a palette-handled Escape never closes the drawer
-//     too (one key, one overlay).
+//     readable as document.activeElement); the opener restore is
+//     FIXED-SAFE (the assistant route's opener is the position:fixed pill,
+//     which must get focus back on close, not be stranded on <body>); and
+//     Escape respects defaultPrevented so a palette-handled Escape never
+//     closes the drawer too (one key, one overlay).
 //   - command.js: the open palette makes #app inert (removed BEFORE focus
 //     is restored), traps Escape and Tab on a capture-phase document
 //     handler (they work wherever focus sits — the input, the dialog
@@ -94,6 +96,49 @@ func TestKeyboardInertFocusHardening(t *testing.T) {
 			t.Errorf("js/shell.js setDrawerOpen lost the opener capture or the accessibility sync")
 		} else if iCapture > iSync {
 			t.Errorf("js/shell.js setDrawerOpen captures the opener AFTER syncSidebarAccessibility() — the capture must come first, while the opener is still focused and readable")
+		}
+		// The close-path restore goes through the fixed-safe helper and the
+		// order stays class-toggle -> sync (inert off, pill visible again)
+		// -> restore: focus() into inert or display:none chrome is
+		// swallowed, and a plain offset-parent gate reports the
+		// position:fixed pill hidden, stranding focus on <body>.
+		if !strings.Contains(set, "isVisibleFocusTarget(opener)") {
+			t.Errorf("js/shell.js setDrawerOpen does not restore focus through isVisibleFocusTarget(opener) — the assistant route's opener is the position:fixed pill, and an offset-parent gate refuses it, stranding focus on <body> instead of Task 3.5's focus restore")
+		}
+		if strings.Contains(set, "offsetParent") {
+			t.Errorf("js/shell.js setDrawerOpen still mentions offsetParent in the close path — offsetParent is null for position:fixed elements, so gating the opener restore on it strands focus on <body>")
+		}
+		iToggle := strings.Index(set, `app.classList.toggle("drawer-open", open)`)
+		iSyncClose := strings.LastIndex(set, "syncSidebarAccessibility();")
+		iRestore := strings.Index(set, "isVisibleFocusTarget(opener)")
+		if !(iToggle >= 0 && iSyncClose > iToggle && iRestore > iSyncClose) {
+			t.Errorf("js/shell.js setDrawerOpen close order must be .drawer-open toggle -> accessibility sync (inert off) -> focus restore (offsets %d/%d/%d) — restoring into still-inert or still-hidden chrome is swallowed", iToggle, iSyncClose, iRestore)
+		}
+	}
+
+	// The fixed-safe visibility helper itself: connected, focusable, not
+	// inside an inert subtree, computed style not hidden, and still owning
+	// client rects (display:none leaves none; visibility:hidden keeps them,
+	// so the computed-style term is required). No offset-parent gate: it is
+	// null for position:fixed elements like the pill.
+	if !strings.Contains(shell, "function isVisibleFocusTarget(node) {") {
+		t.Errorf("js/shell.js has no isVisibleFocusTarget() helper — the drawer opener restore needs a fixed-safe visibility check (offsetParent is null for position:fixed elements like the assistant pill)")
+	} else {
+		vis := jsSlice(t, shell, "function isVisibleFocusTarget(node) {", "\n}")
+		for _, want := range []string{
+			"isConnected",
+			`closest("[inert]")`,
+			"getComputedStyle",
+			"display",
+			"visibility",
+			"getClientRects",
+		} {
+			if !strings.Contains(vis, want) {
+				t.Errorf("js/shell.js isVisibleFocusTarget is missing %q — the helper must check connected, inert, computed style, and client rects (fixed-safe)", want)
+			}
+		}
+		if strings.Contains(vis, "offsetParent") {
+			t.Errorf("js/shell.js isVisibleFocusTarget still gates on offsetParent — it is null for position:fixed elements, which is the whole point of the helper")
 		}
 	}
 
@@ -241,17 +286,29 @@ func TestKeyboardInertFocusHardening(t *testing.T) {
 		}
 	}
 
-	// The restore guard itself: connected, visible, and not inside an inert
-	// subtree (focus() into inert is a silent no-op that would strand the
-	// user on <body>).
+	// The restore guard itself: connected, focusable, not inside an inert
+	// subtree, and FIXED-SAFE visible — offsetParent is null for
+	// position:fixed elements (the assistant-route pill, the usual
+	// previousFocus), so the guard uses computed style + client rects
+	// instead: focus() into inert/hidden/dead targets is a silent no-op
+	// that would strand the user on <body>.
 	if !strings.Contains(cmd, "function canRestoreFocus(node) {") {
 		t.Errorf("js/command.js has no canRestoreFocus() restore guard")
 	} else {
 		guard := jsSlice(t, cmd, "function canRestoreFocus(node) {", "\n}")
-		for _, want := range []string{"isConnected", "offsetParent", `closest("[inert]")`} {
+		for _, want := range []string{
+			"isConnected",
+			`closest("[inert]")`,
+			"getComputedStyle",
+			"visibility",
+			"getClientRects",
+		} {
 			if !strings.Contains(guard, want) {
-				t.Errorf("js/command.js canRestoreFocus is missing %q — focus restore must skip dead/inert targets", want)
+				t.Errorf("js/command.js canRestoreFocus is missing %q — focus restore must skip dead/inert/hidden targets and stay fixed-safe (offsetParent is null for position:fixed elements like the pill)", want)
 			}
+		}
+		if strings.Contains(guard, "offsetParent") {
+			t.Errorf("js/command.js canRestoreFocus still gates on offsetParent — it is null for position:fixed elements, so closing the palette on the assistant route would strand focus on <body> instead of the pill")
 		}
 	}
 

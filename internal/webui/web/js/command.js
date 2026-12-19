@@ -346,17 +346,23 @@ function setBackgroundInert(on) {
   else app.removeAttribute("inert");
 }
 
-/* The focus-restore guard: the target must be connected, visible,
-   focusable, and not inside an inert subtree — focus() into an inert node
-   is silently swallowed, which would strand the user on <body>. */
+/* The focus-restore guard: the target must be connected, focusable, not
+   inside an inert subtree, and FIXED-SAFE visible — offsetParent is null
+   for position:fixed elements (the assistant-route pill, the usual
+   previousFocus), so the guard uses computed style + client rects:
+   display not none, visibility not hidden/collapse, and at least one
+   client rect (display:none leaves none; visibility:hidden keeps them,
+   so the style term is required). focus() into inert/hidden/dead targets
+   is a silent no-op that would strand the user on <body>. */
 function canRestoreFocus(node) {
-  return Boolean(
-    node &&
-      node.isConnected &&
-      node.offsetParent !== null &&
-      typeof node.focus === "function" &&
-      (typeof node.closest !== "function" || !node.closest("[inert]"))
-  );
+  if (!node || !node.isConnected || typeof node.focus !== "function") return false;
+  if (typeof node.closest === "function" && node.closest("[inert]")) return false;
+  if (typeof window.getComputedStyle === "function") {
+    const style = window.getComputedStyle(node);
+    if (style.display === "none") return false;
+    if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+  }
+  return typeof node.getClientRects === "function" && node.getClientRects().length > 0;
 }
 
 /* ------------------------------ open / close ------------------------------ */
