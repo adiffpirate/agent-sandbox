@@ -214,12 +214,18 @@ export function renderAssistant(ctx, params) {
     clear(view);
     stopFrame(); // a re-render never leaves a stale frame's streams behind
     kind = currentKind();
+    // Tab order follows DOM order, and the pill must precede the frame:
+    // a focused iframe traps Tab inside its own document, so anything
+    // appended after the frame stage would be keyboard-stranded behind
+    // it. The pill keeps its floating position via z-index (46), so the
+    // DOM order costs nothing visually; the state cards and cleanup are
+    // unchanged.
+    renderPill(); // always present in assistant mode
     if (kind === "frame") {
       view.appendChild(frameStage(resolveSandbox()));
     } else {
       view.appendChild(stateCard(kind));
     }
-    renderPill(); // always present in assistant mode
   }
 
   /* Reconcile against live state (the router's ctx.setState dispatches

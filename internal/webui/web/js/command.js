@@ -22,12 +22,20 @@
    inside the assistant iframe is a different origin and never reaches
    this document, so the shortcut cannot fire from inside the frame.
 
+   Task 3.5 hardening (the focus/inert pass): the open palette makes #app
+   inert so focus and assistive tech cannot leak behind the backdrop; a
+   capture-phase document handler owns Escape and Tab wherever focus sits
+   (the input, the dialog padding, or <body>); an open drawer is closed
+   before opening (one overlay at a time), and the trigger path refuses to
+   stack over another modal/overlay exactly like the global shortcut.
+
    XSS house rule: every node is built with el()/textContent/attribute
    setters; sandbox names are server strings and never reach markup; the
    hash-borne id is encodeURIComponent-bound in every navigate target.
    No fetches, no external URLs (air-gap rule). */
 
 import { el, clear, svgIcon } from "/js/ui.js";
+import { closeDrawer } from "/js/shell.js";
 
 /* Dependencies injected at boot. The null defaults keep the module safe
    to load before wiring: canOpen() gates every open path on getState(). */
@@ -105,6 +113,16 @@ function ensurePalette() {
   input.spellcheck = false;
   input.addEventListener("input", () => renderList());
   input.addEventListener("keydown", onInputKeydown);
+  // Clicking anywhere in the dialog that is NOT the input (dialog padding,
+  // group labels, option rows) must not blur the search: the mousedown's
+  // only default here is the focus transfer, so preventing it keeps focus
+  // on the input wherever the user clicks — clicks still fire (the option
+  // rows' click handlers are untouched). Input clicks keep their caret
+  // positioning. (Task 3.5: no stranded focus.)
+  dialog.addEventListener("mousedown", (event) => {
+    if (event.target === input) return;
+    event.preventDefault();
+  });
   search.appendChild(input);
   search.appendChild(el("kbd", "command-kbd", "Esc"));
 
@@ -245,23 +263,13 @@ function executeAction(index) {
 }
 
 /* ------------------------------ key handling ------------------------------ */
-/* The input owns the dialog's keyboard: Escape closes (the shell's own
-   document-level Escape only acts while its drawer is open — both may
-   close together, neither listener is removed), Tab is held on the input
-   (the simple focus hold for now; Task 3.5 hardens the background with
-   inert), arrows wrap the active option, Enter executes it. */
+/* The input's own keyboard handling: arrows wrap the active option, Enter
+   executes it. Escape and Tab deliberately do NOT live here — they are
+   owned by the capture-phase onPaletteKeydown below, so they work wherever
+   focus sits (the input, the dialog padding, or <body> after a stray
+   click): the Task 3.4 dead zone is gone. */
 function onInputKeydown(event) {
   if (!paletteOpen) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    closePalette();
-    return;
-  }
-  if (event.key === "Tab") {
-    event.preventDefault();
-    palette.input.focus();
-    return;
-  }
   if (!optionNodes.length) return;
   if (event.key === "ArrowDown") {
     event.preventDefault();
@@ -276,6 +284,29 @@ function onInputKeydown(event) {
   if (event.key === "Enter") {
     event.preventDefault();
     if (activeIndex >= 0 && activeIndex < optionNodes.length) executeAction(activeIndex);
+  }
+}
+
+/* The palette's document-level key handling, registered in the CAPTURE
+   phase (initCommandPalette): capture runs before every bubble-phase
+   handler on this document — including the shell's drawer Escape — so
+   Escape and Tab belong to the OPEN palette wherever focus sits. Escape
+   closes ONLY the palette: preventDefault marks the event handled (the
+   shell's drawer handler checks defaultPrevented) and stopPropagation
+   keeps it from bubbling to anything else. Tab is held on the search
+   input — the background is inert, so there is nowhere else to go. */
+function onPaletteKeydown(event) {
+  if (!paletteOpen || !palette) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closePalette();
+    return;
+  }
+  if (event.key === "Tab") {
+    event.preventDefault();
+    event.stopPropagation();
+    palette.input.focus();
   }
 }
 
@@ -301,6 +332,33 @@ function onGlobalKeydown(event) {
   openPalette();
 }
 
+/* ------------------------- background + focus ----------------------------- */
+/* The #app inert barrier (Task 3.5): while the palette is open, the whole
+   app behind it — shell chrome, the sidebar, the view (with the assistant
+   iframe) — is inert, so keyboard focus and assistive tech cannot leak
+   behind the backdrop. The palette's own backdrop lives on <body>,
+   OUTSIDE #app, and stays live. Safe when #app is missing, and removing
+   an attribute that was never set is a no-op. */
+function setBackgroundInert(on) {
+  const app = document.getElementById("app");
+  if (!app) return;
+  if (on) app.setAttribute("inert", "");
+  else app.removeAttribute("inert");
+}
+
+/* The focus-restore guard: the target must be connected, visible,
+   focusable, and not inside an inert subtree — focus() into an inert node
+   is silently swallowed, which would strand the user on <body>. */
+function canRestoreFocus(node) {
+  return Boolean(
+    node &&
+      node.isConnected &&
+      node.offsetParent !== null &&
+      typeof node.focus === "function" &&
+      (typeof node.closest !== "function" || !node.closest("[inert]"))
+  );
+}
+
 /* ------------------------------ open / close ------------------------------ */
 export function openPalette(initialQuery) {
   if (!canOpen()) return;
@@ -309,9 +367,20 @@ export function openPalette(initialQuery) {
     palette.input.focus();
     return; // idempotent: Ctrl/⌘+K again just returns to the search
   }
+  // One dialog at a time, on BOTH open paths: the global shortcut yielded
+  // while a modal/overlay was open; the trigger click refuses too now, so
+  // the palette can never stack over the create wizard or a modal.
+  if (document.querySelector(".modal-backdrop, .overlay-backdrop")) return;
+  // …and the drawer included (Task 3.5): two backdrops and two focus
+  // regimes cannot share the screen. closeDrawer() returns focus to the
+  // drawer opener synchronously, so the remembered previousFocus below is
+  // that real opener — captured AFTER the close, BEFORE #app goes inert
+  // (inert blurs a focused control inside it).
+  closeDrawer();
   previousFocus = document.activeElement;
   paletteOpen = true;
   palette.backdrop.hidden = false;
+  setBackgroundInert(true);
   palette.input.value = initialQuery == null ? "" : String(initialQuery);
   palette.input.setAttribute("aria-expanded", "true");
   renderList();
@@ -333,23 +402,17 @@ export function closePalette() {
   visibleActions = [];
   optionNodes = [];
   clear(palette.list);
-  // Focus returns to the trigger when it is really there (connected and
-  // visible — the assistant route hides the topbar), else to whatever
-  // held focus before the open.
+  // The background inert comes OFF BEFORE focus is restored: focus() into
+  // an inert subtree is swallowed, and the remembered opener usually lives
+  // inside #app.
+  setBackgroundInert(false);
+  // Focus returns to the trigger when it is really there (connected,
+  // visible, not inert — the assistant route hides the topbar), else to
+  // whatever held focus before the open.
   const trigger = document.getElementById("command-trigger");
-  if (
-    trigger &&
-    trigger.isConnected &&
-    trigger.offsetParent !== null &&
-    typeof trigger.focus === "function"
-  ) {
+  if (canRestoreFocus(trigger)) {
     trigger.focus();
-  } else if (
-    previousFocus &&
-    previousFocus.isConnected &&
-    previousFocus.offsetParent !== null &&
-    typeof previousFocus.focus === "function"
-  ) {
+  } else if (canRestoreFocus(previousFocus)) {
     previousFocus.focus();
   }
   previousFocus = null;
@@ -362,8 +425,9 @@ export function isPaletteOpen() {
 /* --------------------------------- init ----------------------------------- */
 /* Wires the callbacks (repeated calls update them) and builds the palette
    DOM hidden, so #command-palette exists from boot. The document-level
-   keydown listener is added exactly once (the palette's own key handling
-   lives on the input element). */
+   keydown listeners are added exactly once: the bubble-phase Ctrl/⌘+K
+   shortcut, and the CAPTURE-phase palette handler (Escape/Tab belong to
+   the open palette wherever focus sits — Task 3.5). */
 export function initCommandPalette({ getState, navigate, openCreate, getTheme, cycleTheme } = {}) {
   if (typeof getState === "function") deps.getState = getState;
   if (typeof navigate === "function") deps.navigate = navigate;
@@ -374,4 +438,5 @@ export function initCommandPalette({ getState, navigate, openCreate, getTheme, c
   if (wired) return;
   wired = true;
   document.addEventListener("keydown", onGlobalKeydown);
+  document.addEventListener("keydown", onPaletteKeydown, true);
 }

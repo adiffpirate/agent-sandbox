@@ -18,6 +18,11 @@
    - The sidebar is inert + aria-hidden whenever it is not effectively
      visible (phone drawer closed, assistant route with the drawer closed),
      so keyboard focus and assistive tech never land in hidden chrome.
+   - While the drawer is open (authed only), the .app-main column goes
+     inert too — the topbar, the view (with the assistant iframe and the
+     pill), and the footer cannot take focus behind the drawer; the
+     backdrop sits OUTSIDE .app-main and stays clickable. Guests never
+     get the drawer, so they are never inert.
 
    House rules (AGENTS.md): the DOM is built only through
    createElement/textContent/classList/attribute setters — no HTML-string
@@ -81,7 +86,23 @@ function syncToggleStates() {
   }
 }
 
+/* Background inert (Task 3.5): while the drawer is open for an authed
+   visitor, EVERYTHING inside .app-main — the topbar (menu toggle + palette
+   trigger), the view (dashboard, sandbox page, the assistant iframe, the
+   pill), and the footer — is inert: keyboard focus and taps cannot leak
+   behind the drawer or its backdrop. The backdrop itself sits OUTSIDE
+   .app-main and stays clickable (tabindex="-1"). Guests never get the
+   drawer, so they are never inert; the drawer/mode/viewport syncs all ride
+   syncSidebarAccessibility(), which calls this first. */
+function syncBackgroundInert() {
+  const main = document.querySelector(".app-main");
+  if (!main) return;
+  if (drawerOpen && modeAuthed) main.setAttribute("inert", "");
+  else main.removeAttribute("inert");
+}
+
 function syncSidebarAccessibility() {
+  syncBackgroundInert();
   const sidebar = byId("sidebar");
   if (!sidebar) return;
   if (sidebarEffectivelyVisible()) {
@@ -123,6 +144,17 @@ export function setDrawerOpen(open) {
   if (!app || !sidebar) return;
   open = Boolean(open);
   if (open && !modeAuthed) return; // guests never get the drawer
+  if (open && open !== drawerOpen) {
+    // Capture the opener BEFORE any inert mutation: the sync below makes
+    // .app-main inert, and a focused control inside an inert subtree is no
+    // longer readable as document.activeElement — the opener close returns
+    // focus to must be remembered while it can still be read. (Resyncs and
+    // closes never touch drawerOpener here: on close it still holds the
+    // opener captured when the drawer opened.)
+    const active = document.activeElement;
+    drawerOpener =
+      active && active !== document.body && typeof active.focus === "function" ? active : null;
+  }
   if (open === drawerOpen) {
     // Still resync: the viewport or mode may have changed underneath us.
     syncSidebarAccessibility();
@@ -142,9 +174,6 @@ export function setDrawerOpen(open) {
   syncSidebarAccessibility();
   syncToggleStates();
   if (open) {
-    const active = document.activeElement;
-    drawerOpener =
-      active && active !== document.body && typeof active.focus === "function" ? active : null;
     const first = focusablesInSidebar()[0];
     if (first) first.focus();
     return;
@@ -223,9 +252,12 @@ export function initShell({ onPalette } = {}) {
     }
   }
 
-  // Escape closes an open drawer (focus returns to the opener).
+  // Escape closes an open drawer (focus returns to the opener) — unless
+  // another surface already handled this Escape: the palette's capture-
+  // phase handler preventDefaults the Escape it consumed (Task 3.5), so
+  // one key closes exactly one overlay.
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && drawerOpen) setDrawerOpen(false);
+    if (event.key === "Escape" && drawerOpen && !event.defaultPrevented) setDrawerOpen(false);
   });
 
   // Clicking any link inside the sidebar (nav, wordmark, the context slot)
