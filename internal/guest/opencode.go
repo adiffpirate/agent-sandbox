@@ -111,8 +111,9 @@ func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webOn bool
 }
 
 // OpenCodeUnit renders the systemd unit of bash's opencode_unit_text. The port
-// is the in-guest agent port (AGENT_VM_PORT, 19090 for slot 0), not the host's
-// published AgentWeb port.
+// is the in-guest agent port (AGENT_VM_PORT, 19090 for slot 0), reached from
+// the host through QEMU's loopback AgentVM hostfwd — not the host's AgentWeb
+// port, which is the daemon's session-gated agentproxy listener.
 func OpenCodeUnit(agentWebGuestPort int) string {
 	return fmt.Sprintf(`[Unit]
 Description=OpenCode V2 server (agent-sandbox)

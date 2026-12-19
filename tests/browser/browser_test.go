@@ -39,6 +39,10 @@
 // TestAssistantHermesLive owns its OWN fixture/VM and tears it down before
 // (b) starts — the two 4 GB VMs never overlap.
 //
+// Run recipes — the VM-free subset, the full suite, the standalone
+// TestAssistantHermesLive invocation, and the pure air-gap matcher tests
+// (`go test ./airgap`, no browser gate) — live in tests/browser/README.md.
+//
 // VM-free scenarios NEVER seed a golden image and never POST a sandbox verb,
 // so no VM can boot from them — the acceptance runs (a)/(d) and both
 // Homebase scenarios stay safe on a memory-tight host.

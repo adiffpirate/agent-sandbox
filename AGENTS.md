@@ -57,8 +57,21 @@ Review checklist (each item names its existing defense — extend it):
   and the CSRF header (`internal/api/auth.go`); comparisons are constant
   time; the sign-in form and passphrase changes round-trip under test.
 - **Network posture**: the panel page must never fetch outside its own
-  origin (air-gap rule enforced per-tab in the browser suite); the guest
-  proxy and web pipe enforce SSRF/allow-list rules
+  origin (air-gap rule enforced per-tab in the browser suite). The ONE
+  exception is the active assistant route: while `#/s/<id>/assistant` is
+  framed, the browser tab may fetch only the panel origin plus the exact
+  active sandbox agent origin `http://<same-host>:<AgentWeb>` — never a
+  wildcard, host-only match, sibling port, https variant, or external
+  host; the panel JS itself never fetches the agent origin, only the
+  iframe does. The matcher is `tests/browser/airgap` (pure unit tests, no
+  browser gate); the pins are `TestHomebaseAssistant`, the live OpenCode
+  block in `TestSandboxPageFlows`, and `TestAssistantHermesLive` — each
+  opts in via setAgentOrigin only while the route is framed — while every
+  other scenario, the VM-free (a)/(d)/(e)/palette runs included, stays
+  strict panel-only. `AgentWeb` is published only by the session/CSRF-gated
+  `internal/agentproxy` (the household cookie rides the iframe; the agent
+  credential is injected server-side), never by HAProxy. The guest proxy
+  and web pipe enforce SSRF/allow-list rules
   (`internal/net/hostproxy_test.go`, `internal/webpipe/fetch_test.go`);
   the box fetches only URLs that came from its own SearXNG search results
   (fetch-admission rule — R-series design decisions in the Plan E spec).
@@ -69,7 +82,16 @@ Review checklist (each item names its existing defense — extend it):
   keeps VMs out of the daemon's blast radius (pinned by the unit contract).
 - **Supply chain**: Go stdlib only in the daemon module; the web UI has no
   third-party assets or runtime fetches; new exceptions must be explicit
-  and reviewed (the current ones: the two test modules).
+  and reviewed (the current ones: the two test modules). The Hermes guest
+  UI is the reviewed case that never becomes a runtime fetch: its CDN
+  assets are vendored + sha256-pinned into the golden image at build time
+  (`internal/build/hermes_vendor.go`, pinned by
+  `internal/build/hermes_vendor_test.go`), so the framed Hermes UI makes
+  ZERO `cdn.jsdelivr.net` requests at runtime — pinned by the build
+  manifest/script tests and the live Hermes request audit in
+  `TestAssistantHermesLive` (a golden image predating the vendoring fails
+  that audit with "golden image predates Hermes asset vendoring — rebuild
+  the golden image").
 
 ## Core principle 3 — browser E2E means the WHOLE app, or it isn't E2E.
 
@@ -104,7 +126,9 @@ sentence, and minor thing like whether a log panel renders. Concretely:
   one, run the pins.
 - Never commit `docs/superpowers/` or `.superpowers/`.
 - Gates: unit `go test ./...`; browser needs `ASB_BROWSER_E2E=1`
-  (VM-free subset: `-run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs'`;
-  full suite adds the live create + sandbox flows and needs a golden image
-  via `ASB_GOLDEN_FROM` and idle RAM); live e2e `E2E_LIVE=1`; real-model
-  smoke additionally `E2E_REAL_MODEL=1` + the `E2E_LLM_*` env.
+  (VM-free subset: `-run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestHomebaseAssistant|TestHomebasePalette'`;
+  full suite adds the live create + sandbox flows and BOTH live assistant
+  scenarios — the real OpenCode block inside (c) and TestAssistantHermesLive's
+  own 4 GB Hermes VM — and needs a golden image via `ASB_GOLDEN_FROM` and
+  idle RAM); live e2e `E2E_LIVE=1`; real-model smoke additionally
+  `E2E_REAL_MODEL=1` + the `E2E_LLM_*` env.

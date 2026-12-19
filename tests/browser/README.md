@@ -112,6 +112,15 @@ Pinned by scenario:
   drawer with a painted backdrop, Escape closes it (focus back to the opener),
   nav from inside closes it, no horizontal overflow, and the create overlay
   stays usable near-fullscreen
+- the legacy raw agent port's gate is also pinned OUTSIDE this module, so
+  the map stays complete: `tests/e2e/agents_test.go`
+  (`TestRunBothAgentsRoundTrip`) proves the public `AgentWeb` port answers
+  a cookie-less GET with the session gate's 401 (the session-ended page
+  copy verbatim) and proxies a household-session GET through to the guest
+  agent (200), while its protocol probes use the loopback `AgentVM`
+  upstream; `internal/agentproxy`'s hermetic unit tests pin the same
+  fail-closed gate (401/403/503 shapes, zero upstream dials on rejects)
+  without any VM
 
 Known gaps — open work, each needs a scenario pin before its surface is
 "done": the VM-bound sandbox-page modals for Reset and
