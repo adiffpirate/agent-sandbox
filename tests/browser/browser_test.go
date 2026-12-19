@@ -1,12 +1,20 @@
 // Scenario files for the web panel browser e2e (Plan C Task 10, decision
-// 10; the Homebase scenarios arrived with Plan 2026-12-17, Tasks 4.2/4.3).
+// 10; the Homebase scenarios arrived with Plan 2026-12-17, Tasks 4.2/4.3/4.4).
 //
 // Ordering contract (controller runs the whole suite in ONE process, no
 // -run filtering of (b)/(c) apart):
 //
+//	(e0) TestAssistantHermesLive — boots ONE 4 GB Hermes VM of its OWN
+//	                      (assistant_hermes_live_test.go sorts lexically
+//	                      before this file, so Go runs it FIRST; it defers
+//	                      fix.teardown() so the VM is gone before (b);
+//	                      guarded: fails loudly if vmFixture is already up)
 //	(a) TestFirstRunSetup      — VM-free  (I run it myself)
 //	(b) TestCreateWizardLive   — boots ONE 4 GB sandbox VM (compile-only here)
-//	(c) TestSandboxPageFlows   — drives (b)'s still-running sandbox (same fixture, same process)
+//	(c) TestSandboxPageFlows   — drives (b)'s still-running sandbox (same fixture, same process);
+//	                      includes the LIVE OpenCode assistant block
+//	                      (Task 4.4: real UI through the real proxy, terminal
+//	                      WS carry-over, drawer over the live frame)
 //	(d) TestServerPageFlows    — VM-free  (I run it myself)
 //	(e) TestServerChromeAndDialogs — VM-free (card census + dialogs the (a)/(d) flows never opened)
 //
@@ -28,6 +36,8 @@
 // Go runs tests in source order, so (b) seeds the package-level vmFixture +
 // vmSandboxID that (c) requires; (c) fails loudly if it was run without (b).
 // The shared VM fixture is torn down by TestMain, after the last scenario.
+// TestAssistantHermesLive owns its OWN fixture/VM and tears it down before
+// (b) starts — the two 4 GB VMs never overlap.
 //
 // VM-free scenarios NEVER seed a golden image and never POST a sandbox verb,
 // so no VM can boot from them — the acceptance runs (a)/(d) and both
@@ -427,7 +437,15 @@ func TestCreateWizardLive(t *testing.T) {
 // restart note + card flip (2026-12-02 amended rule: a changed web row
 // bounces a live sandbox; the next-start toast is stopped-box semantics
 // only).
-// Beyond that: the header Restart verb (running-only) early in the walk,
+// Beyond that: the LIVE OpenCode assistant block (Task 4.4 — the sandbox
+// page's Open assistant opens the real OpenCode UI through the real
+// agentproxy: same-tab hash nav, autohide shell, exact iframe contract, the
+// real UI mounted with no credential prompt, sanitized document headers
+// (inline sha256 hash preserved + separate frame-ancestors policy), the
+// fetch-streamed /api/event SSE channel, the terminal pane's WebSocket
+// THROUGH the proxy (upgrade 101 — spike 0.1 carry-over), and the pill
+// drawer over the live frame without unmounting it), then the header
+// Restart verb (running-only) early in the walk,
 // password reveal/hide, the file name XSS pin end-to-end, download href
 // encoding, delete-confirm copy, the log tails, and the Stop/Start verbs
 // through their verbatim modals.
@@ -462,6 +480,325 @@ func TestSandboxPageFlows(t *testing.T) {
 	// the web half is now a bare "on" — no label word, no catalog read to
 	// wait for; the timeout only covers the card's post-job re-render.
 	tab.wantTextTimeout("Docker: off · Web browse: on", "c-addons-web-on-early", 30*time.Second)
+
+	// ------------------- live OpenCode assistant (Task 4.4) -----------------
+	// The sandbox page's Open assistant opens the REAL OpenCode UI (2.2.7)
+	// through the real agentproxy — the live half of the assistant story that
+	// TestHomebaseAssistant pins against a FAKE agent:
+	//
+	//   - the .sb-head anchor is a same-tab hash route (D1), clicked here;
+	//   - same tab, no reload, autohide shell, exact iframe contract;
+	//   - the real UI mounts with NO credential prompt (no 401, no
+	//     www-authenticate, no login path, no Set-Cookie anywhere);
+	//   - the sanitized document headers: the inline sha256 script hash
+	//     preserved, a SEPARATE added frame-ancestors <panelOrigin> policy,
+	//     no X-Frame-Options (spike 0.1 §3/§9 caveat 1);
+	//   - the real UI's fetch-streamed SSE channel /api/event answers
+	//     200 text/event-stream through the proxy;
+	//   - the carry-over pin (spike 0.1 §5/§9 caveat 3): opening the
+	//     terminal pane creates the UI's lazy WebSocket THROUGH the proxy —
+	//     upgrade 101 observed on the agent origin;
+	//   - the pill drawer opens over the live frame WITHOUT unmounting it
+	//     (expando marker, no new document response), Escape closes, the
+	//     drawer's Sandboxes link restores the normal shell;
+	//   - then the walk RE-ENTERS the sandbox page via the dashboard card
+	//     and continues with every existing pin below unchanged.
+	//
+	// The stopped/missing assistant state cards are pinned deterministically
+	// in the VM-free fake scenario (Task 4.2), not here.
+	st := fix.state()
+	var sbRow *sandboxRow
+	for i := range st.Sandboxes {
+		if st.Sandboxes[i].ID == vmSandboxID {
+			sbRow = &st.Sandboxes[i]
+		}
+	}
+	if sbRow == nil {
+		t.Fatalf("scenario (c): sandbox %s missing from state", vmSandboxID)
+	}
+	if sbRow.AgentWebPort == 0 {
+		t.Fatalf("scenario (c): the state row for %s carries no agentWebPort — the assistant route needs it", vmSandboxID)
+	}
+	ocOrigin := "http://127.0.0.1:" + strconv.Itoa(sbRow.AgentWebPort)
+
+	tab.call(`(function(){window.__homebaseNoReload=`+q(noReloadSentinel)+`;return 'OK';})()`, "c-sentinel")
+	ocTargetsBefore := pageTargetCount(t, tab.ctx)
+
+	// The .sb-head Open assistant: a same-tab hash anchor, no target, inside
+	// the header (the D1 contract on the sandbox page's own affordance).
+	sbOpenInfo := tab.jsStr(`(function(){var a=document.querySelector('a.sb-open');if(!a)return 'NOOPEN';var h=a.closest('.sb-head');return a.tagName+'|'+a.getAttribute('href')+'|'+String(a.getAttribute('target'))+'|'+(h?'in-head':'NOHEAD')+'|'+norm(a.textContent);})()`)
+	if want := "A|#/s/" + vmSandboxID + "/assistant|null|in-head|Open assistant"; sbOpenInfo != want {
+		t.Fatalf(".sb-head Open assistant = %q, want %q", sbOpenInfo, want)
+	}
+
+	tab.setAgentOrigin(sbRow.AgentWebPort)
+	tab.call(`jsClick('a.sb-open')`, "c-open-assistant")
+	tab.waitExpr(`location.hash === '#/s/`+vmSandboxID+`/assistant'`, "assistant hash (live OpenCode)", 20*time.Second)
+
+	// Same-tab / no-reload proof.
+	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
+		t.Fatalf("no-reload sentinel = %q, want %q (the route reloaded the page)", got, noReloadSentinel)
+	}
+	if got := pageTargetCount(t, tab.ctx); got != ocTargetsBefore {
+		t.Fatalf("top-level page target count = %d, want %d (Open assistant opened a new tab)", got, ocTargetsBefore)
+	}
+
+	// Shell autohide + the exact iframe contract (the D7/§1.8 pins, live).
+	if got := tab.jsStr(`String(document.getElementById('app').getAttribute('data-shell'))`); got != "assistant" {
+		t.Fatalf(`data-shell = %q, want "assistant"`, got)
+	}
+	if got := tab.jsStr(`(function(){var s=getComputedStyle(document.getElementById('topbar'));return s.display==='none'?'display-none':(s.visibility==='hidden'?'vis-hidden':'visible');})()`); got != "display-none" {
+		t.Fatalf("assistant topbar visibility = %q, want display-none", got)
+	}
+	if got := tab.jsStr(sidebarInertExpr()); got != "true" {
+		t.Fatalf("assistant sidebar inert = %q, want true (drawer closed)", got)
+	}
+	if got := tab.jsStr(sidebarAriaHiddenExpr()); got != "true" {
+		t.Fatalf("assistant sidebar aria-hidden = %q, want true (drawer closed)", got)
+	}
+	if got := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');if(!p)return 'NOPILL';var s=getComputedStyle(p);if(s.display==='none')return 'display-none';if(s.visibility==='hidden')return 'vis-hidden';return p.getClientRects().length>0?'visible':'no-rects';})()`); got != "visible" {
+		t.Fatalf("Homebase pill visibility = %q, want visible", got)
+	}
+	frameInfo := tab.jsStr(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';return [f.getAttribute('src'),f.title,f.getAttribute('sandbox'),f.getAttribute('referrerpolicy')].join('|');})()`)
+	if frameInfo == "NOFRAME" {
+		t.Fatal("no #assistant-frame on the assistant route")
+	}
+	ff := strings.Split(frameInfo, "|")
+	if len(ff) != 4 {
+		t.Fatalf("unexpected frame info shape: %q", frameInfo)
+	}
+	if ff[0] != ocOrigin+"/" {
+		t.Fatalf("iframe src = %q, want %q", ff[0], ocOrigin+"/")
+	}
+	if ff[1] != "Assistant \u2014 "+wizardSandbox {
+		t.Fatalf("iframe title = %q, want %q", ff[1], "Assistant \u2014 "+wizardSandbox)
+	}
+	if ff[2] != frameSandboxAttr {
+		t.Fatalf("iframe sandbox = %q, want the exact %q (no top-navigation token)", ff[2], frameSandboxAttr)
+	}
+	if ff[3] != "same-origin" {
+		t.Fatalf("iframe referrerpolicy = %q, want same-origin", ff[3])
+	}
+	tab.settle(2 * time.Second)
+	tab.shot("c01a-open-assistant")
+
+	// The framed document answers 200, and the real UI's own requests follow
+	// (90s cap; the failure names every agent-origin response seen).
+	docResp, ok := tab.waitForResponse(func(r responseRecord) bool {
+		return r.URL == ocOrigin+"/" && r.Status == 200
+	}, 90*time.Second)
+	if !ok {
+		tab.shot("FAILED-c-document")
+		t.Fatalf("the framed OpenCode document never answered 200 within 90s; response audit:\n  %s", tab.responseAudit(ocOrigin))
+	}
+	if _, ok := tab.waitForResponse(func(r responseRecord) bool {
+		return strings.HasPrefix(r.URL, ocOrigin) && r.Status == 200 &&
+			(strings.Contains(r.URL, "/_assets/") || strings.Contains(r.URL, "/api/"))
+	}, 90*time.Second); !ok {
+		tab.shot("FAILED-c-asset-api")
+		t.Fatalf("no OpenCode asset/API response answered 200 within 90s; response audit:\n  %s", tab.responseAudit(ocOrigin))
+	}
+	// The UI's own session-list fetch: only the framed scripts ask for it, so
+	// its 200 proves the real UI's JS is running, not just a document.
+	if _, ok := tab.waitForResponse(func(r responseRecord) bool {
+		return strings.HasPrefix(r.URL, ocOrigin) && strings.Contains(r.URL, "/api/session") && r.Status == 200
+	}, 90*time.Second); !ok {
+		tab.shot("FAILED-c-ui-session-fetch")
+		t.Fatalf("the framed UI's /api/session fetch never answered 200 within 90s; response audit:\n  %s", tab.responseAudit(ocOrigin))
+	}
+
+	// The REAL UI mounted (in an isolated world — test-only CDP): the app root
+	// carries content, the UI chrome rendered, and NO password/login prompt is
+	// anywhere in the frame.
+	tab.waitInFrame(ocOrigin, `(function(){
+		var root = document.getElementById('root');
+		if (!root || root.children.length === 0) return 'NOROOT';
+		if (!document.querySelector('[data-slot=home-panel]') && !document.querySelector('[data-slot=titlebar-v2]')) return 'NOCHROME';
+		if (document.querySelectorAll('input[type=password]').length > 0) return 'PASSWORDPROMPT';
+		return true;
+	})()`, "opencode UI ready", 90*time.Second)
+	// The credential-free browser contract: no 401, no www-authenticate, no
+	// set-cookie on any agent response, no login-path navigation.
+	tab.ensureNoBrowserCredentialsPrompt()
+	tab.shot("c01b-opencode-frame")
+
+	// The sanitized document headers (spike 0.1 §3/§9): the inline sha256
+	// script hash SURVIVES (byte-for-byte pass-through is load-bearing — any
+	// HTML mutation kills the UI's scripts), the proxy ADDS exactly one
+	// separate frame-ancestors <panelOrigin> policy, and X-Frame-Options is
+	// absent.
+	if vals := headerValues(docResp, "x-frame-options"); len(vals) > 0 {
+		t.Fatalf("framed document still carries X-Frame-Options %v — the proxy must remove it", vals)
+	}
+	ocPolicies := headerValues(docResp, "content-security-policy")
+	ocWantAncestors := "frame-ancestors http://127.0.0.1:" + strconv.Itoa(fix.panelPort)
+	var ocAncestors []string
+	ocJoined := ""
+	for _, p := range ocPolicies {
+		ocJoined += p + ";"
+		if strings.Contains(strings.ToLower(p), "frame-ancestors") {
+			ocAncestors = append(ocAncestors, strings.TrimSpace(p))
+		}
+	}
+	if len(ocAncestors) != 1 || ocAncestors[0] != ocWantAncestors {
+		t.Fatalf("framed document frame-ancestors policies = %q, want exactly one %q (added as a separate policy)", ocAncestors, ocWantAncestors)
+	}
+	if !strings.Contains(ocJoined, "sha256-") {
+		t.Fatalf("the inline sha256 script hash did not survive sanitization (policies: %q) — the UI's scripts would die", ocJoined)
+	}
+
+	// The real UI's SSE channel through the proxy: /api/event answers
+	// 200 text/event-stream (the UI consumes it with fetch() streaming, not
+	// EventSource — spike 0.1 §5).
+	if _, ok := tab.waitForResponse(func(r responseRecord) bool {
+		return strings.HasPrefix(r.URL, ocOrigin) && strings.Contains(r.URL, "/api/event") &&
+			r.Status == 200 && strings.HasPrefix(r.MIMEType, "text/event-stream")
+	}, 90*time.Second); !ok {
+		t.Fatal("no 200 text/event-stream response recorded for /api/event through the proxy")
+	}
+
+	// ---- the terminal WS-through-proxy carry-over (spike 0.1 §5/§9) -------
+	// Idle UI load creates zero WebSockets; the lazy terminal panel opens one.
+	// The terminal needs an open session, so: create one through the
+	// spike-recorded API route (POST /api/session), open it in the UI (a real
+	// click on the home row), then fire the UI's own terminal.toggle binding
+	// (ctrl+`, the same synthetic-keydown shape the drawer tests use) and pin
+	// the WebSocket the REAL UI code opens: agent origin, upgrade 101.
+	if v, err := tab.inFrame(ocOrigin, `(async function(){
+		try {
+			var res = await fetch('/api/session', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({title:'e2e-live-terminal'})});
+			return res.status >= 200 && res.status < 300 ? true : 'STATUS:' + res.status;
+		} catch (e) { return 'ERR:' + e.message; }
+	})()`); err != nil || v != true {
+		tab.shot("FAILED-c-session-create")
+		t.Fatalf("creating the terminal's session through the framed UI failed (value %v, err %v)", v, err)
+	}
+	// Remount the frame so the fresh session is listed by a new load-time
+	// list fetch (the deterministic shape the exploration proved). Leaving and
+	// re-entering the route is a hash nav — no page reload, the sentinel
+	// survives — and the agent origin stays opted in.
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "c-remount-out")
+	tab.waitExpr(`location.hash === '#/'`, "dashboard (remount)", 20*time.Second)
+	tab.call(fmt.Sprintf(`(function(){location.hash='#/s/%s/assistant';return 'OK';})()`, vmSandboxID), "c-remount-in")
+	tab.waitExpr(`location.hash === '#/s/`+vmSandboxID+`/assistant'`, "assistant hash (remount)", 20*time.Second)
+	tab.waitInFrame(ocOrigin, `(function(){
+		var root = document.getElementById('root');
+		if (!root || root.children.length === 0) return 'NOROOT';
+		if (!document.querySelector('[data-slot=home-panel]') && !document.querySelector('[data-slot=titlebar-v2]')) return 'NOCHROME';
+		return true;
+	})()`, "opencode UI ready (remount)", 90*time.Second)
+	// The home screen now lists the session; open it with a real click on its
+	// row (the UI's own home-session-row button).
+	tab.waitInFrame(ocOrigin, `(function(){
+		return !!document.querySelector('button[data-component=home-session-row]');
+	})()`, "home session row", 30*time.Second)
+	if v, err := tab.inFrame(ocOrigin, `(function(){
+		var row = document.querySelector('button[data-component=home-session-row]');
+		if (!row) return 'NOROW';
+		row.click();
+		return true;
+	})()`); err != nil || v != true {
+		tab.shot("FAILED-c-session-open")
+		t.Fatalf("opening the session in the framed UI failed (value %v, err %v)", v, err)
+	}
+	// The session view mounted (its chat panel is the marker), then fire the
+	// terminal.toggle binding.
+	tab.waitInFrame(ocOrigin, `(function(){
+		return !!document.querySelector('[data-slot=session-chat-panel]');
+	})()`, "session view", 30*time.Second)
+	if v, err := tab.inFrame(ocOrigin, `(function(){
+		document.dispatchEvent(new KeyboardEvent('keydown', {key: String.fromCharCode(96), code: 'Backquote', ctrlKey: true, bubbles: true, cancelable: true}));
+		return true;
+	})()`); err != nil || v != true {
+		tab.shot("FAILED-c-terminal-key")
+		t.Fatalf("dispatching the terminal toggle failed (value %v, err %v)", v, err)
+	}
+	// The terminal pane mounted in the frame...
+	tab.waitInFrame(ocOrigin, `(function(){
+		return !!document.querySelector('[data-slot=terminal-tab-title]');
+	})()`, "terminal pane", 30*time.Second)
+	// ...and the UI's lazy WebSocket went THROUGH the proxy: created on the
+	// agent origin with the upgrade handshake answered 101 (the discovered
+	// shape: /api/experimental/persistent-pty/<pty>/connect with
+	// ticket/cursor/attachment_id/takeover/input_protocol params — spike
+	// 0.1 §5; the pty id and ticket are per-run, so only the path family and
+	// the params that matter are pinned, never the volatile values).
+	wsRec, ok := tab.waitForWebSocket(func(w wsRecord) bool {
+		return w.Created && w.Handshake && w.Status == 101 &&
+			strings.HasPrefix(w.URL, "ws://127.0.0.1:"+strconv.Itoa(sbRow.AgentWebPort)+"/api/experimental/persistent-pty/") &&
+			strings.Contains(w.URL, "/connect") &&
+			strings.Contains(w.URL, "attachment_id=") && strings.Contains(w.URL, "takeover=") && strings.Contains(w.URL, "input_protocol=")
+	}, 30*time.Second)
+	if !ok {
+		tab.shot("FAILED-c-terminal-ws")
+		var recs []string
+		for _, w := range tab.webSocketRecords() {
+			recs = append(recs, fmt.Sprintf("%s created=%v handshake=%v status=%d", w.URL, w.Created, w.Handshake, w.Status))
+		}
+		t.Fatalf("the framed UI never opened a terminal WebSocket through the proxy (agent origin + 101) within 30s (records: %s)", strings.Join(recs, "; "))
+	}
+	t.Logf("terminal WS-through-proxy pinned: %s (handshake 101)", wsRec.URL)
+	// Every WebSocket the tab saw rides the agent origin only (the air-gap
+	// rule in ws form: no external host, no sibling port).
+	for _, w := range tab.webSocketRecords() {
+		u, err := url.Parse(w.URL)
+		if err != nil || (u.Scheme != "ws" && u.Scheme != "http") ||
+			u.Host != "127.0.0.1:"+strconv.Itoa(sbRow.AgentWebPort) {
+			tab.shot("FAILED-c-ws-airgap")
+			t.Fatalf("WebSocket %q left the agent origin — the air-gap exception does not cover it", w.URL)
+		}
+	}
+	tab.shot("c01c-terminal-ws")
+
+	// ---- the pill drawer over the LIVE frame (never unmounts it) ----------
+	ocDocCount := func() int {
+		n := 0
+		for _, r := range tab.responseFor(ocOrigin, "") {
+			if r.URL == ocOrigin+"/" {
+				n++
+			}
+		}
+		return n
+	}
+	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "c-expando")
+	ocDocBefore := ocDocCount()
+	tab.call(focusClickPillExpr, "c-pill-open")
+	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "drawer visible (live)", 5*time.Second)
+	drawerState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var f=document.getElementById('assistant-frame');var sbs=getComputedStyle(sb);return [app.classList.contains('drawer-open')?'app-open':'app-closed',sb.classList.contains('drawer-open')?'sb-open':'sb-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),sbs.visibility,bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`)
+	if want := "app-open|sb-open|false|null|visible|bd-visible|true|marker-kept"; drawerState != want {
+		t.Fatalf("drawer-open state = %q, want %q", drawerState, want)
+	}
+	if got := ocDocCount(); got != ocDocBefore {
+		t.Fatalf("opening the drawer reloaded the iframe document (document responses %d -> %d)", ocDocBefore, got)
+	}
+	tab.settle(2 * time.Second)
+	tab.shot("c01d-drawer-open-live")
+
+	// Escape closes the drawer and returns focus to the pill.
+	tab.call(escapeKeyExpr, "c-escape")
+	escapeState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var ae=document.activeElement;return [app.classList.contains('drawer-open')?'app-open':'app-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),ae?(ae.id||ae.tagName):'NOACTIVE'].join('|');})()`)
+	if want := "app-closed|true|true|bd-hidden|false|homebase-pill"; escapeState != want {
+		t.Fatalf("after Escape = %q, want %q (focus must return to the pill)", escapeState, want)
+	}
+
+	// Reopen, then the drawer's Sandboxes link restores the normal shell.
+	tab.call(focusClickPillExpr, "c-pill-reopen")
+	tab.call(`(function(){var a=document.querySelector('#sidebar-nav a[href="#/"]');if(!a)return 'NOLINK';a.click();return 'OK';})()`, "c-drawer-sandboxes")
+	tab.waitExpr(`location.hash === '#/'`, "dashboard hash (live assistant exit)", 20*time.Second)
+	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill')&&!document.getElementById('assistant-frame');})()`, "normal shell restored (live)", 20*time.Second)
+	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
+		t.Fatalf("no-reload sentinel lost leaving the live assistant (%q)", got)
+	}
+	tab.settle(2 * time.Second)
+	tab.clearAgentOrigin()
+	tab.checkAirGap()
+	tab.shot("c01e-shell-restored-live")
+
+	// Re-enter the sandbox page via the dashboard card link and continue the
+	// existing walk from the normal shell.
+	tab.clickTextLike("a", wizardSandbox, "c-reopen-card")
+	tab.wantTextTimeout("Stop sandbox", "c-sandbox-page-reentered", 30*time.Second)
+	tab.shot("c01f-sandbox-page-reentered")
 
 	// Restart (task 11): the header's outline verb, rendered ONLY while the
 	// sandbox runs (a stopped sandbox has Start, not Restart). Pin the

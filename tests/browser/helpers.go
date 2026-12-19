@@ -50,6 +50,7 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	rt "github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 )
@@ -813,6 +814,29 @@ func chromeAllocator(t *testing.T) (context.Context, context.CancelFunc) {
 	)
 }
 
+// responseRecord is one captured network.EventResponseReceived: URL, status,
+// MIME type, and the response headers exactly as CDP delivered them. Repeated
+// headers may arrive as one newline-joined value or an array — headerValues
+// normalizes both shapes for the assertions.
+type responseRecord struct {
+	URL      string
+	Status   int64
+	MIMEType string
+	Headers  network.Headers
+}
+
+// wsRecord is one WebSocket the framed page opened: the URL from
+// network.EventWebSocketCreated plus the upgrade handshake status from
+// network.EventWebSocketHandshakeResponseReceived (0 = no handshake seen
+// yet). The OpenCode terminal carry-over pins WS-through-proxy this way:
+// created on the agent origin + handshake 101.
+type wsRecord struct {
+	URL       string
+	Created   bool
+	Handshake bool
+	Status    int64
+}
+
 // browserTab wraps one chromedp target with the two traps decision 10 pins:
 // the air-gap request audit (every http(s) request must hit the active
 // allowed origin(s): the panel's own host:port, plus the agent's exact
@@ -828,8 +852,13 @@ type browserTab struct {
 	mu        sync.Mutex
 	offOrigin []string
 	dialogs   []string
-	requests  []string      // every http(s) request URL (audit trail; capped)
-	policy    airgap.Policy // active exact-origin policy; strict panel-only until setAgentOrigin
+	requests  []string // every http(s) request URL (audit trail; capped)
+
+	responses  []responseRecord     // every EventResponseReceived (URL/status/MIME/headers; capped)
+	wsByID     map[string]*wsRecord // RequestID -> WebSocket record (created + handshake)
+	childNames []string             // auto-attached child targets (type/URL/session)
+
+	policy airgap.Policy // active exact-origin policy; strict panel-only until setAgentOrigin
 }
 
 // requestCount counts recorded request URLs containing substr ("" counts
@@ -857,7 +886,10 @@ func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserT
 	if err != nil {
 		t.Fatalf("browser harness misconfiguration: panel origin from %q: %v", panelHost, err)
 	}
-	b := &browserTab{t: t, ctx: tabCtx, cancelTab: cancelTab, panelHost: panelHost, policy: policy}
+	b := &browserTab{
+		t: t, ctx: tabCtx, cancelTab: cancelTab, panelHost: panelHost,
+		policy: policy, wsByID: map[string]*wsRecord{},
+	}
 	chromedp.ListenTarget(tabCtx, func(ev any) {
 		switch e := ev.(type) {
 		case *network.EventRequestWillBeSent:
@@ -879,6 +911,58 @@ func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserT
 				b.offOrigin = append(b.offOrigin, e.Request.URL)
 			}
 			b.mu.Unlock()
+		case *network.EventResponseReceived:
+			// The response/header capture for the live assistant pins
+			// (document 200, asset/API 200, SSE content-type, sanitized
+			// CSP/XFO/Set-Cookie shapes). Same-site cross-origin iframe
+			// traffic rides this target in this suite's 127.0.0.1 setup
+			// (same site => same process; Task 4.2's audit proves frame
+			// traffic lands here) — the child-target safety net below and
+			// the scenarios' explicit "audit saw the frame" assertions are
+			// the guard against a future Chrome moving it elsewhere.
+			if e.Response == nil {
+				return
+			}
+			hdrs := make(network.Headers, len(e.Response.Headers))
+			for k, v := range e.Response.Headers {
+				hdrs[k] = v
+			}
+			b.mu.Lock()
+			if len(b.responses) < 5000 {
+				b.responses = append(b.responses, responseRecord{
+					URL:      e.Response.URL,
+					Status:   e.Response.Status,
+					MIMEType: e.Response.MimeType,
+					Headers:  hdrs,
+				})
+			}
+			b.mu.Unlock()
+		case *network.EventWebSocketCreated:
+			b.mu.Lock()
+			rec := &wsRecord{URL: e.URL, Created: true}
+			b.wsByID[string(e.RequestID)] = rec
+			b.mu.Unlock()
+		case *network.EventWebSocketHandshakeResponseReceived:
+			if e.Response == nil {
+				return
+			}
+			b.mu.Lock()
+			if rec := b.wsByID[string(e.RequestID)]; rec != nil {
+				rec.Handshake = true
+				rec.Status = e.Response.Status
+			}
+			b.mu.Unlock()
+		case *target.EventAttachedToTarget:
+			// Auto-attach safety net (Task 4.4): if Chrome ever delivers
+			// frame traffic on a child target instead of this page target,
+			// the audit records the child's existence here so a scenario's
+			// "the audit saw the frame traffic" assertion fails loudly
+			// instead of passing on a silently narrower audit.
+			if e.TargetInfo != nil {
+				b.mu.Lock()
+				b.childNames = append(b.childNames, fmt.Sprintf("%s %s (session %s)", e.TargetInfo.Type, e.TargetInfo.URL, e.SessionID))
+				b.mu.Unlock()
+			}
 		case *page.EventJavascriptDialogOpening:
 			b.mu.Lock()
 			b.dialogs = append(b.dialogs, fmt.Sprintf("%s dialog: %q", e.Type, e.Message))
@@ -893,6 +977,15 @@ func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserT
 	// A true-desktop default viewport so the evidence shots show the panel at
 	// the width the owner reviews it at; the phone scenario overrides this.
 	b.setViewport(1280, 800)
+	// The Task 4.4 capture contract: same-site-but-cross-origin iframe
+	// traffic MAY be delivered on a child target, so auto-attach with
+	// flatten must be on. chromedp's attachTarget already enables
+	// Target.setAutoAttach(true, flatten) on every new context; this
+	// explicit, idempotent call states the requirement in the harness
+	// itself (and fails loudly if the session refuses it).
+	if err := chromedp.Run(tabCtx, target.SetAutoAttach(true, false).WithFlatten(true)); err != nil {
+		t.Fatalf("enable Target.setAutoAttach(flatten) on the tab: %v", err)
+	}
 	return b
 }
 
@@ -938,6 +1031,324 @@ func (b *browserTab) requestURLs() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.requests...)
+}
+
+// --------------------- response / header capture ---------------------------
+
+// responseFor returns every recorded response whose URL starts with
+// originPrefix and whose URL path starts with pathPrefix (either prefix may
+// be empty to mean "any"). The records are copies; the capture keeps running.
+func (b *browserTab) responseFor(originPrefix, pathPrefix string) []responseRecord {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []responseRecord
+	for _, r := range b.responses {
+		if originPrefix != "" && !strings.HasPrefix(r.URL, originPrefix) {
+			continue
+		}
+		if pathPrefix != "" {
+			u, err := url.Parse(r.URL)
+			if err != nil || !strings.HasPrefix(u.Path, pathPrefix) {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// waitForResponse polls the recorded responses until pred matches one, up to
+// timeout. It returns the match and true; on deadline it returns the zero
+// record and false (the caller shapes the failure).
+func (b *browserTab) waitForResponse(pred func(responseRecord) bool, timeout time.Duration) (responseRecord, bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		b.mu.Lock()
+		for _, r := range b.responses {
+			if pred(r) {
+				b.mu.Unlock()
+				return r, true
+			}
+		}
+		b.mu.Unlock()
+		if time.Now().After(deadline) {
+			return responseRecord{}, false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// headerValues returns every value of one response header, case-insensitively.
+// CDP delivers repeated headers either as one newline-joined value (the shape
+// the spike wire captures showed for multiple CSP policies) or as an array;
+// both shapes are normalized here so an assertion never silently sees only
+// the first policy.
+func headerValues(r responseRecord, name string) []string {
+	var out []string
+	for k, v := range r.Headers {
+		if !strings.EqualFold(k, name) {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			for _, line := range strings.Split(tv, "\n") {
+				if line != "" {
+					out = append(out, line)
+				}
+			}
+		case []any:
+			for _, item := range tv {
+				out = append(out, fmt.Sprint(item))
+			}
+		default:
+			if v != nil {
+				out = append(out, fmt.Sprint(v))
+			}
+		}
+	}
+	return out
+}
+
+// responseAudit renders the recorded responses for a failure message: every
+// agent-origin response (status + MIME + the security headers that matter),
+// so a timeout failure names what the proxy actually answered.
+func (b *browserTab) responseAudit(originPrefix string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var lines []string
+	for _, r := range b.responses {
+		if originPrefix != "" && !strings.HasPrefix(r.URL, originPrefix) {
+			continue
+		}
+		line := fmt.Sprintf("%d %s %s", r.Status, r.MIMEType, r.URL)
+		if len(lines) < 200 {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return "(no responses recorded)"
+	}
+	return strings.Join(lines, "\n  ")
+}
+
+// --------------------------- WebSocket capture ------------------------------
+
+// webSocketRecords returns copies of every WebSocket record (URL, created,
+// handshake status) keyed by nothing — order is creation order per request.
+func (b *browserTab) webSocketRecords() []wsRecord {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]wsRecord, 0, len(b.wsByID))
+	for _, rec := range b.wsByID {
+		out = append(out, *rec)
+	}
+	return out
+}
+
+// waitForWebSocket polls until a recorded WebSocket matches pred (e.g. an
+// agent-origin URL with a 101 handshake), up to timeout.
+func (b *browserTab) waitForWebSocket(pred func(wsRecord) bool, timeout time.Duration) (wsRecord, bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, rec := range b.webSocketRecords() {
+			if pred(rec) {
+				return rec, true
+			}
+		}
+		if time.Now().After(deadline) {
+			return wsRecord{}, false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// --------------------------- in-frame evaluation ----------------------------
+
+// findFrameWithURLPrefix walks a frame tree and returns the first frame whose
+// document URL starts with prefix.
+func findFrameWithURLPrefix(tree *page.FrameTree, prefix string) (cdp.FrameID, bool) {
+	if tree == nil || tree.Frame == nil {
+		return "", false
+	}
+	if strings.HasPrefix(tree.Frame.URL, prefix) {
+		return tree.Frame.ID, true
+	}
+	for _, child := range tree.ChildFrames {
+		if id, ok := findFrameWithURLPrefix(child, prefix); ok {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// inFrame evaluates expr inside the child frame whose document URL starts
+// with frameURLPrefix, in an ISOLATED world ("homebase-e2e"): the frame is
+// found via page.GetFrameTree, the world via page.CreateIsolatedWorld, and
+// the expression via runtime.Evaluate with that context ID (awaits promises,
+// return-by-value). The isolated world is a test-only CDP capability: it has
+// DOM and network access to the real framed page but never touches production
+// code paths (the panel never uses CDP). Main-world globals set by the page's
+// own scripts are NOT visible here — DOM and same-origin fetch are.
+func (b *browserTab) inFrame(frameURLPrefix, expr string) (any, error) {
+	b.t.Helper()
+	var frameID cdp.FrameID
+	err := chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		tree, err := page.GetFrameTree().Do(ctx)
+		if err != nil {
+			return fmt.Errorf("get frame tree: %w", err)
+		}
+		id, ok := findFrameWithURLPrefix(tree, frameURLPrefix)
+		if !ok {
+			return fmt.Errorf("no frame whose URL starts with %q in the frame tree", frameURLPrefix)
+		}
+		frameID = id
+		return nil
+	}))
+	if err != nil {
+		return nil, err
+	}
+	var ctxID rt.ExecutionContextID
+	err = chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		id, err := page.CreateIsolatedWorld(frameID).WithWorldName("homebase-e2e").Do(ctx)
+		if err != nil {
+			return fmt.Errorf("create isolated world: %w", err)
+		}
+		ctxID = id
+		return nil
+	}))
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	err = chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		res, exc, err := rt.Evaluate(expr).
+			WithContextID(ctxID).
+			WithAwaitPromise(true).
+			WithReturnByValue(true).
+			Do(ctx)
+		if err != nil {
+			return fmt.Errorf("in-frame evaluate: %w", err)
+		}
+		if exc != nil {
+			detail := exc.Text
+			if exc.Exception != nil && exc.Exception.Description != "" {
+				detail += ": " + exc.Exception.Description
+			}
+			return fmt.Errorf("in-frame exception: %s", detail)
+		}
+		if res == nil || len(res.Value) == 0 {
+			return nil // undefined / no value
+		}
+		if err := json.Unmarshal(res.Value, &out); err != nil {
+			out = string(res.Value)
+		}
+		return nil
+	}))
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// waitInFrame polls an in-frame expression until it yields the boolean true
+// (strictly: the expression must return true when ready — named not-ready
+// strings like 'NOROOT'/'STATUS:403' keep polling and surface in the
+// failure); frame-not-found counts as not-ready (the frame may still be
+// navigating), not as an error. The deadline failure carries an evidence
+// screenshot and the last value/error.
+func (b *browserTab) waitInFrame(frameURLPrefix, expr, what string, timeout time.Duration) any {
+	b.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last any
+	var lastErr error
+	for {
+		v, err := b.inFrame(frameURLPrefix, expr)
+		if err == nil {
+			last = v
+			if v == true {
+				return v
+			}
+			lastErr = nil
+		} else {
+			lastErr = err
+		}
+		if time.Now().After(deadline) {
+			b.shot("FAILED-inframe-" + snippet(what, 30))
+			if lastErr != nil {
+				b.t.Fatalf("in-frame wait for %s did not succeed within %s (last error: %v)", what, timeout, lastErr)
+			}
+			b.t.Fatalf("in-frame wait for %s did not become true within %s (last value: %v)", what, timeout, last)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// --------------------- credential-prompt assertions -------------------------
+
+// ensureNoBrowserCredentialsPrompt pins the credential-free browser contract
+// for a framed agent (Task 4.4): called while the assistant route is framed
+// (the active policy must carry the agent origin), it fails the scenario on
+// any of
+//
+//   - an agent-origin response with status 401 (the proxy must never forward
+//     an auth challenge),
+//   - a www-authenticate header on any agent-origin response (same reason),
+//   - a set-cookie header on any agent-origin response (the proxy strips
+//     every upstream cookie),
+//   - a browser navigation to a login path on the agent origin (/login… or
+//     /api/auth/login — the proxy's session keeps the frame off the login
+//     form; only the upstream document itself is a legitimate navigation),
+//   - any of bannedCookies substrings present in the PANEL's document.cookie
+//     (the browser must hold no agent session cookie).
+func (b *browserTab) ensureNoBrowserCredentialsPrompt(bannedCookies ...string) {
+	b.t.Helper()
+	b.mu.Lock()
+	agentOrigin := b.policy.AgentOrigin
+	responses := append([]responseRecord(nil), b.responses...)
+	requests := append([]string(nil), b.requests...)
+	b.mu.Unlock()
+	if agentOrigin == "" {
+		b.shot("FAILED-credentials-prompt")
+		b.t.Fatalf("ensureNoBrowserCredentialsPrompt: no agent origin is set — call it while the assistant route is framed (setAgentOrigin)")
+	}
+	var problems []string
+	for _, r := range responses {
+		if !strings.HasPrefix(r.URL, agentOrigin) {
+			continue
+		}
+		if r.Status == http.StatusUnauthorized {
+			problems = append(problems, fmt.Sprintf("agent-origin response 401: %s", r.URL))
+		}
+		for _, v := range headerValues(r, "www-authenticate") {
+			problems = append(problems, fmt.Sprintf("agent-origin response carries www-authenticate %q: %s", v, r.URL))
+		}
+		for _, v := range headerValues(r, "set-cookie") {
+			problems = append(problems, fmt.Sprintf("agent-origin response carries set-cookie %q: %s", v, r.URL))
+		}
+	}
+	for _, u := range requests {
+		if !strings.HasPrefix(u, agentOrigin) {
+			continue
+		}
+		parsed, err := url.Parse(u)
+		if err != nil {
+			continue
+		}
+		p := parsed.Path
+		if p == "/login" || strings.HasPrefix(p, "/login/") || p == "/api/auth/login" {
+			problems = append(problems, fmt.Sprintf("browser navigation to a login path: %s", u))
+		}
+	}
+	docCookie := b.jsStr(`document.cookie`)
+	for _, banned := range bannedCookies {
+		if banned != "" && strings.Contains(docCookie, banned) {
+			problems = append(problems, fmt.Sprintf("panel document.cookie exposes %q", banned))
+		}
+	}
+	if len(problems) > 0 {
+		b.shot("FAILED-credentials-prompt")
+		b.t.Fatalf("browser credential contract violated:\n  %s", strings.Join(problems, "\n  "))
+	}
 }
 
 // jsHelpers is the text-based selector library. The panel deliberately owns
