@@ -114,7 +114,7 @@ func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webOn bool
 // is the in-guest agent port (AGENT_VM_PORT, 19090 for slot 0), reached from
 // the host through QEMU's loopback AgentVM hostfwd — not the host's AgentWeb
 // port, which is the daemon's session-gated agentproxy listener.
-func OpenCodeUnit(agentWebGuestPort int) string {
+func OpenCodeUnit(agentVMPort int) string {
 	return fmt.Sprintf(`[Unit]
 Description=OpenCode V2 server (agent-sandbox)
 After=network-online.target docker.service
@@ -142,7 +142,7 @@ LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
-`, agentWebGuestPort)
+`, agentVMPort)
 }
 
 // OpenCodeEnvText is the root-owned env file systemd reads before dropping
