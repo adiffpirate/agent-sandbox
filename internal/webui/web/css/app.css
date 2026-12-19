@@ -502,10 +502,17 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 /* The full-viewport stage the route renders into (Task 3.2): the frame and
    its veil are absolutely positioned children; the honest state card
    centers in the same box. The stage never scrolls — the assistant UI
-   owns its own scrolling. */
+   owns its own scrolling.
+
+   The stage is ABSOLUTELY positioned (inset:0) inside the position:relative
+   main, NOT height:100%. main is a flex item (flex:1 => flex-basis:0%) whose
+   100vh height is NOT a definite containing-block height for a child's
+   percentage, so a height:100% stage collapses to 0 (its only children are
+   out-of-flow) and the framed agent would render 0px tall. inset:0 fills
+   main exactly and keeps the frame/veil geometry identical. */
 .assistant-stage {
-  position: relative;
-  width: 100%; height: 100%;
+  position: absolute;
+  inset: 0;
   overflow: hidden;
   background: var(--bg);
 }

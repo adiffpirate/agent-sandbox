@@ -207,6 +207,23 @@ type fixture struct {
 // child process on a reserved port. Callers own teardown (deferred in each
 // VM-free test; TestMain tears down the shared VM fixture).
 func startFixture(t *testing.T, name string, cfg *modelCfg) *fixture {
+	return startFixtureWithOptions(t, name, cfg, fixtureOptions{})
+}
+
+// fixtureOptions lets a test seed stateDir BEFORE the daemon starts — the
+// daemon loads sandboxes.json exactly once at startup (sandbox.Open), so a
+// registry seeded afterwards would never be seen. The hook runs after
+// stateDir/config.json exist and before exec.Command(daemonBinary, ...)
+// starts; on error the fixture cleans up and fails loudly (never skips).
+type fixtureOptions struct {
+	BeforeDaemon func(stateDir string, panelPort int) error
+}
+
+// startFixtureWithOptions is startFixture plus the optional pre-daemon seed
+// hook. Existing callers use startFixture; the hook exists for the
+// Homebase assistant scenario (Task 4.2), which must register sandboxes and
+// a fake running VM before the daemon reads the registry.
+func startFixtureWithOptions(t *testing.T, name string, cfg *modelCfg, opts fixtureOptions) *fixture {
 	t.Helper()
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -258,6 +275,22 @@ func startFixture(t *testing.T, name string, cfg *modelCfg) *fixture {
 		stub.Close()
 		t.Fatalf("log file: %v", err)
 	}
+
+	// The pre-daemon seed hook (fixtureOptions.BeforeDaemon): stateDir and
+	// config.json exist, the daemon has NOT been exec'd yet. On error, undo
+	// everything — including any process the seed started (killProcsMatching
+	// is a safety net for a leaked fake VM helper; the seed hook itself is
+	// responsible for cleaning up its own children first).
+	if opts.BeforeDaemon != nil {
+		if err := opts.BeforeDaemon(stateDir, panelPort); err != nil {
+			logFile.Close()
+			stub.Close()
+			killProcsMatching(stateDir)
+			_ = os.RemoveAll(stateDir)
+			t.Fatalf("seed %s before daemon start: %v", name, err)
+		}
+	}
+
 	daemon := exec.Command(daemonBinary, "serve", "--state", stateDir, "--panel-port", strconv.Itoa(panelPort))
 	daemon.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // own process group: one kill reaps children
 	daemon.Stdout, daemon.Stderr = logFile, logFile
