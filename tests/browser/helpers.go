@@ -42,6 +42,8 @@ import (
 	"testing"
 	"time"
 
+	"asb-tests-browser/airgap"
+
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/network"
@@ -777,9 +779,11 @@ func chromeAllocator(t *testing.T) (context.Context, context.CancelFunc) {
 }
 
 // browserTab wraps one chromedp target with the two traps decision 10 pins:
-// the air-gap request audit (every http(s) request must hit the panel's own
-// host:port) and the JS-dialog tripwire (any alert/prompt firing fails the
-// scenario — that is the XSS pin's teeth).
+// the air-gap request audit (every http(s) request must hit the active
+// allowed origin(s): the panel's own host:port, plus the agent's exact
+// origin only while a scenario opts in via setAgentOrigin) and the
+// JS-dialog tripwire (any alert/prompt firing fails the scenario — that is
+// the XSS pin's teeth).
 type browserTab struct {
 	t         *testing.T
 	ctx       context.Context
@@ -789,7 +793,8 @@ type browserTab struct {
 	mu        sync.Mutex
 	offOrigin []string
 	dialogs   []string
-	requests  []string // every http(s) request URL (audit trail; capped)
+	requests  []string      // every http(s) request URL (audit trail; capped)
+	policy    airgap.Policy // active exact-origin policy; strict panel-only until setAgentOrigin
 }
 
 // requestCount counts recorded request URLs containing substr ("" counts
@@ -809,7 +814,15 @@ func (b *browserTab) requestCount(substr string) int {
 func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserTab {
 	t.Helper()
 	tabCtx, cancelTab := chromedp.NewContext(allocCtx)
-	b := &browserTab{t: t, ctx: tabCtx, cancelTab: cancelTab, panelHost: panelHost}
+	// Strict default: only the panel's own origin is allowed (AgentOrigin
+	// empty). Scenarios opt into the agent's exact origin via
+	// setAgentOrigin while an assistant route is active; the panelHost
+	// format is a bare host:port, so bracketed IPv6 works via the prefix.
+	policy, err := airgap.Parse("http://"+panelHost, "")
+	if err != nil {
+		t.Fatalf("browser harness misconfiguration: panel origin from %q: %v", panelHost, err)
+	}
+	b := &browserTab{t: t, ctx: tabCtx, cancelTab: cancelTab, panelHost: panelHost, policy: policy}
 	chromedp.ListenTarget(tabCtx, func(ev any) {
 		switch e := ev.(type) {
 		case *network.EventRequestWillBeSent:
@@ -827,12 +840,10 @@ func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserT
 			if len(b.requests) < 5000 {
 				b.requests = append(b.requests, e.Request.URL)
 			}
-			b.mu.Unlock()
-			if !strings.EqualFold(u.Host, b.panelHost) {
-				b.mu.Lock()
+			if !b.policy.Allows(e.Request.URL) {
 				b.offOrigin = append(b.offOrigin, e.Request.URL)
-				b.mu.Unlock()
 			}
+			b.mu.Unlock()
 		case *page.EventJavascriptDialogOpening:
 			b.mu.Lock()
 			b.dialogs = append(b.dialogs, fmt.Sprintf("%s dialog: %q", e.Type, e.Message))
@@ -848,6 +859,50 @@ func openTab(t *testing.T, allocCtx context.Context, panelHost string) *browserT
 	// the width the owner reviews it at; the phone scenario overrides this.
 	b.setViewport(1280, 800)
 	return b
+}
+
+// setAgentOrigin opts this tab into the sandbox agent's exact origin — the
+// panel's hostname on the given port. This is the ONE intentional
+// relaxation of the panel-only air-gap rule (AGENTS.md principle 2/3):
+// assistant scenarios (Task 4.2) call it only while the assistant route is
+// active and pair it with clearAgentOrigin on leaving. A misconfigured
+// origin fails the test loudly here; it can never widen the rule silently.
+func (b *browserTab) setAgentOrigin(port int) {
+	b.t.Helper()
+	host, _, err := net.SplitHostPort(b.panelHost)
+	if err != nil {
+		b.t.Fatalf("agent origin: cannot split panelHost %q: %v", b.panelHost, err)
+	}
+	agentOrigin := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+	policy, err := airgap.Parse("http://"+b.panelHost, agentOrigin)
+	if err != nil {
+		b.t.Fatalf("air-gap misconfiguration (agent origin %s): %v", agentOrigin, err)
+	}
+	b.mu.Lock()
+	b.policy = policy
+	b.mu.Unlock()
+}
+
+// clearAgentOrigin restores the strict panel-only policy (the default
+// openTab installed). Idempotent; no error is expected because openTab
+// validated the panel origin.
+func (b *browserTab) clearAgentOrigin() {
+	b.t.Helper()
+	policy, err := airgap.Parse("http://"+b.panelHost, "")
+	if err != nil {
+		b.t.Fatalf("air-gap misconfiguration (panel origin %q): %v", b.panelHost, err)
+	}
+	b.mu.Lock()
+	b.policy = policy
+	b.mu.Unlock()
+}
+
+// requestURLs returns a copy of the recorded request URLs — the audit
+// accessor for exact-origin assertions (requestCount is unchanged).
+func (b *browserTab) requestURLs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.requests...)
 }
 
 // jsHelpers is the text-based selector library. The panel deliberately owns
@@ -1123,15 +1178,24 @@ func (b *browserTab) setUploadFiles(selector string, files []string) {
 }
 
 // checkAirGap enforces the air-gap rule over everything the tab fetched:
-// any http(s) request outside the panel's own host:port fails the scenario.
+// any http(s) request outside the active allowed origin(s) fails the
+// scenario. The allowed set is the panel's own origin plus — only while a
+// scenario has opted in via setAgentOrigin — the agent's exact origin. The
+// failure names every active allowed origin, so a widened (or misconfigured)
+// policy is obvious in the verdict.
 func (b *browserTab) checkAirGap() {
 	b.t.Helper()
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.offOrigin) > 0 {
+	offOrigin := append([]string(nil), b.offOrigin...)
+	allowed := []string{b.policy.PanelOrigin}
+	if b.policy.AgentOrigin != "" {
+		allowed = append(allowed, b.policy.AgentOrigin)
+	}
+	b.mu.Unlock()
+	if len(offOrigin) > 0 {
 		b.shot("FAILED-airgap")
-		b.t.Fatalf("air-gap rule violated — these requests left the panel origin (%s):\n  %s",
-			b.panelHost, strings.Join(b.offOrigin, "\n  "))
+		b.t.Fatalf("air-gap rule violated — these requests left the allowed origin(s) (%s):\n  %s",
+			strings.Join(allowed, ", "), strings.Join(offOrigin, "\n  "))
 	}
 }
 
