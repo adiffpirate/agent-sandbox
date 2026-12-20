@@ -125,40 +125,7 @@ export function openModal({ title, body, actions = [], variant = "" } = {}) {
       return;
     }
     if (event.key === "Tab") {
-      // Keep Tab inside the topmost dialog: a keyboard user must never
-      // land on the page (or an overlay sheet) behind an open modal. Only
-      // genuinely focusable, visible nodes count — a[href] (NOT bare
-      // [href], which also matches non-focusable SVG <use href>), nothing
-      // disabled, nothing hidden (offsetParent is null when hidden).
-      const focusables = Array.from(
-        modal.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), ' +
-          'select:not([disabled]), textarea:not([disabled]), ' +
-          '[tabindex]:not([tabindex="-1"])'
-        )
-      ).filter((node) => node.offsetParent !== null);
-      const active = document.activeElement;
-      if (focusables.length === 0) {
-        if (!modal.contains(active)) {
-          event.preventDefault();
-          modal.focus();
-        }
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (!modal.contains(active)) {
-        event.preventDefault();
-        first.focus();
-        return;
-      }
-      if (event.shiftKey && (active === first || active === modal)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTab(event, modal);
     }
   }
   const handle = {
@@ -194,8 +161,13 @@ export function openModal({ title, body, actions = [], variant = "" } = {}) {
    dismissal contract: Esc, a backdrop press, and the returned close() each run
    onDismiss exactly once. The shell (app.js) registers close() so a route
    change or a 401 dismisses it too — a half-finished wizard can never float
-   over another screen. Focus returns to the opener on close. XSS rule:
-   callers build every node with el()/textContent. */
+   over another screen. Focus returns to the opener on close unless the caller
+   supplies restoreFocusTo (a node or a zero-arg function evaluated at close
+   time — the sandbox panel resolves the *current* gear button after live
+   re-renders; returning null/undefined suppresses restoration, e.g. route
+   teardown). One key press acts on exactly one layer: a palette-consumed key
+   is ignored, and while a modal sits above this overlay Escape/Tab belong to
+   the modal. XSS rule: callers build every node with el()/textContent. */
 
 export function openOverlay({ label, className = "", onDismiss, restoreFocusTo } = {}) {
   const previous = document.activeElement;
@@ -238,45 +210,7 @@ export function openOverlay({ label, className = "", onDismiss, restoreFocusTo }
       return;
     }
     if (event.key === "Tab") {
-      // Keep Tab inside the dialog: a keyboard user must never land on the
-      // page behind a modal overlay (aria-modal promises it). Only genuinely
-      // focusable nodes count — a[href] (NOT bare [href], which also matches
-      // non-focusable SVG <use href>), nothing disabled, nothing hidden (the
-      // job-progress phase hides the actions row, so offsetParent is null).
-      const focusables = Array.from(
-        sheet.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), ' +
-          'select:not([disabled]), textarea:not([disabled]), ' +
-          '[tabindex]:not([tabindex="-1"])'
-        )
-      ).filter((node) => node.offsetParent !== null);
-      const active = document.activeElement;
-      if (focusables.length === 0) {
-        // Nothing to focus right now: hold focus on the dialog itself so Tab
-        // cannot drift behind the overlay until the step re-renders controls.
-        if (!sheet.contains(active)) {
-          event.preventDefault();
-          sheet.focus();
-        }
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      // Focus escaped behind the overlay (a step re-render replaced the
-      // focused node and focus fell to <body>): pull it back to the first
-      // control instead of letting the next Tab leave the dialog.
-      if (!sheet.contains(active)) {
-        event.preventDefault();
-        first.focus();
-        return;
-      }
-      if (event.shiftKey && (active === first || active === sheet)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTab(event, sheet);
     }
   }
   backdrop.addEventListener("mousedown", (event) => {
