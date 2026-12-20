@@ -79,7 +79,7 @@ func TestFirstRunSectionedStructure(t *testing.T) {
 	iPassErr := strings.Index(fr, "passSection.appendChild(passLine)")
 	iPanelPass := strings.Index(fr, "panel.appendChild(passSection)")
 	for name, at := range map[string]int{
-		`"Model endpoint"`:                      iModel,
+		`"Model endpoint"`:                          iModel,
 		"modelSection.appendChild(endpointActions)": iActions,
 		"modelSection.appendChild(endpointLine)":    iResult,
 		`"Household passphrase"`:                    iPass,
@@ -185,16 +185,16 @@ func TestEntrySurfaceCSS(t *testing.T) {
 
 	// No raw hex anywhere in the new/changed blocks: the token ramp only.
 	for name, block := range map[string]string{
-		".panel-setup":                  setup,
+		".panel-setup":                    setup,
 		".setup-section + .setup-section": sep,
-		".field-row":                    row,
-		".panel-note a":                 cssBlock(t, css, ".panel-note a {"),
-		".empty-note":                   note,
-		".empty-hint":                   cssBlock(t, css, ".empty-hint {"),
-		".grid > .dash-ghost:only-child": ghost,
-		".btn-start":                    start,
-		".dash-job":                     cssBlock(t, css, ".dash-job {"),
-		".dash-meta":                    cssBlock(t, css, ".dash-meta {"),
+		".field-row":                      row,
+		".panel-note a":                   cssBlock(t, css, ".panel-note a {"),
+		".empty-note":                     note,
+		".empty-hint":                     cssBlock(t, css, ".empty-hint {"),
+		".grid > .dash-ghost:only-child":  ghost,
+		".btn-start":                      start,
+		".dash-job":                       cssBlock(t, css, ".dash-job {"),
+		".dash-meta":                      cssBlock(t, css, ".dash-meta {"),
 	} {
 		if strings.Contains(block, "#") {
 			t.Errorf("%s uses a raw hex color — the Task 9 polish stays on the token ramp", name)
