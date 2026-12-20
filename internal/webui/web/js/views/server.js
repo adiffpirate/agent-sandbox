@@ -1058,7 +1058,7 @@ export function renderServer(ctx) {
     }
 
     const head = el("div", "srv-head");
-    head.appendChild(el("h1", "srv-title", "Settings"));
+    head.appendChild(el("h1", "srv-title", "System Settings"));
     view.appendChild(head);
 
     const jobs = state.jobs || [];

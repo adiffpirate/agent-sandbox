@@ -117,7 +117,7 @@ func TestCommandPaletteModuleContract(t *testing.T) {
 		`group: "Actions"`,
 		`group: "Sandboxes"`,
 		"Go to Sandboxes",
-		"Go to Settings",
+		"Go to System Settings",
 		"New sandbox",
 		"Open ",
 		"Open assistant for ",

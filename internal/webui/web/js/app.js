@@ -5,7 +5,7 @@
    (js/views/first-run.js), the dashboard grid (js/views/dashboard.js),
    the five-step create wizard (js/views/wizard.js), the sandbox page
    (js/views/sandbox.js) and its files and logs sub-pages
-   (js/views/files.js, js/views/logs.js), and the Settings page with its
+   (js/views/files.js, js/views/logs.js), and the System Settings page with its
    rebuild dialog and Docker manager (js/views/server.js).
    What is NOT here yet, by plan: the About card's update check (Task 8
    wires the update engine to the placeholder that page shows today).
@@ -15,14 +15,14 @@
    shell, Task 3.1); this file drives it at the same points where it used
    to poke the header directly: setShellMode where setChromeAuthed was,
    setActiveNav where updateActiveNav was, setStatus/setContextTitle/
-   setSidebarContext at the chrome update points below. The command
+   setSidebarSandboxes at the chrome update points below. The command
    palette (Task 3.4) lives in js/command.js; this file wires its state
    accessor, hash navigation, and the shared theme cycle at boot, and
    closes it on every route change, 401 swap, and the unreachable screen.
 
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
-   - #/server  Settings page (js/views/server.js): the six cards, the
+   - #/server  System Settings page (js/views/server.js): the six cards, the
                rebuild dialog, the Docker image manager, the inline
                long-action block for build/pull jobs
    - (create is NOT a route: the wizard renders in the create overlay over the
@@ -67,7 +67,7 @@ import {
   setActiveNav,
   setStatus,
   setContextTitle,
-  setSidebarContext,
+  setSidebarSandboxes,
   closeDrawer,
 } from "/js/shell.js";
 import { initCommandPalette, openPalette, closePalette } from "/js/command.js";
@@ -165,7 +165,7 @@ function initTheme() {
 /* The header status digest ("● ready — N sandboxes"), the auth-aware chrome
    hiding, and the active-nav marking moved into js/shell.js (Homebase shell,
    Task 3.1): setStatus, setShellMode, setActiveNav, setContextTitle,
-   setSidebarContext. This file only decides WHEN they run — the same points
+   setSidebarSandboxes. This file only decides WHEN they run — the same points
    as before (ctx.setState, renderRoute, renderUnreachable, the 401 swap).
    The guest rule is unchanged: nav + primary action are real affordances
    only for a signed-in visitor; for a guest they are HIDDEN, not merely
@@ -187,6 +187,10 @@ function initTheme() {
 let session = null;
 let hadSession = false;
 let unreachableError = null;
+// The sandbox id the current route is inside (any #/s/<id>…) — the sidebar
+// list highlights that row even across live-state refreshes that bypass a
+// route render (ctx.setState). Null outside a sandbox route.
+let currentSandboxId = null;
 
 const ROUTES = {
   "#/": { view: renderDashboard },
@@ -232,6 +236,7 @@ const ctx = {
     hadSession = true;
     unreachableError = null;
     setStatus(state);
+    setSidebarSandboxes(state && state.sandboxes, currentSandboxId);
     // Ring the bell for views that follow live state WITHOUT re-rendering
     // (the assistant route reconciles its sandbox against every refresh;
     // plan §1.8). The fresh DTO rides as detail.
@@ -290,13 +295,13 @@ function currentHash() {
 
 /* The topbar's contextual heading for a route: the sandbox's name inside a
    sandbox route (the honest "Sandbox" fallback until/unless state resolves
-   the name), "Settings" on the server page, "Sandboxes" otherwise. */
+   the name), "System Settings" on the server page, "Sandboxes" otherwise. */
 function contextTitleFor(route, params) {
   if (params && params.id) {
     const sb = sandboxInState(params.id);
     return sb && sb.name ? sb.name : "Sandbox";
   }
-  if (route === ROUTES["#/server"]) return "Settings";
+  if (route === ROUTES["#/server"]) return "System Settings";
   return "Sandboxes";
 }
 
@@ -338,6 +343,7 @@ function renderRoute() {
   // chrome, never an empty full-viewport stage.
   setShellMode({ authed: Boolean(session), assistant: isAssistant(params) && Boolean(session) });
   setActiveNav(location.hash || "#/");
+  currentSandboxId = params && params.id ? params.id : null;
   if (session) {
     setStatus(session);
     if (route.guest) {
@@ -347,14 +353,14 @@ function renderRoute() {
     }
     ctx.state = session;
     setContextTitle(contextTitleFor(route, params));
-    setSidebarContext(params && params.id ? sandboxInState(params.id) : null);
+    setSidebarSandboxes(session.sandboxes, currentSandboxId);
     mountResult(route.view(ctx, params));
     return;
   }
   setStatus(null);
   ctx.state = session;
   setContextTitle("");
-  setSidebarContext(null);
+  setSidebarSandboxes([], null);
   if (route.guest) mountResult(route.view(ctx, params));
   else mountResult(renderSignIn(ctx)); // hash stays put: the sign-in lands back on it
 }
@@ -364,7 +370,8 @@ function renderUnreachable(err) {
   setShellMode({ authed: false, assistant: false }); // nav + primary action go nowhere while offline
   closePalette(); // the honest offline screen never carries the palette
   setContextTitle("");
-  setSidebarContext(null);
+  currentSandboxId = null;
+  setSidebarSandboxes([], null);
   const view = document.getElementById("view");
   clear(view);
   const card = el("section", "card");
@@ -470,7 +477,8 @@ window.addEventListener("asb:unauthorized", () => {
   closeDrawer();
   closePalette(); // the sign-out swap dismisses the palette too (Task 3.4)
   setContextTitle("");
-  setSidebarContext(null);
+  currentSandboxId = null;
+  setSidebarSandboxes([], null);
   const view = document.getElementById("view");
   if (view && !view.querySelector("input[type=password]")) {
     if (hadSession) ctx.note = "The session ended. Sign in again.";

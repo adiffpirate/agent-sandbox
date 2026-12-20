@@ -74,6 +74,12 @@ try {
   <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>
   </symbol>
+  <symbol id="icon-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+  </symbol>
+  <symbol id="icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 6 6 18M6 6l12 12"/>
+  </symbol>
 </svg>
 
 <!-- Homebase shell (Task 3.1, plan §1.8). ONE sidebar — on desktop it is
@@ -91,15 +97,18 @@ try {
          aria-hidden, so the link's accessible name stays "Homebase". -->
     <a class="wordmark" href="#/"><span class="wordmark-mark" aria-hidden="true">◆</span>Homebase</a>
     <!-- Wayfinding (spec): the two real destinations in the words a
-         non-technical person recognises — Sandboxes (the day-to-day home)
-         and Settings (the operator's configuration). -->
+         non-technical person recognises — Sandboxes (the day-to-day home,
+         with every sandbox listed beneath it) and System Settings (the
+         operator's configuration). -->
     <nav id="sidebar-nav" class="sidebar-nav" aria-label="Primary">
       <a class="nav-link" href="#/">Sandboxes</a>
-      <a class="nav-link" href="#/server">Settings</a>
+      <!-- The live sandbox list (design §2.1): one row per sandbox under
+           Sandboxes, each a same-tab link to that sandbox's assistant.
+           shell.js renders the rows (keyed by id, focus-safe); the list
+           ships hidden and empty — no sandboxes or no session. -->
+      <ul id="sidebar-sandboxes" class="sidebar-sandboxes" hidden></ul>
+      <a class="nav-link" href="#/server">System Settings</a>
     </nav>
-    <!-- Contextual slot: the current sandbox (name link back to its page)
-         while inside #/s/…; hidden and empty everywhere else. -->
-    <div id="sidebar-context" class="sidebar-context" hidden></div>
     <div class="sidebar-footer">
       <!-- The quiet server-status digest ("● ready — N sandboxes"), shown
            only once a session made GET /api/state readable. -->

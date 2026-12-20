@@ -321,27 +321,39 @@ a { color: inherit; }
   box-shadow: inset 2px 0 0 var(--accent-bright);
 }
 
-/* Contextual slot: the current sandbox while inside #/s/… (hidden and
-   empty everywhere else — shell.js owns the slot). */
-.sidebar-context {
-  margin-top: 20px;
-  padding: 10px 12px;
-  border: 1px solid var(--sidebar-line);
+/* Sandbox list under the Sandboxes destination: one quiet row per sandbox
+   (same-tab link to its assistant) with a running/stopped dot. Hidden and
+   empty when there are no sandboxes — shell.js owns the rows. */
+.sidebar-sandboxes {
+  list-style: none;
+  margin: 2px 0 6px 14px;
+  padding: 0 0 0 12px;
+  border-left: 1px solid var(--sidebar-line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sidebar-sandboxes[hidden] { display: none; }
+.sidebar-sandbox-item { min-width: 0; }
+.sidebar-sandbox-link {
+  display: flex; align-items: center; gap: 9px;
+  padding: 9px 12px;
   border-radius: var(--radius-btn);
-  background: rgba(255, 255, 255, 0.03);
+  font-size: 13px; font-weight: 500;
+  color: var(--sidebar-muted); text-decoration: none;
+  min-width: 0;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
-.sidebar-context-label {
-  display: block;
-  font-size: 11px; font-weight: 600;
-  letter-spacing: 0.08em; text-transform: uppercase;
-  color: var(--sidebar-muted);
-  margin-bottom: 4px;
+.sidebar-sandbox-link:hover { color: var(--sidebar-ink); background: rgba(255, 255, 255, 0.05); }
+.sidebar-sandbox-link.is-active {
+  color: var(--sidebar-ink); font-weight: 600;
+  background: rgba(124, 155, 255, 0.14);
+  box-shadow: inset 2px 0 0 var(--accent-bright);
 }
-.sidebar-context-link {
-  color: var(--sidebar-ink); font-size: 13px; font-weight: 600;
-  text-decoration: none; word-break: break-all;
+.sidebar-sandbox-link .status-dot { flex: none; }
+.sidebar-sandbox-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.sidebar-context-link:hover { text-decoration: underline; }
 
 /* Sidebar footer: the quiet status digest + account area + the single
    theme toggle. The toggle borrows the sidebar ink set, not the page's. */
@@ -588,7 +600,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   padding-top: 0; border-top: 0;
 }
 #app[data-authed="false"] #sidebar-nav,
-#app[data-authed="false"] #sidebar-context,
+#app[data-authed="false"] #sidebar-sandboxes,
 #app[data-authed="false"] #server-status,
 #app[data-authed="false"] #sidebar-account,
 #app[data-authed="false"] #sidebar-toggle,
@@ -887,7 +899,7 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 .result-line.is-muted { color: var(--muted); }
 
 /* Card grid (dashboard) and the card-row anatomy: .card-row-body is the body
-   of every management card on the sandbox and Settings pages. */
+   of every management card on the sandbox and System Settings pages. */
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .card-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .card-row:last-of-type { border-bottom: 0; }

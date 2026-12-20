@@ -1,9 +1,9 @@
 /* shell.js — the Homebase shell chrome (Task 3.1, plan §1.8).
 
    Owns everything around <main id="view">: the sidebar (brand, primary nav,
-   the current-sandbox context slot, the server-status digest, the account
-   area, the theme toggle), the topbar (mobile drawer toggle, contextual
-   title, command-palette trigger, the one primary "New sandbox" action),
+   the sandbox list, the server-status digest, the account area, the theme
+   toggle), the topbar (mobile drawer toggle, contextual title,
+   command-palette trigger, the one primary "New sandbox" action),
    the drawer mechanics (ONE <aside id="sidebar"> that becomes an off-canvas
    drawer on phones and an overlay drawer in the assistant route — never a
    second sidebar DOM), the backdrop, focus handling, and the auth-aware
@@ -285,7 +285,7 @@ export function initShell({ onPalette } = {}) {
     if (event.key === "Escape" && drawerOpen && !event.defaultPrevented) setDrawerOpen(false);
   });
 
-  // Clicking any link inside the sidebar (nav, wordmark, the context slot)
+  // Clicking any link inside the sidebar (nav, sandbox rows, wordmark)
   // closes the drawer so the route change restores the shell.
   const sidebar = byId("sidebar");
   if (sidebar) {
@@ -319,20 +319,40 @@ export function initShell({ onPalette } = {}) {
 
 /* ------------------------------ nav state ------------------------------- */
 /* Mark the nav link for the current destination. Sandbox pages (#/s/…)
-   belong to "Sandboxes"; #/server is "Settings". (Create is not a route —
-   it is the overlay over the current page — so it lights no nav link.) */
+   belong to "Sandboxes"; #/server is "System Settings". (Create is not a
+   route — it is the overlay over the current page — so it lights no nav
+   link.) The sandbox row for #/s/<id>(/…)? lights up too (design §2.1): any
+   subroute of a sandbox marks that sandbox's row. */
 export function setActiveNav(hash) {
   const h = hash || (typeof location !== "undefined" && location.hash) || "#/";
   const nav = byId("sidebar-nav");
-  if (!nav) return;
-  for (const link of nav.querySelectorAll(".nav-link")) {
-    const href = link.getAttribute("href");
-    let active = false;
-    if (href === "#/") active = h === "#/" || h.indexOf("#/s/") === 0;
-    else if (href === "#/server") active = h === "#/server";
-    link.classList.toggle("is-active", active);
-    if (active) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
+  if (nav) {
+    for (const link of nav.querySelectorAll(".nav-link")) {
+      const href = link.getAttribute("href");
+      let active = false;
+      if (href === "#/") active = h === "#/" || h.indexOf("#/s/") === 0;
+      else if (href === "#/server") active = h === "#/server";
+      link.classList.toggle("is-active", active);
+      if (active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
+  const match = /^#\/s\/([^/]+)(?:\/.+)?$/.exec(h);
+  let activeId = null;
+  if (match) {
+    try {
+      activeId = decodeURIComponent(match[1]);
+    } catch {
+      // A malformed percent-escape in the id marks no row.
+    }
+  }
+  for (const [id, row] of sidebarRows) {
+    const active = id === activeId;
+    row.node.classList.toggle("is-active", active);
+    row.item.classList.toggle("is-active", active);
+    if (active) row.node.setAttribute("aria-current", "page");
+    else row.node.removeAttribute("aria-current");
+    row.active = active; // keep the cache honest for the next keyed render
   }
 }
 
@@ -353,8 +373,8 @@ export function setStatus(state) {
 }
 
 /* --------------------------- context title ------------------------------ */
-/* The topbar's contextual heading: "Sandboxes", "Settings", or the current
-   sandbox's name. Empty input falls back to the brand. */
+/* The topbar's contextual heading: "Sandboxes", "System Settings", or the
+   current sandbox's name. Empty input falls back to the brand. */
 export function setContextTitle(title) {
   const node = byId("context-title");
   if (!node) return;
@@ -362,22 +382,63 @@ export function setContextTitle(title) {
   node.textContent = text || "Homebase";
 }
 
-/* --------------------------- sidebar context ---------------------------- */
-/* The "Current sandbox" slot: while inside a sandbox route it shows the
-   sandbox's name as a link back to its page (#/s/<id>); anywhere else it
-   is hidden and empty. Built with el()/textContent only — the name is a
-   server string and must never reach markup. */
-export function setSidebarContext(sandbox) {
-  const node = byId("sidebar-context");
-  if (!node) return;
-  clear(node);
-  if (!sandbox || !sandbox.id) {
-    node.hidden = true;
-    return;
+/* --------------------------- sidebar sandboxes -------------------------- */
+/* The live row cache keyed by sandbox id: { item, node, dot, name, active }.
+   Rows are updated in place so a state refresh never destroys a row that
+   holds keyboard focus; only changed ids/names/dots/active states mutate. */
+const sidebarRows = new Map();
+
+/* Every sandbox under the Sandboxes destination (live GET /api/state rows):
+   each row is a same-tab link to that sandbox's assistant, with a small
+   running/stopped dot. The list hides when there are none. Built with
+   el()/textContent only — names are server strings and never reach markup. */
+export function setSidebarSandboxes(sandboxes, activeId) {
+  const list = byId("sidebar-sandboxes");
+  if (!list) return;
+  const items = (Array.isArray(sandboxes) ? sandboxes : []).filter((sandbox) => sandbox && sandbox.id);
+  const active = activeId == null ? null : String(activeId);
+  const wanted = new Set(items.map((sandbox) => String(sandbox.id)));
+  for (const [id, row] of sidebarRows) {
+    if (!wanted.has(id)) {
+      row.item.remove();
+      sidebarRows.delete(id);
+    }
   }
-  node.appendChild(el("span", "sidebar-context-label", "Current sandbox"));
-  const link = el("a", "sidebar-context-link", sandbox.name || "Sandbox");
-  link.setAttribute("href", "#/s/" + encodeURIComponent(sandbox.id));
-  node.appendChild(link);
-  node.hidden = false;
+  let cursor = list.firstChild;
+  for (const sandbox of items) {
+    const id = String(sandbox.id);
+    let row = sidebarRows.get(id);
+    if (!row) {
+      const item = el("li", "sidebar-sandbox-item");
+      const node = el("a", "sidebar-sandbox-link");
+      node.setAttribute("href", "#/s/" + encodeURIComponent(sandbox.id) + "/assistant");
+      node.dataset.sandboxId = id;
+      const dot = el("span", "status-dot is-stopped");
+      dot.setAttribute("aria-hidden", "true");
+      const name = el("span", "sidebar-sandbox-name");
+      node.appendChild(dot);
+      node.appendChild(name);
+      item.appendChild(node);
+      row = { item, node, dot, name, active: false };
+      sidebarRows.set(id, row);
+    }
+    const dotClass = "status-dot " + (sandbox.status === "on" ? "is-live" : "is-stopped");
+    if (row.dot.className !== dotClass) row.dot.className = dotClass;
+    const nameText = sandbox.name || "Sandbox";
+    if (row.name.textContent !== nameText) row.name.textContent = nameText;
+    const isActive = active === id;
+    if (row.active !== isActive) {
+      row.active = isActive;
+      row.node.classList.toggle("is-active", isActive);
+      row.item.classList.toggle("is-active", isActive);
+      if (isActive) row.node.setAttribute("aria-current", "page");
+      else row.node.removeAttribute("aria-current");
+    }
+    if (cursor === row.item) {
+      cursor = cursor.nextSibling;
+    } else {
+      list.insertBefore(row.item, cursor);
+    }
+  }
+  list.hidden = items.length === 0;
 }

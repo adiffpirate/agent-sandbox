@@ -32,7 +32,7 @@ func TestShellMarkupIDsAreUnique(t *testing.T) {
 		"sidebar", "topbar", "view", "home-drawer-backdrop",
 		"command-trigger", "sidebar-toggle", "sidebar-nav",
 		"server-status", "theme-toggle", "new-sandbox",
-		"context-title", "sidebar-context",
+		"context-title", "sidebar-sandboxes",
 	} {
 		needle := `id="` + id + `"`
 		if n := strings.Count(html, needle); n != 1 {
@@ -53,9 +53,9 @@ func TestShellBrandAndNavigation(t *testing.T) {
 		"◆",                     // the inline brand mark (no external asset)
 		`>Homebase</a>`,         // wordmark text, accessible brand name
 		`aria-label="Primary"`,  // the sidebar nav is labelled
-		`>Sandboxes</a>`,        // nav destination 1
-		`>Settings</a>`,         // nav destination 2
-		`>New sandbox</button>`, // the one primary action
+		`>Sandboxes</a>`,            // nav destination 1
+		`>System Settings</a>`,      // nav destination 2
+		`>New sandbox</button>`,     // the one primary action
 		`aria-live="polite"`,    // the status digest announces honestly
 	} {
 		if !strings.Contains(html, want) {
@@ -69,6 +69,42 @@ func TestShellBrandAndNavigation(t *testing.T) {
 	// Nav links keep their hash destinations.
 	if !strings.Contains(html, `href="#/"`) || !strings.Contains(html, `href="#/server"`) {
 		t.Errorf("index.html: sidebar nav lost the #/ or #/server destinations")
+	}
+}
+
+// TestSystemSettingsRename pins the visible copy rename end to end: every
+// destination that used to read "Settings" now reads "System Settings" —
+// sidebar link, topbar contextual title, page heading, command palette, and
+// the image-picker hints (dashboard, wizard, Add-ons modal). Route #/server
+// and the code identifiers stay unchanged.
+func TestSystemSettingsRename(t *testing.T) {
+	if html := readWebFile(t, "index.html"); strings.Contains(html, ">Settings</a>") {
+		t.Errorf("index.html still carries the bare Settings nav label — the destination is System Settings")
+	}
+	cases := []struct {
+		file string
+		want []string
+		gone []string
+	}{
+		{"js/app.js", []string{`return "System Settings";`}, []string{`return "Settings";`}},
+		{"js/views/server.js", []string{`el("h1", "srv-title", "System Settings")`}, []string{`"Settings"`}},
+		{"js/command.js", []string{"Go to System Settings"}, []string{"Go to Settings"}},
+		{"js/views/dashboard.js", []string{`el("a", null, "System Settings")`, "build one in "}, []string{`el("a", null, "Settings")`}},
+		{"js/views/wizard.js", []string{"under System Settings first."}, []string{"under Settings first."}},
+		{"js/views/sandboxmodals.js", []string{"under System Settings first."}, []string{"under Settings first."}},
+	}
+	for _, c := range cases {
+		text := readWebFile(t, c.file)
+		for _, want := range c.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lost %q — the visible Settings destination is System Settings", c.file, want)
+			}
+		}
+		for _, gone := range c.gone {
+			if strings.Contains(text, gone) {
+				t.Errorf("%s still contains %q — the visible Settings destination is System Settings", c.file, gone)
+			}
+		}
 	}
 }
 
@@ -123,7 +159,7 @@ func TestShellAccessibilityWiring(t *testing.T) {
 var shellExports = []string{
 	"initShell", "setShellMode", "setDrawerOpen", "isDrawerOpen",
 	"toggleDrawer", "closeDrawer", "setActiveNav", "setStatus",
-	"setContextTitle", "setSidebarContext",
+	"setContextTitle", "setSidebarSandboxes",
 }
 
 func TestShellModuleExportsAndNoInjection(t *testing.T) {
@@ -132,6 +168,11 @@ func TestShellModuleExportsAndNoInjection(t *testing.T) {
 		if !strings.Contains(shell, "export function "+name) {
 			t.Errorf("js/shell.js does not export function %s — the shell interface changed; app.js/Task 3.2 consume it", name)
 		}
+	}
+	// The old single-sandbox slot is gone, not merely unused: the keyed
+	// sidebar list replaced it (design §2.1) and nothing may call it again.
+	if strings.Contains(shell, "setSidebarContext") {
+		t.Errorf("js/shell.js still defines setSidebarContext — the sidebar sandbox list replaced that slot")
 	}
 	// The XSS house rule, pinned here as well as in the tree-wide hygiene
 	// scan: the shell builds DOM only via el()/textContent/attribute setters.
@@ -144,5 +185,117 @@ func TestShellModuleExportsAndNoInjection(t *testing.T) {
 		if re.MatchString(shell) {
 			t.Errorf("js/shell.js contains banned DOM-injection pattern %q — build DOM with el()/textContent only", re.String())
 		}
+	}
+}
+
+// TestSidebarSandboxListMarkup pins the markup half of design §2.1: the
+// sandbox list lives INSIDE #sidebar-nav — directly after the Sandboxes
+// link, before the #/server link — and ships hidden and empty (shell.js
+// fills it from live state). The old #sidebar-context slot is gone.
+func TestSidebarSandboxListMarkup(t *testing.T) {
+	html := readWebFile(t, "index.html")
+	const needle = `id="sidebar-sandboxes"`
+	if n := strings.Count(html, needle); n != 1 {
+		t.Fatalf("index.html: %s occurs %d times, want exactly 1", needle, n)
+	}
+	navAt := strings.Index(html, `<nav id="sidebar-nav"`)
+	listAt := strings.Index(html, needle)
+	serverAt := strings.Index(html, `href="#/server"`)
+	navClose := strings.Index(html, "</nav>")
+	if navAt < 0 || serverAt < 0 || navClose < 0 {
+		t.Fatalf("index.html lost the #sidebar-nav block or the #/server link")
+	}
+	if !(navAt < listAt && listAt < serverAt && serverAt < navClose) {
+		t.Errorf("index.html: #sidebar-sandboxes must sit inside #sidebar-nav between the Sandboxes link and the #/server link (nav@%d list@%d server@%d /nav@%d)",
+			navAt, listAt, serverAt, navClose)
+	}
+	if !strings.Contains(html, `<ul id="sidebar-sandboxes" class="sidebar-sandboxes" hidden></ul>`) {
+		t.Errorf(`index.html: the list is not <ul id="sidebar-sandboxes" class="sidebar-sandboxes" hidden></ul> — it must start hidden and empty (shell.js owns the rows)`)
+	}
+	if strings.Contains(html, "sidebar-context") {
+		t.Errorf("index.html still references the removed #sidebar-context slot — the keyed list replaced it")
+	}
+}
+
+// TestSidebarSandboxListModule pins the module half of design §2.1: the row
+// contract (class, encoded href, assistant destination, no new tabs) in
+// shell.js, the deletion of the old "Current sandbox" copy, and app.js
+// actually feeding the list at its chrome update points.
+func TestSidebarSandboxListModule(t *testing.T) {
+	shell := readWebFile(t, "js/shell.js")
+	for _, want := range []string{
+		"sidebar-sandbox-link",
+		"encodeURIComponent(sandbox.id)",
+		`"/assistant"`,
+	} {
+		if !strings.Contains(shell, want) {
+			t.Errorf("js/shell.js lost the sidebar-list contract %q — rows are same-tab hash links to #/s/<id>/assistant", want)
+		}
+	}
+	if strings.Contains(shell, `"Current sandbox"`) {
+		t.Errorf(`js/shell.js still carries the "Current sandbox" copy — the list replaced that slot`)
+	}
+	app := readWebFile(t, "js/app.js")
+	if !strings.Contains(app, "setSidebarSandboxes,") {
+		t.Errorf("js/app.js no longer imports setSidebarSandboxes — the sidebar list would never update")
+	}
+	if !strings.Contains(app, "setSidebarSandboxes(") {
+		t.Errorf("js/app.js never calls setSidebarSandboxes — the sidebar list would stay frozen")
+	}
+	if strings.Contains(app, "setSidebarContext") {
+		t.Errorf("js/app.js still references setSidebarContext — the call sites moved to setSidebarSandboxes")
+	}
+}
+
+// TestSidebarSandboxListCSS pins the style half of design §2.1: rows mirror
+// .nav-link on the graphite token ramp (no raw hex), the active row carries
+// the cobalt tint + inset indicator, long names truncate instead of
+// overflowing, the [hidden] attribute survives the flex display rule, and
+// guest chrome hides the list (never a fake affordance for guests).
+func TestSidebarSandboxListCSS(t *testing.T) {
+	css := mustReadCSS(t)
+	link := cssBlock(t, css, ".sidebar-sandbox-link {")
+	for _, want := range []string{
+		"padding: 9px 12px",
+		"color: var(--sidebar-muted)",
+	} {
+		if !strings.Contains(link, want) {
+			t.Errorf(".sidebar-sandbox-link is missing %q — rows mirror .nav-link on the graphite ramp", want)
+		}
+	}
+	active := cssBlock(t, css, ".sidebar-sandbox-link.is-active {")
+	if !strings.Contains(active, "box-shadow: inset 2px 0 0 var(--accent-bright)") {
+		t.Errorf(".sidebar-sandbox-link.is-active lost the inset indicator — the current sandbox row must read like .nav-link.is-active")
+	}
+	name := cssBlock(t, css, ".sidebar-sandbox-name {")
+	for _, want := range []string{
+		"min-width: 0",
+		"overflow: hidden",
+		"text-overflow: ellipsis",
+		"white-space: nowrap",
+	} {
+		if !strings.Contains(name, want) {
+			t.Errorf(".sidebar-sandbox-name is missing %q — long names truncate instead of overflowing the drawer", want)
+		}
+	}
+	for blockName, block := range map[string]string{
+		".sidebar-sandbox-link":           link,
+		".sidebar-sandbox-link.is-active": active,
+		".sidebar-sandbox-name":           name,
+	} {
+		if strings.Contains(block, "#") {
+			t.Errorf("%s uses a raw hex color — the sidebar list stays on the graphite token ramp", blockName)
+		}
+	}
+	// The UA [hidden] rule loses to an author display:flex; without this
+	// override the hidden-at-rest list would still render.
+	if !strings.Contains(css, ".sidebar-sandboxes[hidden] { display: none; }") {
+		t.Errorf("app.css lost .sidebar-sandboxes[hidden] { display: none; } — the hidden attribute must win over the flex display rule")
+	}
+	if !strings.Contains(css, `#app[data-authed="false"] #sidebar-sandboxes`) {
+		t.Errorf(`app.css lost the guest hide for #sidebar-sandboxes — a signed-out visitor has no sandboxes to navigate to (fake affordance)`)
+	}
+	if strings.Contains(css, "sidebar-context") {
+		t.Errorf("app.css still carries .sidebar-context styles — the keyed list replaced that slot")
 	}
 }

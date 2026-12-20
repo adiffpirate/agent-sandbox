@@ -4,7 +4,7 @@
    forwards through app.js) or by Ctrl/⌘+K anywhere on an authenticated
    Homebase page. What it is: a modal dialog with a search input and a
    grouped list of the panel's real actions — Go to Sandboxes, Go to
-   Settings, the create wizard, the theme cycle, and one entry per sandbox
+   System Settings, the create wizard, the theme cycle, and one entry per sandbox
    (Open <name>; plus Open assistant for <name> only while that sandbox is
    running and has an agent web port). Filtering is a case-insensitive
    substring match on the label — no fuzzy matching, no external assets.
@@ -150,7 +150,7 @@ function buildActions() {
   const state = deps.getState();
   const actions = [
     { group: "Navigation", label: "Go to Sandboxes", run: () => deps.navigate("#/") },
-    { group: "Navigation", label: "Go to Settings", run: () => deps.navigate("#/server") },
+    { group: "Navigation", label: "Go to System Settings", run: () => deps.navigate("#/server") },
     { group: "Actions", label: "New sandbox", run: () => deps.openCreate() },
     { group: "Actions", label: "Theme: " + deps.getTheme(), run: () => deps.cycleTheme() },
   ];
