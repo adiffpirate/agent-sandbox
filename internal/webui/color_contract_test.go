@@ -434,6 +434,60 @@ func TestRedCardOutlineHoverStaysLegible(t *testing.T) {
 	}
 }
 
+// TestDangerPaperControlsStayLightScheme pins final-review M2: the amber/red
+// paper notes are FIXED-light in every theme, so the NATIVE radio/checkbox
+// controls inside the danger dialogs must render in the LIGHT scheme too.
+// The dark theme's color-scheme used to leak onto that paper: the unselected
+// "Delete the folder too" radio rendered as a solid near-black filled disc
+// (reading as selected next to the checked one) and the checked backup
+// checkbox washed pale (shots 62/65/60). Mutation-confirmed: dropping
+// color-scheme from either paper block fails this pin.
+func TestDangerPaperControlsStayLightScheme(t *testing.T) {
+	css := mustReadCSS(t)
+	for _, opener := range []string{".card-amber {", ".card-red {"} {
+		block := cssBlock(t, css, opener)
+		if !strings.Contains(block, "color-scheme: light") {
+			t.Errorf("%s lost color-scheme: light — native controls inside the fixed-light paper inherit the dark scheme and render wrong (final-review M2)", opener)
+		}
+	}
+}
+
+// TestPaperFocusRingClearsContrast pins final-review M3: the focus ring on
+// the fixed-light paper cards must clear the 3:1 non-text contrast floor in
+// EVERY theme ramp. The dark ramp's --focus-ring (#7c9bff) measured
+// 2.46–2.48:1 on the cream/pink papers — the theme's ring leaking onto
+// fixed-light. The paper blocks re-assert --focus-ring: var(--accent), and
+// the accent is blue-dominant in every ramp (pinned above), so this test
+// resolves the ring through EACH ramp the way CSS cascades custom properties
+// and demands the floor against the FIXED papers (defined once in :root).
+// Mutation-confirmed: deleting the --focus-ring line, or pointing it at the
+// theme-flipped dark ring, fails here instead of in a dark screenshot.
+func TestPaperFocusRingClearsContrast(t *testing.T) {
+	css := mustReadCSS(t)
+	root := cssBlock(t, css, ":root {")
+	ramps := themeRamps(t)
+	const rootName = "light (default :root)"
+	papers := map[string]string{
+		".card-amber {": "--amber-bg",
+		".card-red {":   "--red-bg",
+	}
+	for opener, paperTok := range papers {
+		block := cssBlock(t, css, opener)
+		ring := cssProp(t, block, "--focus-ring") // fatals when the line is gone
+		if ring == "" {
+			t.Fatalf("%s has an empty --focus-ring", opener)
+		}
+		paper := cssToken(t, root, paperTok) // the paper never re-themes
+		for rampName := range ramps {
+			ringColor := resolveRampVar(t, ramps, rootName, rampName, ring)
+			ratio := contrastRatio(t, ringColor, paper)
+			if ratio < 3.0 {
+				t.Errorf("%s focus ring in the %s ramp: %s on the %s paper = %.2f:1, below the 3:1 WCAG non-text floor — the fixed-light paper must not wear a theme-flipped ring (final-review M3)", opener, rampName, ringColor, paperTok, ratio)
+			}
+		}
+	}
+}
+
 // TestReducedMotionBlockDisablesMotion pins §1.8's motion contract: the
 // stylesheet must carry a prefers-reduced-motion block that turns OFF
 // transitions, animations, and smooth scrolling. The shell adds drawer

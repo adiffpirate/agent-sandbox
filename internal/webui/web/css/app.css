@@ -721,8 +721,11 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 }
 .card-title { font-weight: 600; font-size: 15px; }
 /* The checklist dot sits beside the title (not trailing the action buttons,
-   where a lone circle reads as a spinner): title and dot on one baseline. */
-.card-title-row { display: flex; align-items: center; gap: 8px; }
+   where a lone circle reads as a spinner): title and dot on one baseline.
+   Final-review M1: the row WRAPS — on a narrow (phone) card the state chip
+   drops whole below the title instead of squeezing the chip into a broken
+   two-line oval (shot 91-m06: "Not\nbuilt"). */
+.card-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .card-desc { color: var(--muted); font-size: 13px; line-height: 1.45; }
 
 /* Amber card variant — recoverable caution (Stop). */
@@ -730,6 +733,18 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   border-color: var(--amber-border);
   background: var(--amber-bg);
   box-shadow: none;
+  /* Final-review M2: the paper is FIXED-light in every theme, so the NATIVE
+     radio/checkbox controls inside these cards must render in the light
+     scheme too — inheriting the dark theme's color-scheme painted an
+     unselected radio as a filled dark disc (reading as selected next to the
+     checked one) and washed the checked checkbox pale (shots 60/62/65). */
+  color-scheme: light;
+  /* Final-review M3: the dark ramp's periwinkle ring measured 2.46–2.48:1
+     on this fixed-light paper — under the 3:1 non-text floor. The accent is
+     blue-dominant in EVERY ramp (pinned) and clears the floor on the paper
+     there (pinned in color_contract_test), so the ring rides it inside the
+     paper instead of leaking the theme's ring onto fixed-light. */
+  --focus-ring: var(--accent);
 }
 .card-amber .card-title { color: var(--amber-title); }
 .card-amber .card-desc { color: var(--amber-desc); }
@@ -745,6 +760,14 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
      dialog's backup checkbox label) inherits THIS ink, never the theme's
      surface ink — light-on-light in dark was unreadable. */
   color: var(--red-paper-ink);
+  /* Final-review M2 + M3: same paper contract as the amber variant — the
+     native controls inside the Delete/Reset dialogs render in the light
+     scheme (the dark theme's color-scheme made the unselected radio read as
+     a filled disc), and the focus ring rides the accent token (the dark
+     ramp's ring measured 2.46–2.48:1 on this fixed-light paper, under the
+     3:1 floor). Both are pinned in color_contract_test. */
+  color-scheme: light;
+  --focus-ring: var(--accent);
 }
 .card-red .card-title { color: var(--red-title); }
 .card-red .card-desc { color: var(--red-desc); }
@@ -841,6 +864,12 @@ a.chip:hover { border-color: var(--muted); }
   background: var(--surface-raised);
   font-size: 12px; font-weight: 600;
   color: var(--muted);
+  /* Final-review M1: the chip never splits or shrinks — flex:none keeps its
+     measured width, nowrap keeps its word whole; a narrow card wraps the
+     WHOLE chip below the title (.card-title-row flex-wrap), never the text
+     inside it. */
+  flex: none;
+  white-space: nowrap;
 }
 .state-chip.is-done { color: var(--status-live); }
 .state-chip .status-dot {
