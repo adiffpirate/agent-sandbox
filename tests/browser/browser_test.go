@@ -415,7 +415,8 @@ func TestCreateWizardLive(t *testing.T) {
 	vmSandboxID = sb.ID
 
 	// The dashboard card: RUNNING + the oversized Open assistant (NOT
-	// clicked — the agent UI on port 9090+slot is out of scope here).
+	// clicked here — scenario (c)'s live assistant block drives this card's
+	// Open assistant through the session-gated agent proxy on 9090+slot).
 	tab.wantTextTimeout("Running", "b-card-running", 3*time.Minute)
 	tab.wantText("Open assistant", "b-open-assistant")
 	tab.shot("b09-card-running")

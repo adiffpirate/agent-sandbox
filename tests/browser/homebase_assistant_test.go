@@ -125,6 +125,14 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := dashCardStatus("beta"); got != "Stopped" {
 		t.Fatalf("beta dashboard card status = %q, want Stopped", got)
 	}
+	// The shell's context surfaces on the dashboard (shell.js setContextTitle
+	// / setSidebarContext, wired at app.js renderRoute): the topbar heading
+	// is "Sandboxes", and the sidebar "Current sandbox" slot is hidden and
+	// empty — there is no current sandbox outside a sandbox route.
+	tab.waitExpr(`(function(){var n=document.getElementById('context-title');return !!(n&&norm(n.textContent)==='Sandboxes');})()`, "dashboard context title", 20*time.Second)
+	if got := tab.jsStr(`(function(){var n=document.getElementById('sidebar-context');return n?(n.hidden&&n.children.length===0?'hidden-empty':'SHOWN'):'NOSLOT';})()`); got != "hidden-empty" {
+		t.Fatalf("dashboard sidebar context slot = %q, want hidden-empty", got)
+	}
 	tab.shot("h01-dashboard")
 
 	// ------------------------------ step 2 --------------------------------
@@ -387,6 +395,17 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("no-reload sentinel lost entering the sandbox page (%q)", got)
 	}
 	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');var o=document.querySelector('a.sb-open');return !!(n&&norm(n.textContent)==='alpha'&&o);})()`, "sandbox page ready", 30*time.Second)
+	// The topbar heading is the sandbox's name, and the sidebar "Current
+	// sandbox" slot shows the label + the name as a link back to this page
+	// (shell.js setSidebarContext; the href is the hash route, not a
+	// daemon-reported URL).
+	if got := tab.jsStr(`(function(){var n=document.getElementById('context-title');return n?norm(n.textContent):'NOTITLE';})()`); got != "alpha" {
+		t.Fatalf("sandbox page context title = %q, want alpha", got)
+	}
+	ctxSlot := tab.jsStr(`(function(){var n=document.getElementById('sidebar-context');if(!n)return 'NOSLOT';if(n.hidden)return 'hidden';var label=n.querySelector('.sidebar-context-label');var link=n.querySelector('a.sidebar-context-link');return (label?norm(label.textContent):'NOLABEL')+'|'+(link?norm(link.textContent):'NOLINK')+'|'+(link?String(link.getAttribute('href')):'NOHREF');})()`)
+	if want := "Current sandbox|alpha|#/s/" + alphaID; ctxSlot != want {
+		t.Fatalf("sandbox page sidebar context slot = %q, want %q", ctxSlot, want)
+	}
 	sbOpenInfo := tab.jsStr(`(function(){var a=document.querySelector('a.sb-open');if(!a)return 'NOOPEN';return a.tagName+'|'+a.getAttribute('href')+'|'+String(a.getAttribute('target'))+'|'+norm(a.textContent);})()`)
 	if sbOpenInfo != "A|#/s/"+alphaID+"/assistant|null|Open assistant" {
 		t.Fatalf("sandbox page Open assistant = %q, want A|#/s/%s/assistant|null|Open assistant", sbOpenInfo, alphaID)
@@ -484,6 +503,19 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.shot("h09-missing-assistant")
 	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-back-dashboard")
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash 3", 20*time.Second)
+
+	// The topbar's contextual heading on the server route: "Settings". The
+	// sandbox-name and "Sandboxes" titles are pinned where those routes are
+	// visited (steps 1 and 6); this visit is read-only — every request it
+	// makes stays panel-origin, so the strict air-gap policy holds — and the
+	// synthetic hash assignment keeps the no-reload sentinel alive like step 7.
+	tab.call(`(function(){location.hash='#/server';return 'OK';})()`, "h-server-route")
+	tab.waitExpr(`(function(){var n=document.getElementById('context-title');return !!(n&&norm(n.textContent)==='Settings');})()`, "settings context title", 20*time.Second)
+	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
+		t.Fatalf("no-reload sentinel lost entering the server route (%q)", got)
+	}
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-server-back")
+	tab.waitExpr(`location.hash === '#/'`, "dashboard hash from server", 20*time.Second)
 
 	// ------------------------------ step 8 --------------------------------
 	// The real daemon gate, driven from Go outside the iframe.

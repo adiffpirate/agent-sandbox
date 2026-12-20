@@ -123,7 +123,7 @@ func TestShellAccessibilityWiring(t *testing.T) {
 var shellExports = []string{
 	"initShell", "setShellMode", "setDrawerOpen", "isDrawerOpen",
 	"toggleDrawer", "closeDrawer", "setActiveNav", "setStatus",
-	"setContextTitle",
+	"setContextTitle", "setSidebarContext",
 }
 
 func TestShellModuleExportsAndNoInjection(t *testing.T) {
