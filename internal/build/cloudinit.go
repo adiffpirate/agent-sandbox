@@ -100,8 +100,25 @@ func CloudInitUserData(in CloudInitInput) string {
 		"{{SENTINEL}}", provisionSentinel,
 		"{{ROOTPW}}", in.RootPassword,
 		"{{REGISTRY}}", in.RegistryEndpoint,
+		"{{HERMES_VENDOR_SCRIPT_PATH}}", hermesVendorScriptPath,
+		"{{HERMES_VENDOR_STEP}}", hermesVendorCloudInitStep,
+		"{{HERMES_VENDOR_SCRIPT}}", indentYAMLBlock(hermesVendorScript()),
 	}
 	return strings.NewReplacer(pairs...).Replace(cloudInitTemplate)
+}
+
+// indentYAMLBlock prefixes every non-empty line of s with six spaces so it
+// can sit inside a cloud-init 'content: |' block scalar (the indentation
+// every other write_files entry in the template uses). Empty lines stay
+// empty. The trailing newline is dropped; the template supplies it.
+func indentYAMLBlock(s string) string {
+	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = "      " + line
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 const cloudInitTemplate = `#cloud-config
@@ -178,6 +195,17 @@ runcmd:
   - opencode --version
   # --- The second agent: Hermes Agent + hermes-webui (community web UI) ---
   - agent-sandbox-install-hermes.sh "{{HERMES_REF}}" "{{WEBUI}}" "{{MODE}}"
+  # --- Vendor the pinned web assets. The browser air-gap rule and the
+  # framed agent UI (assistant iframe inside Homebase) require the Hermes UI
+  # to make zero off-origin/CDN requests, so this step -- after the install
+  # above, before the slim-down -- rewrites every cdn.jsdelivr.net reference
+  # to a root-relative /static/vendor/ path and verifies each SHA-256 pin.
+  # Bumping the hermes-webui pin (v0.52.735 today) requires updating
+  # hermesVendorAssets in internal/build/hermes_vendor.go (and the pinned
+  # fixtures) or this step exits 1 -- drift, leftover external references,
+  # or checksum mismatch -- and 'set -e' fails the build; success logs
+  # 'HERMES-VENDORED assets=8 index.html=7 boot.js=2' to the build log. ---
+  - {{HERMES_VENDOR_STEP}}
   # --- Slim down the base image ---
   - apt-get purge -y --auto-remove snapd || true
   - rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /etc/systemd/system/snapd.service.d /etc/apparmor.d/snap*
@@ -351,6 +379,10 @@ write_files:
       if not py.is_file():
           sys.exit(f"no usable Hermes dependency interpreter found (tried: {py})")
       print(py)
+  - path: {{HERMES_VENDOR_SCRIPT_PATH}}
+    permissions: '0755'
+    content: |
+{{HERMES_VENDOR_SCRIPT}}
 
 # Always power off: 'build' decides success from the marker in the serial log.
 # A condition here would leave QEMU running forever on any cloud-init warning,

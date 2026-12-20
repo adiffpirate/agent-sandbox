@@ -1,20 +1,35 @@
-/* app.css — home-server panel design system: "the calm console".
+/* app.css — Homebase panel design system: "warm precision, dark-first".
 
-   A premium, guided control surface: warm refined neutrals, one deep-blue
-   accent (the single deliberate action colour), generous space, a confident
-   type voice, and restraint. It should read trustworthy and welcoming to a
-   family member and competent and clear to the operator.
+   A calm graphite command center with warm paper-like ink, one electric
+   cobalt action accent, crisp editorial typography (vendored Archivo),
+   generous spacing, and motion that clarifies hierarchy rather than
+   decorates (plan §1.8, decision D8). It should read trustworthy and
+   welcoming to a family member and competent and clear to the operator.
 
    SEMANTIC COLOR RULE (AGENTS.md): green / amber / red carry meaning and keep
    their HUE across every theme — a theme may change lightness, never the
    color family. Green=healthy/live, amber=recoverable caution,
    red=destructive/broken. Pinned statically (color_contract_test) and at
    runtime (browser scenario d). The amber/red card variants are paper notes:
-   identical in every theme, defined once in :root and never redefined in the
-   dark blocks.
+   identical in every theme, defined once in the light ramp and never
+   redefined in the dark blocks. The accent stays cobalt-blue in every ramp
+   (also pinned), so "primary action" never reads as "status" or "danger".
 
-   The accent is deep blue in every ramp (also pinned), so "primary action"
-   never reads as "status" or "danger". */
+   SHELL LAYOUT (Task 3.1): one fixed sidebar (left, ~260px) + offset main
+   column on desktop; below 900px the same sidebar becomes an off-canvas
+   drawer behind #home-drawer-backdrop (never a second DOM); the assistant
+   route (data-shell="assistant", Task 3.2) hides topbar/footer and turns
+   the view into a full-viewport iframe stage with the sidebar as an overlay
+   drawer above the frame. Z-order: assistant frame < backdrop (45) <
+   drawer sidebar (50); the Homebase pill (46) stays clickable only while
+   the drawer is closed. Guest mode (data-authed="false") collapses the
+   chrome to the wordmark + theme toggle strip.
+
+   Depth/radius: restrained shadows (cards whisper, elevated overlays only
+   use the large shadow), radius scale (cards 16px, buttons 10px, pills
+   999px). No glassmorphism blur over text-heavy areas, no rainbow
+   gradients. Motion ~160–260ms on cubic-bezier(0.2, 0.8, 0.2, 1), all of
+   it collapsed by the prefers-reduced-motion block at the foot of the file. */
 
 /* Vendored Archivo (latin subsets, woff2, Google Fonts css2 static
    instances, weights 400/500/600/800). Air-gap rule: the panel loads zero
@@ -52,19 +67,30 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* ------------------------------ light tokens (default) ------------------ */
+/* ------------------------ tokens: light ramp (default) ------------------- */
+/* Warm paper page, ivory surfaces, dark warm ink — and the SIGNATURE
+   dark-graphite sidebar: the one place the light theme goes dark, so the
+   brand chrome stays constant while the page breathes light. */
 :root {
   color-scheme: light;
-  --paper: #F3F1EC;
-  --surface: #FBFAF7;
-  --ink: #201D18;
-  --muted: #6D665B;
-  --line: #E3DFD5;
-  --accent: #2C5A9E;      /* the one deep-blue action colour (pinned blue) */
-  --accent-ink: #FFFFFF;
-  --status-live: #2A7D2A; /* green = healthy/live in BOTH themes */
-  --status-stopped: #6D665B;
-  --danger: #A33333;      /* red = broken/destructive in BOTH themes */
+  --bg: #f4f1ea;
+  --sidebar-bg: #14171d;
+  --surface: #fbfaf6;
+  --surface-raised: #ffffff;
+  --line: #e4dfd3;
+  --ink: #211d16;
+  --muted: #6e6759;
+  --accent: #2c5a9e;      /* the one cobalt action colour (pinned blue-dominant) */
+  --accent-ink: #ffffff;
+  --accent-bright: #7c9bff; /* cobalt tuned for graphite surfaces (mark, pill) */
+  --status-live: #2a7d2a; /* green = healthy/live in BOTH themes */
+  --status-stopped: #6e6759;
+  --danger: #a33333;      /* red = broken/destructive in BOTH themes */
+  /* Sidebar-specific inks: the sidebar is graphite in every theme, so it
+     carries its own ink/muted/line set instead of borrowing the page's. */
+  --sidebar-ink: #f2efe9;
+  --sidebar-muted: #a39d90;
+  --sidebar-line: #262b33;
 
   /* card variants — paper notes: fixed hues light and dark, defined here only
      and never redefined in the dark blocks (pinned). */
@@ -74,93 +100,124 @@
   --red-title: #AA3333; --red-desc: #9c5c5c; --red-outline: #AA3333;
 
   --log-bg: #15120D; --log-ink: #8FE08F;
-  --progress-track: #E7E3D9;
+  --progress-track: #e7e2d6;
 
-  --icon-tile-bg: #ECE8DF;
+  --icon-tile-bg: #ece7db;
   --icon-tile-border: transparent;
 
-  --chip-bg: #ECE8DF; --chip-ink: #201D18; --chip-border: transparent;
+  --chip-bg: #ece7db; --chip-ink: #211d16; --chip-border: transparent;
 
-  --outline-border: #201D18; --outline-width: 1px;
-  --outline-ink: #201D18;   /* outline buttons/labels: text is always readable ink */
+  --outline-border: #211d16; --outline-width: 1px;
+  --outline-ink: #211d16;   /* outline buttons/labels: text is always readable ink */
 
-  --card-radius: 14px;
-  --btn-radius: 9px;
-  --chip-radius: 999px;
+  --radius-card: 16px;
+  --radius-btn: 10px;
+  --radius-pill: 999px;
+
+  /* Focus ring: a high-contrast accent ring with offset — never removed. */
+  --focus-ring: #2c5a9e;
+  --focus-offset: 2px;
 
   /* restrained depth: a whisper on cards, real lift only for elevated
-     surfaces (modal / toast / overlay). Never one shared heavy shadow. */
-  --shadow-sm: 0 1px 2px rgba(32, 29, 24, 0.05);
-  --shadow-md: 0 6px 20px rgba(32, 29, 24, 0.10);
-  --shadow-lg: 0 18px 48px rgba(32, 29, 24, 0.20);
+     surfaces (modal / toast / overlay / drawer). Never one shared heavy shadow. */
+  --shadow-sm: 0 1px 2px rgba(33, 29, 22, 0.06);
+  --shadow-md: 0 6px 20px rgba(33, 29, 22, 0.10);
+  --shadow-lg: 0 18px 48px rgba(33, 29, 22, 0.20);
+
+  /* Motion: precise ease, 160–260ms. All of it collapses under
+     prefers-reduced-motion at the foot of the file. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 160ms;
+  --dur: 200ms;
+  --dur-slow: 260ms;
+
+  --sidebar-w: 260px;
 
   --font-ui: "Archivo", -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "IBM Plex Mono", Menlo, Consolas, monospace;
 }
 
-/* OS prefers-dark, no explicit choice: the same warm palette, deepened. */
+/* OS prefers-dark, no explicit choice: the art-directed-first palette —
+   near-black graphite page, lifted graphite sidebar, surface cards, warm
+   off-white ink, electric cobalt. Kept in lockstep with the explicit dark
+   block below (color_contract_test pins every shared token). */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
-    --paper: #16130F;
-    --surface: #201C16;
-    --ink: #EBE6DD;
-    --muted: #8D8578;
-    --line: #2D2820;
-    --accent: #3F72B8;     /* same blue family, lightness-tuned for dark */
-    --accent-ink: #FFFFFF;
-    --status-live: #58B368;   /* SAME green family, lightness-tuned for dark */
-    --status-stopped: #8D8578;
-    --danger: #DB7575;        /* SAME red family, lightness-tuned for dark */
+    --bg: #0d0f12;
+    --sidebar-bg: #111419;
+    --surface: #15191f;
+    --surface-raised: #1a1f27;
+    --line: #262b33;
+    --ink: #f2efe9;
+    --muted: #9b968c;
+    --accent: #3e63dd;     /* same cobalt family, lightness-tuned for dark */
+    --accent-ink: #ffffff;
+    --status-live: #58b368;   /* SAME green family, lightness-tuned for dark */
+    --status-stopped: #9b968c;
+    --danger: #db7575;        /* SAME red family, lightness-tuned for dark */
+    --sidebar-ink: #f2efe9;
+    --sidebar-muted: #9b968c;
+    --sidebar-line: #22262e;
 
-    --progress-track: #2D2820;
+    --progress-track: #232830;
 
-    --icon-tile-bg: transparent;
-    --icon-tile-border: #2D2820;
+    --icon-tile-bg: #1c222b;
+    --icon-tile-border: #262b33;
 
-    --chip-bg: #2A251C; --chip-ink: #EBE6DD; --chip-border: #2D2820;
+    --chip-bg: #1c222b; --chip-ink: #f2efe9; --chip-border: #262b33;
 
     /* Outline buttons sit ON the surface: their border/text must NOT be the
        hairline color, or they render like dead, disabled controls. */
-    --outline-border: #8D8578; --outline-width: 1px;
-    --outline-ink: #EBE6DD;
+    --outline-border: #98a1ac; --outline-width: 1px;
+    --outline-ink: #f2efe9;
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
-    --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.40);
-    --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.55);
+    --focus-ring: #7c9bff;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.60);
   }
 }
 
 /* Explicit dark override (theme toggle). Kept in lockstep with prefers-dark. */
 [data-theme="dark"] {
   color-scheme: dark;
-  --paper: #16130F;
-  --surface: #201C16;
-  --ink: #EBE6DD;
-  --muted: #8D8578;
-  --line: #2D2820;
-  --accent: #3F72B8;
-  --accent-ink: #FFFFFF;
-  --status-live: #58B368;
-  --status-stopped: #8D8578;
-  --danger: #DB7575;
+  --bg: #0d0f12;
+  --sidebar-bg: #111419;
+  --surface: #15191f;
+  --surface-raised: #1a1f27;
+  --line: #262b33;
+  --ink: #f2efe9;
+  --muted: #9b968c;
+  --accent: #3e63dd;
+  --accent-ink: #ffffff;
+  --status-live: #58b368;
+  --status-stopped: #9b968c;
+  --danger: #db7575;
+  --sidebar-ink: #f2efe9;
+  --sidebar-muted: #9b968c;
+  --sidebar-line: #22262e;
 
-  --progress-track: #2D2820;
+  --progress-track: #232830;
 
-  --icon-tile-bg: transparent;
-  --icon-tile-border: #2D2820;
+  --icon-tile-bg: #1c222b;
+  --icon-tile-border: #262b33;
 
-  --chip-bg: #2A251C; --chip-ink: #EBE6DD; --chip-border: #2D2820;
+  --chip-bg: #1c222b; --chip-ink: #f2efe9; --chip-border: #262b33;
 
-  --outline-border: #8D8578; --outline-width: 1px;
-  --outline-ink: #EBE6DD; /* readable ink for outline buttons, not the hairline gray */
+  --outline-border: #98a1ac; --outline-width: 1px;
+  --outline-ink: #f2efe9; /* readable ink for outline buttons, not the hairline gray */
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
-  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.40);
-  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.55);
+  --focus-ring: #7c9bff;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.60);
 }
 
-/* Explicit light override (wins over prefers-dark). */
+/* Explicit light override (wins over prefers-dark): the light ramp above is
+   the default, so this only re-asserts the color scheme. */
 [data-theme="light"] {
   color-scheme: light;
 }
@@ -170,11 +227,11 @@
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
-  background: var(--paper);
+  background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -188,16 +245,25 @@ a { color: inherit; }
 
 /* A clear, consistent focus ring for keyboard users — never removed. */
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
   border-radius: 4px;
 }
+
+/* Graphite surfaces (the sidebar — dark in every theme — and the floating
+   pill) wear the bright cobalt ring instead: the light ramp's --focus-ring
+   measures only 2.62:1 on graphite, under the 3:1 non-text minimum, while
+   --accent-bright is tuned for these surfaces (6.83:1 and 7.02:1 on the
+   light/dark graphite). Same ring geometry, recolored where the surface
+   demands it — the base ring is never removed. */
+.sidebar :focus-visible,
+.homebase-pill:focus-visible { outline-color: var(--accent-bright); }
 
 .sprite { display: none; }
 .icon { width: 20px; height: 20px; display: block; }
 .icon-tile {
   width: 38px; height: 38px;
-  border-radius: 10px;
+  border-radius: var(--radius-btn);
   background: var(--icon-tile-bg);
   border: 1px solid var(--icon-tile-border);
   display: flex; align-items: center; justify-content: center;
@@ -206,49 +272,335 @@ a { color: inherit; }
 }
 .icon-tile.is-danger { color: var(--red-outline); }
 
-/* -------------------------------- topbar ------------------------------- */
+/* ------------------------------- shell layout ---------------------------- */
+.app-shell { min-height: 100vh; }
+
+/* The sidebar: fixed graphite chrome on desktop; the SAME element becomes
+   the off-canvas drawer below 900px (and in the assistant route). One DOM,
+   two jobs — a duplicate mobile sidebar is a contract violation (pinned). */
+.sidebar {
+  position: fixed; top: 0; left: 0; bottom: 0;
+  width: var(--sidebar-w);
+  display: flex; flex-direction: column;
+  background: var(--sidebar-bg);
+  color: var(--sidebar-ink);
+  border-right: 1px solid var(--sidebar-line);
+  padding: 16px 14px 14px;
+  overflow-y: auto;
+  z-index: 50;
+}
+
+/* Brand: the ◆ mark is inline (aria-hidden in the markup), so the link's
+   accessible name is the word "Homebase" alone. */
+.wordmark {
+  display: inline-flex; align-items: center; gap: 9px;
+  font-weight: 800; font-size: 17px; letter-spacing: -0.02em;
+  color: var(--sidebar-ink); text-decoration: none;
+  padding: 8px 10px;
+  border-radius: var(--radius-btn);
+  transition: background-color var(--dur) var(--ease);
+}
+.wordmark:hover { background: rgba(255, 255, 255, 0.06); }
+.wordmark-mark { color: var(--accent-bright); font-size: 14px; line-height: 1; }
+
+/* Primary nav as quiet pills; the active one carries the ink, the weight,
+   a soft cobalt tint, and a left indicator — the current page, marked. */
+.sidebar-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 20px; }
+.nav-link {
+  display: flex; align-items: center;
+  padding: 9px 12px;
+  border-radius: var(--radius-btn);
+  font-size: 14px; font-weight: 500;
+  color: var(--sidebar-muted); text-decoration: none;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.nav-link:hover { color: var(--sidebar-ink); background: rgba(255, 255, 255, 0.05); }
+.nav-link.is-active {
+  color: var(--sidebar-ink); font-weight: 600;
+  background: rgba(124, 155, 255, 0.14);
+  box-shadow: inset 2px 0 0 var(--accent-bright);
+}
+
+/* Contextual slot: the current sandbox while inside #/s/… (hidden and
+   empty everywhere else — shell.js owns the slot). */
+.sidebar-context {
+  margin-top: 20px;
+  padding: 10px 12px;
+  border: 1px solid var(--sidebar-line);
+  border-radius: var(--radius-btn);
+  background: rgba(255, 255, 255, 0.03);
+}
+.sidebar-context-label {
+  display: block;
+  font-size: 11px; font-weight: 600;
+  letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--sidebar-muted);
+  margin-bottom: 4px;
+}
+.sidebar-context-link {
+  color: var(--sidebar-ink); font-size: 13px; font-weight: 600;
+  text-decoration: none; word-break: break-all;
+}
+.sidebar-context-link:hover { text-decoration: underline; }
+
+/* Sidebar footer: the quiet status digest + account area + the single
+   theme toggle. The toggle borrows the sidebar ink set, not the page's. */
+.sidebar-footer {
+  margin-top: auto;
+  display: flex; align-items: center; gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--sidebar-line);
+}
+.sidebar-footer .status {
+  flex: 1; min-width: 0;
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--sidebar-muted);
+}
+.sidebar .icon-btn {
+  color: var(--sidebar-ink);
+  border-color: var(--sidebar-line);
+}
+.sidebar .icon-btn:hover { background: rgba(255, 255, 255, 0.06); border-color: var(--sidebar-muted); }
+
+/* The offset main column. */
+.app-main {
+  margin-left: var(--sidebar-w);
+  min-height: 100vh;
+  display: flex; flex-direction: column;
+}
+
+/* Topbar: compact sticky strip — mobile menu, contextual title, the
+   command-palette trigger (pill with kbd hint), the one primary action. */
 .topbar {
-  display: flex; align-items: center; gap: 14px;
-  padding: 12px 20px;
-  background: var(--surface);
+  position: sticky; top: 0; z-index: 30;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 20px;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
-.wordmark { font-weight: 800; font-size: 16px; letter-spacing: -0.02em; }
-a.wordmark { text-decoration: none; color: inherit; }
-.topbar .status {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; color: var(--muted);
+/* The drawer toggle is a phone affordance: hidden on desktop. Scoped with
+   .topbar so it outranks .icon-btn's display:inline-flex below — same
+   specificity, and source order would otherwise win for the wrong reason. */
+.topbar .sidebar-toggle { display: none; }
+.context-title {
+  font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
+  color: var(--ink);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-/* The two destinations (Sandboxes / Settings) as a quiet text nav; the
-   active one carries the ink + weight, marking the current page. */
-.topnav { display: flex; align-items: center; gap: 2px; }
-.nav-link {
-  font-size: 13px; font-weight: 500; color: var(--muted); text-decoration: none;
-  padding: 6px 10px; border-radius: 8px;
-  transition: color 0.15s ease, background-color 0.15s ease;
+.command-trigger {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 7px 12px;
+  font: inherit; font-size: 13px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              background-color var(--dur) var(--ease);
 }
-.nav-link:hover { color: var(--ink); background: var(--paper); }
-.nav-link.is-active { color: var(--ink); font-weight: 600; }
-.icon-btn {
-  background: transparent; border: 1px solid var(--line);
-  border-radius: var(--btn-radius);
-  padding: 7px; cursor: pointer; color: var(--ink);
-  display: inline-flex; align-items: center; justify-content: center;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+.command-trigger:hover { color: var(--ink); border-color: var(--outline-border); }
+.command-icon { width: 15px; height: 15px; }
+.command-kbd {
+  font-family: var(--font-ui); font-size: 11px; font-weight: 600;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px 6px;
 }
-.icon-btn:hover { background: var(--paper); border-color: var(--muted); }
 
-main { padding: 24px 20px 40px; max-width: 1000px; margin: 0 auto; }
+main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20px 40px; }
 /* The footer honesty line (spec §Auth): muted, small, below the view —
-   never an accent color. */
+   never an accent color. Hidden in the assistant route (full-viewport
+   iframe stage). */
 .footer-note { font-size: 12px; color: var(--muted); text-align: center; padding: 16px 20px 12px; }
+
+/* ------------------------------ drawer backdrop --------------------------- */
+/* Covers the content (and, in the assistant route, the iframe) while the
+   drawer is open, so a click can never reach what is behind. The hidden
+   attribute is the source of truth (shell.js toggles it). */
+.drawer-backdrop {
+  position: fixed; inset: 0; z-index: 45;
+  background: rgba(8, 10, 14, 0.55);
+  border: 0; margin: 0; padding: 0;
+  cursor: default;
+  -webkit-tap-highlight-color: transparent;
+  animation: drawer-fade var(--dur) var(--ease);
+}
+.drawer-backdrop[hidden] { display: none; }
+@keyframes drawer-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ------------------------- assistant route hooks (3.2) ------------------- */
+/* data-shell="assistant" (set by shell.js for #/s/<id>/assistant): topbar
+   and footer out, the view becomes a full-viewport stage, the sidebar hides
+   as an overlay drawer (opened by the Homebase pill) above the frame.
+   Z-order checklist: assistant frame (1) < loading veil (2) < drawer
+   backdrop (45, covers the iframe so clicks cannot reach the agent) <
+   Homebase pill (46, clickable only while the drawer is closed — hidden
+   while the open drawer covers it) < drawer sidebar (50). */
+.app-shell[data-shell="assistant"] .topbar { display: none; }
+.app-shell[data-shell="assistant"] .footer-note { display: none; }
+.app-shell[data-shell="assistant"] .app-main { margin-left: 0; }
+.app-shell[data-shell="assistant"] main {
+  position: relative;
+  max-width: none;
+  padding: 0;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden; /* the stage fills the viewport; the assistant UI owns its own scrolling */
+}
+.app-shell[data-shell="assistant"] .sidebar {
+  transform: translateX(-100%);
+  visibility: hidden;
+  box-shadow: var(--shadow-lg);
+  transition: transform var(--dur-slow) var(--ease), visibility var(--dur-slow);
+}
+.app-shell[data-shell="assistant"].drawer-open .sidebar {
+  transform: translateX(0);
+  visibility: visible;
+}
+
+/* The floating Homebase pill (rendered by assistant.js in Task 3.2): safe-
+   area aware, top-left, graphite chip. Its base lives here so 3.2 only
+   renders the button. */
+.homebase-pill {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  z-index: 46;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px;
+  font: inherit; font-size: 13px; font-weight: 600;
+  color: var(--sidebar-ink);
+  background: var(--sidebar-bg);
+  border: 1px solid var(--sidebar-line);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+  /* Phone safety (Task 3.5): the pill can never overflow the viewport —
+     the max-width reserves the safe-area insets, and the label clips
+     instead of pushing the chip sideways (the word is short; this is a
+     guard for long accessible names and large font scaling). */
+  max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  overflow: hidden;
+  white-space: nowrap;
+}
+.homebase-pill:hover { border-color: var(--accent-bright); }
+.homebase-pill .wordmark-mark { font-size: 13px; }
+/* The assistant iframe fills the stage; the frame itself is styled by the
+   agent UI, never by us (no DOM crossing — air-gap rule). */
+.assistant-frame {
+  display: block;
+  width: 100%; height: 100%;
+  border: 0;
+  background: var(--surface);
+}
+
+/* The full-viewport stage the route renders into (Task 3.2): the frame and
+   its veil are absolutely positioned children; the honest state card
+   centers in the same box. The stage never scrolls — the assistant UI
+   owns its own scrolling.
+
+   The stage is ABSOLUTELY positioned (inset:0) inside the position:relative
+   main, NOT height:100%. main is a flex item (flex:1 => flex-basis:0%) whose
+   100vh height is NOT a definite containing-block height for a child's
+   percentage, so a height:100% stage collapses to 0 (its only children are
+   out-of-flow) and the framed agent would render 0px tall. inset:0 fills
+   main exactly and keeps the frame/veil geometry identical. */
+.assistant-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+/* The frame fills the stage (z-index 1: above nothing shell-owned, below
+   the backdrop — the checklist above). */
+.assistant-stage .assistant-frame {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  border: 0;
+  background: var(--surface);
+  z-index: 1;
+}
+/* The loading veil covers the frame until its first load event (removed
+   by assistant.js then); above the frame (1), below everything
+   shell-owned. */
+.assistant-veil {
+  position: absolute; inset: 0;
+  z-index: 2;
+  display: grid; place-items: center;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 14px;
+}
+/* The honest non-iframe states (missing / stopped / no port): one
+   centered card, no frame at all. */
+.assistant-state {
+  height: 100%;
+  display: grid; place-items: center;
+  padding: 24px;
+}
+.assistant-state-card { width: 100%; max-width: 440px; }
+.assistant-state-card h1 { margin-bottom: 10px; }
+.assistant-state-card .assistant-state-reason { color: var(--muted); margin-bottom: 16px; }
+.assistant-state-card .btn { display: inline-flex; }
+/* While the drawer is open it covers the pill anyway (sidebar 50 > pill
+   46) — hide it so nothing peeks out from under the drawer edge and no
+   tap can reach it through the backdrop. */
+.app-shell[data-shell="assistant"].drawer-open .homebase-pill {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* ------------------------------- guest chrome ---------------------------- */
+/* data-authed="false" (sign-in / first-run / 401 / unreachable): the ONLY
+   chrome is the brand + theme toggle — a compact graphite strip. Nav,
+   context, status, account, the whole topbar, and every auth-aware action
+   are hidden, not merely inert: a signed-out visitor has no sandboxes to
+   navigate to and cannot create one, so showing them would be a fake
+   affordance (spec decision). Keyed on the #app ID (not .app-shell class)
+   so these rules outrank every drawer/assistant CLASS rule regardless of
+   source order — the 899px drawer block below sits later in the file at
+   equal class specificity, and a comment alone would not keep a guest out
+   of off-canvas states. shell.js additionally refuses to open the drawer
+   for guests, so .drawer-open never rides a guest strip. */
+#app[data-authed="false"] .sidebar {
+  position: static;
+  width: auto;
+  height: auto;
+  flex-direction: row;
+  align-items: center;
+  border-right: 0;
+  border-bottom: 1px solid var(--sidebar-line);
+  padding: 10px 16px;
+  overflow: visible;
+  transform: none;
+  visibility: visible;
+  box-shadow: none;
+  transition: none;
+  z-index: auto;
+}
+#app[data-authed="false"] .sidebar-footer {
+  margin-top: 0; margin-left: auto;
+  padding-top: 0; border-top: 0;
+}
+#app[data-authed="false"] #sidebar-nav,
+#app[data-authed="false"] #sidebar-context,
+#app[data-authed="false"] #server-status,
+#app[data-authed="false"] #sidebar-account,
+#app[data-authed="false"] #sidebar-toggle,
+#app[data-authed="false"] #topbar,
+#app[data-authed="false"] #new-sandbox { display: none; }
+#app[data-authed="false"] .app-main { margin-left: 0; }
 
 /* -------------------------------- cards -------------------------------- */
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--card-radius);
+  border-radius: var(--radius-card);
   padding: 18px;
   box-shadow: var(--shadow-sm);
 }
@@ -284,14 +636,17 @@ main { padding: 24px 20px 40px; max-width: 1000px; margin: 0 auto; }
 .btn {
   font: inherit; font-size: 13px; font-weight: 600;
   padding: 9px 14px;
-  border-radius: var(--btn-radius);
+  border-radius: var(--radius-btn);
   border: 1px solid transparent;
   background: transparent; color: var(--ink);
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease,
-              color 0.15s ease, filter 0.15s ease;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              color var(--dur) var(--ease), filter var(--dur) var(--ease),
+              transform var(--dur) var(--ease);
 }
 .btn:disabled { opacity: 0.5; cursor: default; }
+/* Press feedback: every button answers a click with a hair of travel. */
+.btn:active:not(:disabled) { transform: translateY(1px); }
 /* The single filled accent action (view rule: at most one per screen, plus
    the persistent topbar primary). */
 .btn-primary { background: var(--accent); color: var(--accent-ink); }
@@ -301,10 +656,19 @@ main { padding: 24px 20px 40px; max-width: 1000px; margin: 0 auto; }
   border: var(--outline-width) solid var(--outline-border);
   color: var(--outline-ink); background: transparent;
 }
-.btn-outline:hover:not(:disabled) { background: var(--paper); }
+.btn-outline:hover:not(:disabled) { background: var(--surface-raised); }
 .btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
 .btn-danger-outline:hover:not(:disabled) { background: var(--red-bg); }
 a.btn { text-decoration: none; display: inline-block; text-align: center; }
+
+.icon-btn {
+  background: transparent; border: 1px solid var(--line);
+  border-radius: var(--radius-btn);
+  padding: 7px; cursor: pointer; color: var(--ink);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.icon-btn:hover { background: var(--surface-raised); border-color: var(--muted); }
 
 /* Quiet chip: tags, status pills, and secondary header affordances. */
 .chip {
@@ -313,9 +677,9 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
   border: 1px solid var(--chip-border);
   font-weight: 600; font-size: 12px;
   padding: 7px 14px;
-  border-radius: var(--chip-radius);
+  border-radius: var(--radius-pill);
   text-decoration: none;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 a.chip:hover { border-color: var(--muted); }
 
@@ -334,30 +698,31 @@ a.chip:hover { border-color: var(--muted); }
 .log-block {
   background: var(--log-bg); color: var(--log-ink);
   font-family: var(--font-mono); font-size: 12px;
-  border-radius: 8px; padding: 12px;
+  border-radius: 12px; padding: 14px;
   white-space: pre-wrap; word-break: break-word;
 }
 
 /* ------------------------------- progress ------------------------------ */
-.progress { height: 8px; border-radius: 999px; background: var(--progress-track); overflow: hidden; }
-.progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.3s ease; }
+.progress { height: 8px; border-radius: var(--radius-pill); background: var(--progress-track); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: var(--radius-pill); background: var(--accent); transition: width var(--dur) var(--ease); }
 
 /* -------------------------------- modal -------------------------------- */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 40;
-  background: rgba(20, 17, 12, 0.55);
-  backdrop-filter: blur(2px);
+  background: rgba(10, 12, 16, 0.55);
   display: flex; align-items: center; justify-content: center;
   padding: 16px;
 }
 .modal {
-  background: var(--surface);
+  background: var(--surface-raised);
   border: 1px solid var(--line);
-  border-radius: var(--card-radius);
-  padding: 20px;
+  border-radius: var(--radius-card);
+  padding: 22px;
   max-width: 420px; width: 100%;
   box-shadow: var(--shadow-lg);
 }
+/* Heading rhythm: the dialog title breathes before the body. */
+.modal .card-title { margin: 0 0 12px; }
 .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 
 /* ------------------------------- overlay -------------------------------- */
@@ -368,23 +733,22 @@ a.chip:hover { border-color: var(--muted); }
    internally so a tall step never overflows the viewport. */
 .overlay-backdrop {
   position: fixed; inset: 0; z-index: 60;
-  background: rgba(20, 17, 12, 0.5);
-  backdrop-filter: blur(3px);
+  background: rgba(10, 12, 16, 0.5);
   display: flex; align-items: center; justify-content: center;
   padding: 24px;
-  animation: overlay-fade 0.22s ease;
+  animation: overlay-fade 0.22s var(--ease);
 }
 .overlay-sheet {
-  background: var(--surface);
+  background: var(--surface-raised);
   border: 1px solid var(--line);
-  border-radius: var(--card-radius);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-lg);
   width: 100%;
   max-width: 560px;
   max-height: calc(100vh - 48px);
   overflow-y: auto;
   padding: 24px;
-  animation: overlay-rise 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: overlay-rise 0.26s var(--ease);
 }
 .overlay-sheet:focus { outline: none; }
 @keyframes overlay-fade { from { opacity: 0; } to { opacity: 1; } }
@@ -393,12 +757,85 @@ a.chip:hover { border-color: var(--muted); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+/* ------------------------------ command palette --------------------------- */
+/* Task 3.4 (js/command.js builds the DOM once, hidden). Z-order: above
+   every other layer — modal backdrop (40), drawer backdrop (45), drawer
+   sidebar (50), toast (50), create overlay (60) — the palette is the one
+   dialog that owns the screen while it is open. Tokens only; the entrance
+   collapses under prefers-reduced-motion at the foot of the file. */
+.palette-backdrop {
+  position: fixed; inset: 0; z-index: 70;
+  background: rgba(10, 12, 16, 0.55);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 12vh 16px 16px;
+}
+.palette-backdrop[hidden] { display: none; }
+.command-palette {
+  width: 100%;
+  max-width: 560px;
+  max-height: min(70vh, 560px);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-lg);
+  animation: palette-in 0.16s var(--ease);
+}
+@keyframes palette-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.palette-search {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.palette-search-icon { color: var(--muted); flex: none; width: 16px; height: 16px; }
+/* The input's own outline is suppressed inside the dialog (the global
+   :focus-visible ring would double up against the row); the search row
+   paints the accent line instead, so keyboard focus is never invisible. */
+.palette-search:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
+/* Scoped under .palette-search: the global input[type="text"] form rule
+   outranks a bare class on specificity (attribute selectors count), and
+   the palette field is deliberately borderless on the dialog surface. */
+.palette-search .palette-input {
+  flex: 1; min-width: 0;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  font: inherit; font-size: 15px;
+  padding: 4px 0;
+}
+.palette-search .palette-input:focus { outline: none; }
+.palette-search .palette-input::placeholder { color: var(--muted); }
+.palette-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
+.palette-group { padding: 4px 0; }
+.palette-group-label {
+  padding: 8px 10px 4px;
+  font-size: 11px; font-weight: 600;
+  letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--muted);
+}
+.palette-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 10px;
+  border-radius: var(--radius-btn);
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+/* The active option rides the pinned accent pair (WCAG AA in both ramps,
+   color_contract_test). */
+.palette-option.is-active { background: var(--accent); color: var(--accent-ink); }
+.palette-empty { margin: 0; padding: 18px 12px; color: var(--muted); font-size: 14px; }
+
 /* -------------------------------- toast -------------------------------- */
 .toast {
   position: fixed; left: 20px; bottom: 20px; z-index: 50;
-  background: var(--surface);
+  background: var(--surface-raised);
   border: 1px solid var(--line);
-  border-radius: var(--btn-radius);
+  border-radius: var(--radius-btn);
   padding: 12px 14px; font-size: 13px;
   box-shadow: var(--shadow-md);
 }
@@ -407,7 +844,7 @@ a.chip:hover { border-color: var(--muted); }
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--card-radius);
+  border-radius: var(--radius-card);
   padding: 28px;
   max-width: 420px;
   margin: 64px auto;
@@ -423,7 +860,7 @@ a.chip:hover { border-color: var(--muted); }
 .notice-fixed {
   white-space: pre-wrap; word-break: break-word;
   background: var(--surface); color: var(--ink);
-  border: 1px solid rgba(127, 127, 127, 0.25); border-radius: 8px;
+  border: 1px solid rgba(127, 127, 127, 0.25); border-radius: var(--radius-btn);
   padding: 12px; font-size: 13px;
   max-height: 260px; overflow: auto;
 }
@@ -433,10 +870,12 @@ input[type="password"], input[type="text"], select {
   font: inherit; width: 100%;
   padding: 10px 12px;
   background: var(--surface); color: var(--ink);
-  border: 1px solid var(--line); border-radius: var(--btn-radius);
-  transition: border-color 0.15s ease;
+  border: 1px solid var(--line); border-radius: var(--radius-btn);
+  transition: border-color var(--dur) var(--ease);
 }
 input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); }
+/* Subtle hover acknowledgement on form controls (focus ring stays global). */
+input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 .actions { display: flex; gap: 8px; margin-top: 6px; }
 .error-line { color: var(--danger); font-size: 13px; margin-top: 10px; }
 
@@ -449,7 +888,7 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 
 /* Card grid (dashboard) and the card-row anatomy: .card-row-body is the body
    of every management card on the sandbox and Settings pages. */
-.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .card-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .card-row:last-of-type { border-bottom: 0; }
 .card-row-body { display: flex; flex-direction: column; gap: 2px; flex: 1; }
@@ -458,35 +897,106 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 /* Welcoming home: refined sandbox cards, an honest empty state, and the
    dashed "new" tile. Status reads as a colour dot plus clean type — no
    mono meta line. */
-.page-title { margin: 0 0 20px; }
-.card-dash { display: flex; flex-direction: column; gap: 10px; }
+.page-title {
+  font-size: 32px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15;
+  margin: 0 0 24px;
+}
+/* The page's one deliberate typographic device: a short cobalt signature
+   rule under the heading (Task 3.3) — no copy, no gradient. */
+.page-title::after {
+  content: "";
+  display: block;
+  width: 40px; height: 3px;
+  margin-top: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+/* The empty-state sentence reads as ink at body size; the guidance hint
+   below it stays the quiet panel-note. */
+.empty-note { font-size: 15px; color: var(--ink); margin: 0 0 6px; }
+.card-dash {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 20px;
+  min-height: 176px;
+  min-width: 0; /* long sandbox names wrap instead of forcing page scroll */
+  border-radius: var(--radius-card);
+  position: relative;
+}
 .card-dash .card-title { margin: 0; }
-/* Status: filled green dot running, hollow muted dot stopped, clean type. */
+/* The one hover-lift surface: dashboard cards breathe up a hair on hover —
+   motion that clarifies "this is a surface you can act on", never decor.
+   Collapsed under prefers-reduced-motion at the foot of the file. */
+.card-dash {
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.card-dash:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+/* Running state cue: a 2px healthy-green edge inset at the card top — the
+   status token (green in every theme), never an ad-hoc colour. */
+.card-dash.is-running { box-shadow: inset 0 2px 0 var(--status-live), var(--shadow-sm); }
+.card-dash.is-running:hover { box-shadow: inset 0 2px 0 var(--status-live), var(--shadow-md); }
+/* Staggered entrance: very subtle (20ms per card, under the 30ms budget),
+   entrance-only, and gone under prefers-reduced-motion. */
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.grid > .card { animation: card-in var(--dur-slow) var(--ease) backwards; }
+.grid > .card:nth-child(1) { animation-delay: 0ms; }
+.grid > .card:nth-child(2) { animation-delay: 20ms; }
+.grid > .card:nth-child(3) { animation-delay: 40ms; }
+.grid > .card:nth-child(4) { animation-delay: 60ms; }
+.grid > .card:nth-child(5) { animation-delay: 80ms; }
+.grid > .card:nth-child(6) { animation-delay: 100ms; }
+.grid > .card:nth-child(7) { animation-delay: 120ms; }
+.grid > .card:nth-child(n+8) { animation-delay: 140ms; }
+/* Status: filled green dot running, hollow muted dot stopped, clean type —
+   quieted into a small hairline pill so it reads as metadata, not a badge. */
 .dash-meta {
+  align-self: flex-start;
   display: flex; align-items: center; gap: 7px;
-  font-size: 13px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  font-size: 12px;
   color: var(--status-stopped);
 }
+.dash-meta .status-dot { width: 8px; height: 8px; }
 .dash-meta.is-running { color: var(--status-live); }
-/* Live job chip: household word + the job's latest step (SSE-fed). */
+/* Live job chip: household word + the job's latest step (SSE-fed). Muted
+   and plain — it never competes with the status pill. */
 .dash-job { font-size: 12px; color: var(--muted); }
-.btn-open { width: 100%; margin-top: auto; padding: 12px; font-size: 14px; }
+/* The card's one filled action: oversized, full-width, pinned to the card
+   floor, with a real press. */
+.btn-open {
+  width: 100%; margin-top: auto; padding: 12px 16px;
+  font-size: 14px; letter-spacing: 0.005em;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              color var(--dur) var(--ease), filter var(--dur) var(--ease),
+              transform var(--dur) var(--ease);
+}
+.btn-open:active:not(:disabled) { transform: translateY(1px); }
+/* The ghost tile: a dashed empty slot at card scale, inviting the create
+   wizard. Hover lights the border cobalt; press pushes it down a hair. */
 .dash-ghost {
-  border-style: dashed;
+  border: 1.5px dashed var(--line);
   align-items: center; justify-content: center;
   color: var(--muted); text-decoration: none;
+  background: transparent;
   font-family: inherit; font-weight: 600; font-size: 13px;
   cursor: pointer;
-  min-height: 120px;
-  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  min-height: 176px;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background-color var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
-.dash-ghost:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+.dash-ghost:hover { border-color: var(--accent); color: var(--ink); background: var(--surface-raised); }
+.dash-ghost:active { transform: translateY(1px); }
 /* Server-wide jobs (build/pull): honest strip explaining why start/stop would
    be refused while one runs. */
 .job-strip {
   border: 1px solid var(--line);
+  border-left: 3px solid var(--accent); /* quiet cobalt activity edge: progress = active */
   background: var(--surface);
-  border-radius: var(--card-radius);
+  border-radius: var(--radius-card);
   padding: 12px 14px;
   margin-bottom: 12px;
   font-size: 13px;
@@ -495,8 +1005,14 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 .job-strip p { margin: 0; }
 .job-strip p + p { margin-top: 4px; }
 /* Dashboard card names are the sandbox-page entry: name + chevron as a quiet
-   link, buttons unaffected. */
-.dash-name { color: inherit; text-decoration: none; }
+   link, buttons unaffected. Display scale, tight tracking. */
+.dash-name {
+  color: inherit; text-decoration: none;
+  display: inline-flex; align-items: center; gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 17px; font-weight: 600; letter-spacing: -0.015em;
+}
 .dash-name:hover { text-decoration: underline; }
 
 /* ------------------------------- wizard -------------------------------- */
@@ -508,9 +1024,9 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 .wiz-tiles-col { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
 .wiz-tile {
   flex: 1; display: block;
-  border: 1px solid var(--line); border-radius: var(--btn-radius);
+  border: 1px solid var(--line); border-radius: var(--radius-btn);
   padding: 12px; cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
 .wiz-tile:hover { border-color: var(--muted); }
 .wiz-tile.is-selected { border: 2px solid var(--accent); padding: 11px; background: var(--surface); }
@@ -522,7 +1038,7 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .chip-item {
   display: inline-flex; align-items: center; gap: 6px;
-  border: 1px solid var(--line); border-radius: var(--chip-radius);
+  border: 1px solid var(--line); border-radius: var(--radius-pill);
   background: var(--surface); color: var(--ink);
   font-size: 12px; padding: 5px 12px;
 }
@@ -533,21 +1049,21 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 .chip-x:hover { color: var(--ink); }
 .addon-row {
   display: flex; align-items: center; gap: 12px;
-  border: 1px solid var(--line); border-radius: var(--card-radius);
+  border: 1px solid var(--line); border-radius: var(--radius-card);
   padding: 14px; margin-top: 12px;
 }
 .addon-body { flex: 1; }
 .pill {
   font: inherit; font-size: 12px; font-weight: 600; color: var(--ink);
   background: transparent; border: 1px solid var(--outline-border);
-  border-radius: 999px; padding: 5px 14px; cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  border-radius: var(--radius-pill); padding: 5px 14px; cursor: pointer;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
-.pill:hover { background: var(--paper); }
+.pill:hover { background: var(--surface-raised); }
 .addon-picker { margin-top: 10px; }
 .img-list {
   display: flex; flex-direction: column; gap: 4px;
-  border: 1px solid var(--line); border-radius: 8px;
+  border: 1px solid var(--line); border-radius: var(--radius-btn);
   padding: 8px; max-height: 200px; overflow-y: auto;
 }
 .img-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
@@ -565,16 +1081,38 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 /* -------------------------- sandbox page ---------------------- */
 /* Header row: back · name · status; the one filled accent (Open assistant)
    rides the right edge, running only. */
+/* Hero band: the sandbox's identity as one surface card — back, name,
+   status pill — with the actions riding the right edge (wrapping on phones
+   so the CTA stays thumb-friendly). */
 .sb-head {
-  display: flex; align-items: center; gap: 10px;
-  padding-bottom: 12px; border-bottom: 1px solid var(--line);
-  margin-bottom: 16px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+  min-width: 0; /* the hero band shrinks with the column; names wrap, not scroll */
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 20px;
 }
-.back-link { color: var(--muted); text-decoration: none; font-size: 16px; }
-.back-link:hover { color: var(--ink); }
-.sb-name { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+/* The back arrow is a quiet square icon control, not a floating glyph. */
+.back-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-btn);
+  background: var(--bg);
+  color: var(--ink);
+  text-decoration: none; font-size: 16px;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.back-link:hover { border-color: var(--muted); background: var(--surface-raised); }
+.sb-name { font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.025em; min-width: 0; overflow-wrap: anywhere; }
 .sb-status {
   display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
   font-size: 12px; font-weight: 600; color: var(--status-stopped);
 }
 .sb-status.is-running { color: var(--status-live); }
@@ -586,11 +1124,12 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 /* The destructive trio, pulled apart from the everyday cards so a reset or a
    delete is never an accident: real space, a hairline, then the amber/red. */
 .mgmt-danger {
-  margin-top: 30px;
-  padding-top: 26px;
+  margin-top: 32px;
+  padding-top: 28px;
   border-top: 1px solid var(--line);
 }
-.mgmt-card { display: flex; align-items: center; gap: 14px; }
+.mgmt-card { display: flex; align-items: center; gap: 14px; padding: 16px 18px; }
+.mgmt-card .icon-tile { width: 40px; height: 40px; border-radius: 12px; }
 /* Revealed password value: mono, and it only exists in an explicitly revealed
    card (views re-render it back to dots; never cached in state). */
 .mono-value { font-family: var(--font-mono); font-size: 13px; word-break: break-all; }
@@ -621,12 +1160,15 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 }
 .crumb-btn:hover { color: var(--ink); }
 .crumb-current { color: var(--ink); }
-.files-toolbar { display: flex; gap: 8px; align-items: center; margin: 12px 0; }
+.files-toolbar { display: flex; gap: 10px; align-items: center; margin: 14px 0; }
 .file-row {
   display: flex; align-items: center; gap: 12px;
-  padding: 10px 0; border-bottom: 1px solid var(--line);
+  padding: 12px 6px; border-bottom: 1px solid var(--line);
+  transition: background-color var(--dur) var(--ease);
 }
 .file-row:last-of-type { border-bottom: 0; }
+/* Subtle row affordance: a raised surface under the pointer. */
+.file-row:hover { background: var(--surface-raised); border-radius: var(--radius-btn); }
 .file-name { flex: 1; font-size: 14px; word-break: break-all; }
 /* Directory names are buttons (the folder is view state, not a hash route). */
 .name-btn {
@@ -645,32 +1187,33 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 /* --------------------- logs sub-page -------------------- */
 /* Tabs ride the outline treatment; the active tab is a neutral filled chip,
    not an accent. */
-.log-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0 4px; }
+.log-tabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 4px; }
 .log-tab {
   border: var(--outline-width) solid var(--outline-border); background: transparent;
-  color: var(--outline-ink); border-radius: var(--btn-radius);
-  padding: 5px 12px; font-size: 12px; cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  color: var(--outline-ink); border-radius: var(--radius-btn);
+  padding: 6px 14px; font-size: 12px; cursor: pointer;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
-.log-tab:hover { background: var(--paper); }
-.log-tab.is-active { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.log-tab:hover { background: var(--surface-raised); }
+.log-tab.is-active { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 /* Raw server name above the block: support parity, quietly muted. */
 .log-caption { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
 /* The tail block reuses .log-block (mono, dark); it scrolls internally so the
    page stays scannable. */
-.log-block.logs-tail { max-height: 420px; overflow-y: auto; margin-top: 4px; }
+.log-block.logs-tail { max-height: 460px; overflow-y: auto; margin-top: 4px; }
 /* Right-aligned head affordances on sub-page headers (sibling link, Refresh). */
 .sb-side { margin-left: auto; }
 
 /* --------------------- settings page ----------------- */
-/* The page header line (the topbar already carries the quiet status), then
-   the same .mgmt card stack the sandbox page uses. Tokens only. */
+/* The page header line (the sidebar footer already carries the quiet
+   status), then the same .mgmt card stack the sandbox page uses. Tokens
+   only. */
 .srv-head {
   display: flex; align-items: center; gap: 10px;
   padding-bottom: 12px; border-bottom: 1px solid var(--line);
   margin-bottom: 16px;
 }
-.srv-title { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+.srv-title { font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.02em; }
 /* The health card's green verdict. */
 .card-desc.is-ok { color: var(--status-live); }
 .card-desc.is-bad { color: var(--danger); }
@@ -698,24 +1241,43 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
 .srv-job-log { max-height: 200px; overflow-y: auto; margin-top: 6px; }
 
 /* ------------------------------ responsive -------------------------------- */
-/* Phone is in scope (spec): the panel is used on the LAN from a phone. Below
-   ~640px the topbar splits into two rows (brand + actions, then nav + status)
-   so the primary action stays reachable; the dashboard and management stacks
-   go single-column; wizard tiles and inline rows stack; the create overlay
-   goes near-fullscreen; and touch targets grow. Nothing relies on hover. */
-@media (max-width: 640px) {
-  .topbar { flex-wrap: wrap; row-gap: 6px; padding: 10px 16px; }
-  .wordmark { order: 1; }
-  .topbar-actions { order: 2; margin-left: auto; }
-  .topnav { order: 3; }
-  .topbar .status { order: 4; }
-
+/* Phone is in scope (spec): the panel is used on the LAN from a phone.
+   Below 900px the sidebar leaves the layout: it slides in as an off-canvas
+   drawer behind the topbar menu button, the command trigger collapses to
+   its icon (the label stays in the DOM and on the accessible name, and
+   only the TRIGGER's kbd chip hides — the palette's Esc chip stays
+   visible), and the main column takes the full width. Below 640px the grids go
+   single-column, the wizard tiles stack, the create overlay goes
+   near-fullscreen, and touch targets grow. Nothing relies on hover; no
+   horizontal overflow at 390px. */
+@media (max-width: 899px) {
+  .sidebar {
+    width: min(320px, 86vw);
+    transform: translateX(-100%);
+    visibility: hidden;
+    box-shadow: var(--shadow-lg);
+    transition: transform var(--dur-slow) var(--ease), visibility var(--dur-slow);
+  }
+  .app-shell.drawer-open .sidebar { transform: translateX(0); visibility: visible; }
+  .app-main { margin-left: 0; }
+  .topbar .sidebar-toggle { display: inline-flex; }
+  .topbar { padding: 10px 14px; gap: 8px; }
+  .command-trigger { padding: 7px 9px; }
+  /* Only the trigger's own label/kbd hide: the palette's Esc chip shares
+     the .command-kbd class, so an unscoped rule would kill the visible
+     Escape hint inside the open dialog on phones (Task 3.5). */
+  .command-trigger-label, .command-trigger .command-kbd { display: none; }
   main { padding: 16px 16px 32px; }
-  .page-title { font-size: 22px; }
+}
+
+@media (max-width: 640px) {
+  .page-title { font-size: 28px; }
 
   .grid { grid-template-columns: 1fr; }
   .mgmt-card { flex-wrap: wrap; }
   .sb-head { flex-wrap: wrap; }
+  /* The one filled CTA goes full-width and thumb-friendly. */
+  .sb-open { width: 100%; margin-left: 0; }
   .addon-row { flex-wrap: wrap; }
   .card-row { flex-wrap: wrap; }
 
@@ -742,14 +1304,30 @@ input[type="password"]:focus, input[type="text"]:focus, select:focus { border-co
   .btn { min-height: 42px; }
   .btn-sm { min-height: 38px; }
   .icon-btn { min-width: 40px; min-height: 40px; }
-  .nav-link { padding: 8px 10px; min-height: 44px; display: inline-flex; align-items: center; }
+  .nav-link { padding: 8px 10px; min-height: 44px; }
   .back-link { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
   .chip-x { min-width: 32px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; }
+
+  /* The palette fits the phone viewport (Task 3.4): the backdrop hugs the
+     edges, the dialog takes the height it needs, and the input stays at
+     the 16px no-zoom floor. */
+  .palette-backdrop { padding: 12px; }
+  .command-palette { max-height: calc(100vh - 24px); }
+  .palette-search .palette-input { font-size: 16px; }
 }
 
 /* ------------------------------- motion -------------------------------- */
-/* Motion is user-triggered only; respect the OS preference. The create
-   overlay's orchestrated entrance (Task 4) is gated here too. */
+/* Motion is user-triggered only; respect the OS preference. The drawer
+   slide, backdrop fade, card stagger, hover lift, and overlay entrance all
+   collapse to an instant, static presentation here — and smooth scrolling
+   becomes auto. */
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+  .card-dash:hover { transform: none; }
+  /* The press-feedback travel is motion too: collapse it. */
+  .btn:active:not(:disabled), .btn-open:active:not(:disabled), .dash-ghost:active { transform: none; }
+  /* The palette entrance collapses like every other motion (explicit
+     next to the design it belongs to; the universal rule above already
+     covers it). */
+  .command-palette { animation: none !important; }
 }

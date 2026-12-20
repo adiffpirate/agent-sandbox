@@ -175,7 +175,7 @@ func TestWebModelOnlyPipe(t *testing.T) {
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {
 		t.Fatalf("model-only+web create = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 	}
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/api/info", sb.Ports.AgentWeb), 60*time.Second); err != nil {
+	if err := waitHTTP(agentUpstream(sb)+"/api/info", 60*time.Second); err != nil {
 		t.Fatalf("OpenCode /api/info: %v", err)
 	}
 	r := guestRunner(t, sb)
@@ -318,7 +318,7 @@ func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {
 		t.Fatalf("sites+web create = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 	}
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/api/info", sb.Ports.AgentWeb), 60*time.Second); err != nil {
+	if err := waitHTTP(agentUpstream(sb)+"/api/info", 60*time.Second); err != nil {
 		t.Fatalf("OpenCode /api/info: %v", err)
 	}
 	r := guestRunner(t, sb)
@@ -354,7 +354,7 @@ func TestWebSitesBoxWhitelistAdmission(t *testing.T) {
 	if done := waitJob(t, patch.ID, vmJobTimeout); done.Status != "done" {
 		t.Fatalf("domains PATCH restart = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 	}
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/api/info", sb.Ports.AgentWeb), 60*time.Second); err != nil {
+	if err := waitHTTP(agentUpstream(sb)+"/api/info", 60*time.Second); err != nil {
 		t.Fatalf("OpenCode /api/info after the domains bounce: %v", err)
 	}
 
@@ -460,7 +460,7 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {
 		t.Fatalf("hermes+web create = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 	}
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/health", sb.Ports.AgentWeb), 60*time.Second); err != nil {
+	if err := waitHTTP(agentUpstream(sb)+"/health", 60*time.Second); err != nil {
 		t.Fatalf("Hermes /health: %v", err)
 	}
 	r := guestRunner(t, sb)
@@ -526,7 +526,7 @@ func TestWebAddonHermesOnOff(t *testing.T) {
 
 	// OFF MEANS OFF for Hermes.
 	patchAddonsOffAndRestart(t, sb.ID)
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/health", sb.Ports.AgentWeb), 60*time.Second); err != nil {
+	if err := waitHTTP(agentUpstream(sb)+"/health", 60*time.Second); err != nil {
 		t.Fatalf("Hermes /health after the web-off restart: %v", err)
 	}
 	cfg = guestExec(t, r, "agent", "cat "+hermesConfigPath)
@@ -669,7 +669,7 @@ func TestWebOffMeansOff(t *testing.T) {
 	if done := waitJob(t, j.ID, vmJobTimeout); done.Status != "done" {
 		t.Fatalf("model-only+web create = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 	}
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/api/info", sb.Ports.AgentWeb), 60*time.Second); err != nil {
+	if err := waitHTTP(agentUpstream(sb)+"/api/info", 60*time.Second); err != nil {
 		t.Fatalf("OpenCode /api/info: %v", err)
 	}
 	r := guestRunner(t, sb)
@@ -687,7 +687,7 @@ func TestWebOffMeansOff(t *testing.T) {
 	}
 
 	patchAddonsOffAndRestart(t, sb.ID)
-	if err := waitHTTP(fmt.Sprintf("http://127.0.0.1:%d/api/info", sb.Ports.AgentWeb), 60*time.Second); err != nil {
+	if err := waitHTTP(agentUpstream(sb)+"/api/info", 60*time.Second); err != nil {
 		t.Fatalf("OpenCode /api/info after the web-off restart: %v", err)
 	}
 
@@ -878,20 +878,22 @@ func mcpConnectLine(log string) string {
 	return ""
 }
 
-// pokeOpenCodeSession submits one throwaway prompt through the published
-// agent port. Live proof on the pinned 2.2.7 binary: a plain session POST
-// does NOT boot the location's services — the MCP connects (helper process
-// spawn plus the "mcp connected" log line) only when a prompt is submitted,
-// exactly what a real first chat message does. Creating the session alone
-// would leave the log silent forever, so the poke ends with a prompt.
-// Never Fatal: the caller still has its second polling window and then
-// dumps the log tail either way.
+// pokeOpenCodeSession submits one throwaway prompt through the guest
+// agent's loopback upstream (agentUpstream: the QEMU hostfwd on the
+// AgentVM port — the browser-facing AgentWeb port is owned by the
+// session-gated Homebase proxy, not the raw agent surface). Live proof on
+// the pinned 2.2.7 binary: a plain session POST does NOT boot the
+// location's services — the MCP connects (helper process spawn plus the
+// "mcp connected" log line) only when a prompt is submitted, exactly what
+// a real first chat message does. Creating the session alone would leave
+// the log silent forever, so the poke ends with a prompt. Never Fatal: the
+// caller still has its second polling window and then dumps the log tail
+// either way.
 func pokeOpenCodeSession(t *testing.T, sb liveSandbox) {
 	t.Helper()
 	password := sandboxPassword(t, sb.ID)
 	post := func(path, body string) (int, string) {
-		req, err := http.NewRequest(http.MethodPost,
-			fmt.Sprintf("http://127.0.0.1:%d%s", sb.Ports.AgentWeb, path),
+		req, err := http.NewRequest(http.MethodPost, agentUpstream(sb)+path,
 			strings.NewReader(body))
 		if err != nil {
 			t.Logf("session poke build: %v", err)

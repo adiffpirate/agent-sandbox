@@ -7,8 +7,17 @@ package webui
 // healthy line yellow in dark mode; the partner caught it by eye. This
 // file makes it a machine rule. Runtime hue checks live in the browser
 // suite (scenario d); this one pins the tokens themselves.
+//
+// Homebase update (Task 3.1): the shell design system (§1.8) adds a
+// named token ramp — page/sidebar/surface backgrounds, sidebar-specific
+// inks, radii, shadows, focus ring — that every theme ramp must define.
+// The semantic hue rules below are NOT loosened by that addition: the
+// accent stays blue-dominant in every ramp, green stays green-dominant,
+// red stays red-dominant, and the amber/red card variants stay fixed
+// across themes.
 
 import (
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -77,17 +86,25 @@ func rgbOf(t *testing.T, hex string) (int, int, int) {
 	return ch[0], ch[1], ch[2]
 }
 
-func TestSemanticColorsKeepHueAcrossAllThemes(t *testing.T) {
+// themeRamps returns the three full theme ramps the shell design system
+// must keep in step: the light default, OS prefers-dark with no explicit
+// choice, and the explicit dark override.
+func themeRamps(t *testing.T) map[string]string {
+	t.Helper()
 	data, err := os.ReadFile("web/css/app.css")
 	if err != nil {
 		t.Fatalf("read app.css: %v", err)
 	}
 	css := string(data)
-	themes := map[string]string{
+	return map[string]string{
 		"light (default :root)": cssBlock(t, css, ":root {"),
 		"prefers-dark":          cssBlock(t, css, ":root:not([data-theme]) {"),
 		"explicit dark":         cssBlock(t, css, `[data-theme="dark"] {`),
 	}
+}
+
+func TestSemanticColorsKeepHueAcrossAllThemes(t *testing.T) {
+	themes := themeRamps(t)
 	for name, block := range themes {
 		live := cssToken(t, block, "--status-live")
 		r, g, b := rgbOf(t, live)
@@ -101,10 +118,23 @@ func TestSemanticColorsKeepHueAcrossAllThemes(t *testing.T) {
 		}
 	}
 	// The two dark blocks are one promise stated twice; drift between them
-	// is how a bug hides in half the dark implementations.
-	pd := cssBlock(t, css, ":root:not([data-theme]) {")
-	ed := cssBlock(t, css, `[data-theme="dark"] {`)
-	for _, tok := range []string{"--status-live", "--danger"} {
+	// is how a bug hides in half the dark implementations. EVERY shared
+	// token must agree — not just the semantic pair (Task 3.1 shell ramp).
+	pd := cssBlock(t, mustReadCSS(t), ":root:not([data-theme]) {")
+	ed := cssBlock(t, mustReadCSS(t), `[data-theme="dark"] {`)
+	shared := []string{
+		"--bg", "--sidebar-bg", "--surface", "--surface-raised", "--line",
+		"--ink", "--muted", "--accent", "--accent-ink",
+		"--status-live", "--status-stopped", "--danger",
+		"--sidebar-ink", "--sidebar-muted", "--sidebar-line",
+		"--progress-track",
+		"--icon-tile-bg", "--icon-tile-border",
+		"--chip-bg", "--chip-ink", "--chip-border",
+		"--outline-border", "--outline-ink",
+		"--focus-ring",
+		"--shadow-sm", "--shadow-md", "--shadow-lg",
+	}
+	for _, tok := range shared {
 		if cssToken(t, pd, tok) != cssToken(t, ed, tok) {
 			t.Errorf("dark blocks disagree on %s: %s vs %s — keep them in lockstep", tok, cssToken(t, pd, tok), cssToken(t, ed, tok))
 		}
@@ -121,17 +151,70 @@ func TestSemanticColorsKeepHueAcrossAllThemes(t *testing.T) {
 	}
 }
 
+func mustReadCSS(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("web/css/app.css")
+	if err != nil {
+		t.Fatalf("read app.css: %v", err)
+	}
+	return string(data)
+}
+
+// TestHomebaseTokensDefinedInEveryThemeRamp pins the Task 3.1 shell
+// design system: every theme ramp defines the full named palette — page /
+// sidebar / surface backgrounds, hairline, inks, the accent pair, the
+// semantic status pair + danger, the sidebar-specific ink set (the light
+// theme keeps the signature dark-graphite sidebar, so the sidebar inks
+// differ from the page inks on purpose), the focus ring, and the shadow
+// trio. A ramp that drops a token renders half the shell unstyled.
+func TestHomebaseTokensDefinedInEveryThemeRamp(t *testing.T) {
+	required := []string{
+		"--bg", "--sidebar-bg", "--surface", "--surface-raised", "--line",
+		"--ink", "--muted",
+		"--accent", "--accent-ink",
+		"--status-live", "--status-stopped", "--danger",
+		"--sidebar-ink", "--sidebar-muted", "--sidebar-line",
+		"--focus-ring",
+		"--outline-border", "--outline-ink",
+		"--chip-bg", "--chip-ink", "--chip-border",
+		"--icon-tile-bg", "--icon-tile-border",
+		"--progress-track",
+		"--shadow-sm", "--shadow-md", "--shadow-lg",
+	}
+	for name, block := range themeRamps(t) {
+		for _, tok := range required {
+			if !strings.Contains(block, tok+":") {
+				t.Errorf("%s: token %s missing from the theme ramp — the Homebase shell ramp is incomplete", name, tok)
+			}
+		}
+	}
+	// The radius scale and the fixed paper-note card variants live once in
+	// :root (theme-invariant by design): cards ~16px, buttons ~10px, pills 999px.
+	root := cssBlock(t, mustReadCSS(t), ":root {")
+	for _, tok := range []string{"--radius-card", "--radius-btn", "--radius-pill"} {
+		if !strings.Contains(root, tok+":") {
+			t.Errorf(":root is missing radius token %s — the shell radius scale is incomplete", tok)
+		}
+	}
+	for _, tok := range []string{
+		"--amber-border", "--amber-bg", "--amber-tile", "--amber-title", "--amber-desc", "--amber-outline",
+		"--red-border", "--red-bg", "--red-tile", "--red-title", "--red-desc", "--red-outline",
+	} {
+		if !strings.Contains(root, tok+":") {
+			t.Errorf(":root is missing fixed card-variant token %s — amber/red paper notes must be defined once and never re-themed", tok)
+		}
+	}
+}
+
 // The calm-console redesign retires the burnt-orange accent for a single deep,
 // refined blue — the one deliberate action colour. Pin it: --accent must be
 // BLUE-dominant in EVERY theme ramp, so it can never read as status (green),
 // caution (amber), or danger (red). A future palette drifting the accent back
 // toward orange (the "dated" tell this redesign exists to remove) fails here.
+// Homebase keeps the same rule: the electric cobalt is still blue-dominant in
+// dark AND light — the hue family is the contract, the exact hex is art direction.
 func TestAccentIsDeepBlueAcrossAllThemes(t *testing.T) {
-	data, err := os.ReadFile("web/css/app.css")
-	if err != nil {
-		t.Fatalf("read app.css: %v", err)
-	}
-	css := string(data)
+	css := mustReadCSS(t)
 	for _, opener := range []string{":root {", ":root:not([data-theme]) {", `[data-theme="dark"] {`} {
 		block := cssBlock(t, css, opener)
 		accent := cssToken(t, block, "--accent")
@@ -143,11 +226,7 @@ func TestAccentIsDeepBlueAcrossAllThemes(t *testing.T) {
 }
 
 func TestOutlineButtonsStayVisibleOnDark(t *testing.T) {
-	data, err := os.ReadFile("web/css/app.css")
-	if err != nil {
-		t.Fatalf("read app.css: %v", err)
-	}
-	css := string(data)
+	css := mustReadCSS(t)
 	// A dark block once set --outline-border to the HAIRLINE color, which
 	// rendered every outline button like a disabled stub. Buttons must be
 	// clearly brighter than the hairlines they sit next to, in dark.
@@ -167,6 +246,93 @@ func TestOutlineButtonsStayVisibleOnDark(t *testing.T) {
 		}
 		if ink == line || ir+ig+ib <= lr+lg+lb {
 			t.Errorf("dark --outline-ink %s is not clearly brighter than --line %s — button text was rendering like disabled gray", ink, line)
+		}
+	}
+}
+
+// wcagChannel linearizes one 8-bit channel per WCAG 2.1 relative
+// luminance.
+func wcagChannel(v int) float64 {
+	c := float64(v) / 255
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func wcagLuminance(t *testing.T, hex string) float64 {
+	t.Helper()
+	r, g, b := rgbOf(t, hex)
+	return 0.2126*wcagChannel(r) + 0.7152*wcagChannel(g) + 0.0722*wcagChannel(b)
+}
+
+// contrastRatio is the WCAG 2.1 contrast ratio between two token colors
+// (1..21, lighter normalized on top).
+func contrastRatio(t *testing.T, fg, bg string) float64 {
+	t.Helper()
+	l1 := wcagLuminance(t, fg)
+	l2 := wcagLuminance(t, bg)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+// TestKeyTokenPairsMeetWcagAA pins §1.8's contrast INTENT at the token
+// level: body ink and muted ink on the page background, the accent
+// button's ink-on-accent, the sidebar ink on the graphite sidebar, and the
+// focus ring against the page — in both ramps. Exact hexes may move with
+// art direction; the WCAG AA floors may not (4.5:1 normal text, 3:1 for
+// UI/large incl. focus rings). A future palette that "tunes for dark" into
+// unreadability fails here instead of in a screenshot review.
+func TestKeyTokenPairsMeetWcagAA(t *testing.T) {
+	css := mustReadCSS(t)
+	type pair struct {
+		fg  string
+		bg  string
+		min float64
+	}
+	pairs := []pair{
+		{"--ink", "--bg", 4.5},
+		{"--muted", "--bg", 4.5},
+		{"--accent-ink", "--accent", 4.5},
+		{"--sidebar-ink", "--sidebar-bg", 4.5},
+		{"--focus-ring", "--bg", 3.0},
+		// Task 3.3 status pills (.dash-meta / .sb-status): status ink on the
+		// raised surface, in every ramp — the pill text must stay readable.
+		{"--status-stopped", "--surface-raised", 4.5},
+		{"--status-live", "--surface-raised", 4.5},
+	}
+	ramps := map[string]string{
+		"light": cssBlock(t, css, ":root {"),
+		"dark":  cssBlock(t, css, `[data-theme="dark"] {`),
+	}
+	for name, block := range ramps {
+		for _, p := range pairs {
+			ratio := contrastRatio(t, cssToken(t, block, p.fg), cssToken(t, block, p.bg))
+			if ratio < p.min {
+				t.Errorf("%s ramp: %s on %s = %.2f:1, below the %.1f:1 WCAG AA floor — text/ring must stay readable", name, p.fg, p.bg, ratio, p.min)
+			}
+		}
+	}
+}
+
+// TestReducedMotionBlockDisablesMotion pins §1.8's motion contract: the
+// stylesheet must carry a prefers-reduced-motion block that turns OFF
+// transitions, animations, and smooth scrolling. The shell adds drawer
+// slides, card hover lifts, and a staggered dashboard entrance — every one
+// of them must collapse to an instant, static presentation for a user who
+// asked the OS for less motion.
+func TestReducedMotionBlockDisablesMotion(t *testing.T) {
+	css := mustReadCSS(t)
+	i := strings.Index(css, "@media (prefers-reduced-motion: reduce)")
+	if i < 0 {
+		t.Fatalf("app.css has no @media (prefers-reduced-motion: reduce) block — motion must be disableable (plan §1.8)")
+	}
+	section := css[i:]
+	for _, want := range []string{"transition: none", "animation: none", "scroll-behavior: auto"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("prefers-reduced-motion block does not contain %q — the block must actually disable motion, not just exist", want)
 		}
 	}
 }

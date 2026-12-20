@@ -64,8 +64,13 @@ func TestBuildGoldenLive(t *testing.T) {
 	}
 }
 
-// TestRunBothAgentsRoundTrip starts Hermes, health-checks it, switches the
-// same sandbox to OpenCode and drives a prompt through the stub LLM.
+// TestRunBothAgentsRoundTrip starts Hermes, health-checks it, pins the
+// public AgentWeb port's session gate (cookie-less 401) and its proxied
+// answer (household session cookie reaches the guest agent), switches the
+// same sandbox to OpenCode and drives a prompt through the stub LLM over
+// the loopback upstream, then proves the agent listener FOLLOWED the
+// switch: a household-session GET on the public port answers 200 from the
+// rebuilt OpenCode handler (the stale hermes-phase listener cannot).
 func TestRunBothAgentsRoundTrip(t *testing.T) {
 	auditScenario(t)
 	ensureGolden(t)
@@ -75,10 +80,64 @@ func TestRunBothAgentsRoundTrip(t *testing.T) {
 		t.Fatalf("hermes start = %+v\nlogs:\n%s", done, strings.Join(done.Logs, "\n"))
 	}
 
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", sb.Ports.AgentWeb)
+	healthURL := agentUpstream(sb) + "/health"
 	if err := waitHTTP(healthURL, 60*time.Second); err != nil {
 		t.Fatalf("Hermes /health: %v", err)
 	}
+
+	// The public AgentWeb port is the session+CSRF-gated Homebase proxy
+	// (internal/agentproxy), NOT the raw agent: a cookie-less GET must hit
+	// the session gate and answer 401 with the session-ended page — never
+	// 200. Redirects are off on the client, so a redirect escape would
+	// surface as 302 and fail this assertion; the body check is what
+	// separates the proxy's gate from a bare agent auth challenge (the copy
+	// is pinned unit-side in internal/agentproxy/handler_test.go).
+	gatedWeb := fmt.Sprintf("http://127.0.0.1:%d", sb.Ports.AgentWeb)
+	gated := newClient(false)
+	gated.Timeout = requestBudget
+	gatedReq, err := http.NewRequest(http.MethodGet, gatedWeb+"/api/info", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatedResp, err := gated.Do(gatedReq)
+	if err != nil {
+		t.Fatalf("cookie-less GET on the gated agent port: %v", err)
+	}
+	gatedBody, _ := io.ReadAll(io.LimitReader(gatedResp.Body, 1<<20))
+	gatedResp.Body.Close()
+	if gatedResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cookie-less GET %s/api/info = %d, want 401 from the Homebase session gate: %s",
+			gatedWeb, gatedResp.StatusCode, truncate(string(gatedBody), 300))
+	}
+	if !strings.Contains(string(gatedBody), "Your Homebase session ended. Sign in to open this assistant.") {
+		t.Fatalf("gated 401 body is not the session-ended page: %s", truncate(string(gatedBody), 300))
+	}
+	t.Logf("cookie-less GET on AgentWeb :%d answered 401 from the session gate", sb.Ports.AgentWeb)
+
+	// With the household session cookie the same port proxies to the real
+	// guest agent: the proxy injects its server-side Hermes session and the
+	// unauthenticated /health endpoint answers 200 (the endpoint the daemon's
+	// own WaitHermes polls over the loopback upstream). The jar is
+	// authClient's — as_session is host-scoped and port-insensitive — and
+	// redirects stay off so the answer is the proxy's own.
+	proxied := &http.Client{
+		Jar:     authClient.Jar,
+		Timeout: requestBudget,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	proxiedResp, err := proxied.Get(gatedWeb + "/health")
+	if err != nil {
+		t.Fatalf("panel-session GET on the gated agent port: %v", err)
+	}
+	proxiedBody, _ := io.ReadAll(io.LimitReader(proxiedResp.Body, 1<<20))
+	proxiedResp.Body.Close()
+	if proxiedResp.StatusCode != http.StatusOK {
+		t.Fatalf("panel-session GET %s/health = %d, want 200 through the proxy: %s",
+			gatedWeb, proxiedResp.StatusCode, truncate(string(proxiedBody), 300))
+	}
+	t.Logf("panel-session GET on AgentWeb :%d proxied to the guest agent (200)", sb.Ports.AgentWeb)
 
 	// Switch agents; the panel persists settings and bounces the VM.
 	j = patchSettings(t, sb.ID, map[string]any{"agent": "opencode"})
@@ -88,10 +147,12 @@ func TestRunBothAgentsRoundTrip(t *testing.T) {
 		}
 	}
 
-	infoURL := fmt.Sprintf("http://127.0.0.1:%d/api/info", sb.Ports.AgentWeb)
+	infoURL := agentUpstream(sb) + "/api/info"
 	if err := waitHTTP(infoURL, 60*time.Second); err != nil {
 		t.Fatalf("OpenCode /api/info: %v", err)
 	}
+	// OpenCode's OWN auth challenge on the loopback upstream: 401 without the
+	// Basic credential (the gated proxy's session 401 is pinned above).
 	code, body := httpGet(infoURL, "")
 	if code != http.StatusUnauthorized {
 		t.Fatalf("/api/info without auth = %d: %s", code, body)
@@ -108,11 +169,33 @@ func TestRunBothAgentsRoundTrip(t *testing.T) {
 	// the prompt text travelled host -> agent -> stub LLM and the completion
 	// came back, and assistantTexts pins it to an assistant-role message, so
 	// the user echo of the prompt can never satisfy the assertion.
-	reply := opencodePrompt(t, sb.Ports.AgentWeb, password, "PING")
+	reply := opencodePrompt(t, sb, password, "PING")
 	if !strings.Contains(reply, "stub-llm: no PONG in last user message") {
 		t.Fatalf("assistant reply = %q, want the stub's negative reply line", reply)
 	}
 	t.Logf("OpenCode round trip through the stub LLM succeeded")
+
+	// The listener followed the switch. The agent proxy captures the sandbox's
+	// agent at bind time, so the settings PATCH's rebuild is what puts the
+	// OpenCode handler back on the public AgentWeb port: a household-session
+	// GET on /api/info there answers 200 with the OpenCode payload — the
+	// proxy injects the Basic credential server-side (the loopback 401/200
+	// pair above pins this endpoint's auth contract; /health is the
+	// Hermes-side unauthenticated endpoint, /api/info is the OpenCode-side
+	// equivalent). A stale hermes-phase listener could NOT answer here: its
+	// server-side Hermes login against OpenCode fails, and the handler
+	// answers 502/503 without a usable upstream answer.
+	rebuiltResp, err := proxied.Get(gatedWeb + "/api/info")
+	if err != nil {
+		t.Fatalf("panel-session GET on the rebuilt agent port: %v", err)
+	}
+	rebuiltBody, _ := io.ReadAll(io.LimitReader(rebuiltResp.Body, 1<<20))
+	rebuiltResp.Body.Close()
+	if rebuiltResp.StatusCode != http.StatusOK || !strings.Contains(string(rebuiltBody), "version") {
+		t.Fatalf("panel-session GET %s/api/info = %d after the agent switch, want 200 with the OpenCode payload through the REBUILT listener: %s",
+			gatedWeb, rebuiltResp.StatusCode, truncate(string(rebuiltBody), 300))
+	}
+	t.Logf("panel-session GET on AgentWeb :%d proxied to the switched OpenCode agent (200) — the listener followed the switch", sb.Ports.AgentWeb)
 }
 
 func sandboxPassword(t *testing.T, id string) string {
@@ -178,9 +261,9 @@ func opencodeRequest(t *testing.T, method, url, password string, body any) []byt
 	return raw
 }
 
-func opencodePrompt(t *testing.T, port int, password, text string) string {
+func opencodePrompt(t *testing.T, sb liveSandbox, password, text string) string {
 	t.Helper()
-	root := fmt.Sprintf("http://127.0.0.1:%d", port)
+	root := agentUpstream(sb)
 	created := opencodeRequest(t, http.MethodPost, root+"/api/session", password,
 		map[string]any{"title": "e2e round trip"})
 	// OpenCode V2 wraps the session in a `data` object; older shapes put the

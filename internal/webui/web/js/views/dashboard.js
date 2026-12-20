@@ -112,7 +112,9 @@ export function renderDashboard(ctx) {
 
   function sandboxCard(sb, job) {
     const running = sb.status === "on";
-    const card = el("section", "card card-dash");
+    // Task 3.3: the card carries its running state as a class so the CSS
+    // can hang the healthy-green edge cue off the same truth the dot reads.
+    const card = el("section", "card card-dash" + (running ? " is-running" : ""));
     // Task 3's deferred link, taken up by Task 5: the name is the way into
     // the sandbox page (chevron marks it); the action buttons keep their own
     // click targets, so nothing else on the card navigates.
@@ -137,14 +139,14 @@ export function renderDashboard(ctx) {
       card.appendChild(chip);
       follow(job, chip);
     } else if (running && sb.agentWebPort) {
-      // Choice C's oversized Open. The URL is built from the HOST THE BROWSER
-      // ALREADY USES for the panel (the same machine on the LAN), never from
-      // any daemon-reported address — the port is the sandbox's published
-      // agent web port from the DTO.
+      // Choice C's oversized Open — now a SAME-TAB hash route (Task 3.2):
+      // #/s/<id>/assistant renders js/views/assistant.js through the hash
+      // router in place, no new tab and no reload. The frame inside that
+      // route is the only consumer of the agent web port, and it builds
+      // its URL from the HOST THE BROWSER ALREADY USES for the panel (the
+      // same machine on the LAN), never from a daemon-reported address.
       const open = el("a", "btn btn-primary btn-open", "Open assistant");
-      open.href = "http://" + location.hostname + ":" + sb.agentWebPort + "/";
-      open.target = "_blank";
-      open.rel = "noopener noreferrer";
+      open.href = "#/s/" + encodeURIComponent(sb.id) + "/assistant";
       card.appendChild(open);
     } else if (!running) {
       const start = el("button", "btn btn-outline", "Start");
@@ -208,7 +210,7 @@ export function renderDashboard(ctx) {
     if (!sandboxes.length) {
       // Empty screens invite action (spec copy rule): one honest line and
       // one big dashed tile — no pitch, no feature tour.
-      view.appendChild(el("p", "panel-note", "No sandboxes yet."));
+      view.appendChild(el("p", "panel-note empty-note", "No sandboxes yet."));
       // A fresh server has no system image to run a sandbox from — the one
       // place a family member stalls. Orient them at Settings, only when the
       // server truth says the image is genuinely absent (state.golden), and

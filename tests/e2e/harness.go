@@ -370,6 +370,18 @@ func stopProcess(c **exec.Cmd) {
 	*c = nil
 }
 
+// agentUpstream is the direct guest-agent uplink for host-side protocol
+// probes: the QEMU loopback hostfwd at sb.Ports.AgentVM, never exposed
+// outside loopback. The browser-facing AgentWeb port is owned by the
+// session+CSRF-gated Homebase proxy (internal/agentproxy) and answers 401
+// to cookie-less probes, so tests that exercise the guest agent protocol
+// itself — OpenCode session API, Hermes webui login/chat, readiness polls —
+// ride this port instead. This mirrors the proxy's own fixed upstream and
+// the daemon's WaitHermes probe.
+func agentUpstream(sb liveSandbox) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", sb.Ports.AgentVM)
+}
+
 func waitHTTP(url string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var last error

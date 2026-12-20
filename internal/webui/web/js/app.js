@@ -1,4 +1,4 @@
-/* app.js — panel shell: theme, header, hash router, boot (Plan C Tasks 2-3).
+/* app.js — panel shell: theme, hash router, boot (Plan C Tasks 2-3).
 
    What is real here: the shell, the theme toggle, the api.js client, the
    hash router, sign-in (js/views/signin.js), the first-run setup screen
@@ -10,6 +10,16 @@
    What is NOT here yet, by plan: the About card's update check (Task 8
    wires the update engine to the placeholder that page shows today).
 
+   The chrome AROUND the views (sidebar, topbar, drawer, status digest,
+   contextual title, auth-aware guest mode) lives in js/shell.js (Homebase
+   shell, Task 3.1); this file drives it at the same points where it used
+   to poke the header directly: setShellMode where setChromeAuthed was,
+   setActiveNav where updateActiveNav was, setStatus/setContextTitle/
+   setSidebarContext at the chrome update points below. The command
+   palette (Task 3.4) lives in js/command.js; this file wires its state
+   accessor, hash navigation, and the shared theme cycle at boot, and
+   closes it on every route change, 401 swap, and the unreachable screen.
+
    Router contract:
    - #/        dashboard (console grid, js/views/dashboard.js)
    - #/server  Settings page (js/views/server.js): the six cards, the
@@ -18,9 +28,14 @@
    - (create is NOT a route: the wizard renders in the create overlay over the
      current page — js/views/wizard.js — opened by the topbar action or the
      dashboard ghost tile; an old #/new deep link falls back to #/)
-   - #/s/<id>  sandbox page (js/views/sandbox.js); optional /files and
-               /logs sub-hashes, id and sub passed to the view as
-               params = {id, sub} (the id is percent-decoded from the hash)
+   - #/s/<id>  sandbox page (js/views/sandbox.js); optional /files,
+               /logs, and /assistant sub-hashes, id and sub passed to
+               the view as params = {id, sub} (the id is percent-decoded
+               from the hash). The #/s/<id>/assistant sub-route
+               (Task 3.2, js/views/assistant.js) autohides the shell:
+               topbar and footer out, the sidebar an overlay drawer
+               opened by the floating Homebase pill, main a
+               full-viewport stage for the agent's framed web UI.
    - #/signin  sign-in (guest-only)
    - #/setup   first-run setup (guest-only; reached from the sign-in
                screen's own entry point — unauthenticated GET /api/state
@@ -46,6 +61,16 @@
 
 import { getState, ApiError } from "/js/api.js";
 import { el, svgIcon, clear, openOverlay } from "/js/ui.js";
+import {
+  initShell,
+  setShellMode,
+  setActiveNav,
+  setStatus,
+  setContextTitle,
+  setSidebarContext,
+  closeDrawer,
+} from "/js/shell.js";
+import { initCommandPalette, openPalette, closePalette } from "/js/command.js";
 import { renderSignIn } from "/js/views/signin.js";
 import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
@@ -90,68 +115,62 @@ function applyTheme(mode) {
   );
 }
 
-function initTheme() {
-  let mode = storedTheme();
+/* The cycle lives in module state so the toggle button and the command
+   palette action (Task 3.4, js/command.js) share ONE implementation:
+   themeMode is the current choice, cycleTheme advances it, setTheme
+   persists + applies it. The stored contract is unchanged: key
+   "asb-theme", order auto -> light -> dark -> auto, setItem for
+   light/dark, removeItem for auto, and <html data-theme> via applyTheme
+   (the index.html pre-apply snippet reads the same key before first
+   paint). */
+
+let themeMode = "auto";
+
+function persistTheme(mode) {
+  try {
+    if (mode === "auto") localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, mode);
+  } catch { /* storage blocked: cycle still applies for this visit */ }
+}
+
+function setTheme(mode) {
+  themeMode = mode;
+  persistTheme(mode);
   applyTheme(mode);
+}
+
+/* The two accessors the command palette consumes. */
+function getTheme() {
+  return themeMode;
+}
+
+function cycleTheme() {
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(themeMode) + 1) % THEME_ORDER.length];
+  setTheme(next);
+  return next;
+}
+
+function initTheme() {
+  themeMode = storedTheme();
+  applyTheme(themeMode);
   const button = document.getElementById("theme-toggle");
   if (!button) return;
-  button.addEventListener("click", () => {
-    mode = THEME_ORDER[(THEME_ORDER.indexOf(mode) + 1) % THEME_ORDER.length];
-    try {
-      if (mode === "auto") localStorage.removeItem(THEME_KEY);
-      else localStorage.setItem(THEME_KEY, mode);
-    } catch { /* storage blocked: cycle still applies for this visit */ }
-    applyTheme(mode);
-  });
+  button.addEventListener("click", () => cycleTheme());
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    if (mode === "auto") applyTheme(mode);
+    if (themeMode === "auto") applyTheme(themeMode);
   });
 }
 
-/* --------------------------- header status ----------------------------- */
-/* "● ready — N sandboxes" (mockup digest, This-server header). The dot and
-   count only show once a session made GET /api/state readable. */
-
-function setStatus(state) {
-  const span = document.getElementById("server-status");
-  if (!span) return;
-  clear(span);
-  if (!state) return;
-  const dot = el("span", "status-dot is-live");
-  const count = state.sandboxes ? state.sandboxes.length : 0;
-  span.appendChild(dot);
-  span.appendChild(document.createTextNode(" ready \u2014 " + count + (count === 1 ? " sandbox" : " sandboxes")));
-}
-
-/* --------------------------- chrome visibility -------------------------- */
-/* The nav and the primary "New sandbox" action are real affordances only for
-   a signed-in visitor. For a guest (sign-in / first-run) — and while the
-   daemon is unreachable — they are HIDDEN, not merely inert: a link that goes
-   nowhere is a fake affordance (spec decision). The wordmark and the theme
-   toggle stay for everyone. */
-function setChromeAuthed(authed) {
-  const nav = document.getElementById("topnav");
-  const newBtn = document.getElementById("new-sandbox");
-  if (nav) nav.style.display = authed ? "" : "none";
-  if (newBtn) newBtn.style.display = authed ? "" : "none";
-}
-
-/* Mark the nav link for the current destination. Sandbox pages (#/s/…) belong
-   to "Sandboxes"; #/server is "Settings". (Create is no longer a route — it is
-   the overlay over the current page — so it lights no nav link of its own.) */
-function updateActiveNav() {
-  const hash = location.hash || "#/";
-  const links = document.querySelectorAll("#topnav .nav-link");
-  for (const link of links) {
-    const href = link.getAttribute("href");
-    let active = false;
-    if (href === "#/") active = hash === "#/" || hash.indexOf("#/s/") === 0;
-    else if (href === "#/server") active = hash === "#/server";
-    link.classList.toggle("is-active", active);
-    if (active) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
-  }
-}
+/* --------------------------- chrome ownership --------------------------- */
+/* The header status digest ("● ready — N sandboxes"), the auth-aware chrome
+   hiding, and the active-nav marking moved into js/shell.js (Homebase shell,
+   Task 3.1): setStatus, setShellMode, setActiveNav, setContextTitle,
+   setSidebarContext. This file only decides WHEN they run — the same points
+   as before (ctx.setState, renderRoute, renderUnreachable, the 401 swap).
+   The guest rule is unchanged: nav + primary action are real affordances
+   only for a signed-in visitor; for a guest they are HIDDEN, not merely
+   inert (a link that goes nowhere is a fake affordance — spec decision).
+   The wordmark and the theme toggle stay for everyone. */
 
 /* ------------------------------- session ------------------------------- */
 /* null: not fetched yet; false: no session (401); object: the GET /api/state
@@ -177,11 +196,11 @@ const ROUTES = {
 };
 
 // The sandbox routes carry their id in the hash, so they cannot live in the
-// exact-match ROUTES table. The /files and /logs sub-hashes reach
-// renderSandbox's params.sub, which dispatches to js/views/files.js and
-// js/views/logs.js (Task 6); this resolution and the cleanup contract are
-// untouched by that dispatch.
-const SANDBOX_HASH = /^#\/s\/([^/]+)(?:\/(files|logs))?$/;
+// exact-match ROUTES table. The /files, /logs, and /assistant sub-hashes
+// reach renderSandbox's params.sub, which dispatches to js/views/files.js,
+// js/views/logs.js (Task 6), and js/views/assistant.js (Task 3.2); this
+// resolution and the cleanup contract are untouched by that dispatch.
+const SANDBOX_HASH = /^#\/s\/([^/]+)(?:\/(files|logs|assistant))?$/;
 const SANDBOX_ROUTE = { view: renderSandbox };
 
 function resolveRoute() {
@@ -213,6 +232,10 @@ const ctx = {
     hadSession = true;
     unreachableError = null;
     setStatus(state);
+    // Ring the bell for views that follow live state WITHOUT re-rendering
+    // (the assistant route reconciles its sandbox against every refresh;
+    // plan §1.8). The fresh DTO rides as detail.
+    window.dispatchEvent(new CustomEvent("asb:state", { detail: state }));
   },
   afterSignIn() {
     ctx.note = "";
@@ -265,8 +288,38 @@ function currentHash() {
   return ROUTES[hash] ? hash : "#/";
 }
 
+/* The topbar's contextual heading for a route: the sandbox's name inside a
+   sandbox route (the honest "Sandbox" fallback until/unless state resolves
+   the name), "Settings" on the server page, "Sandboxes" otherwise. */
+function contextTitleFor(route, params) {
+  if (params && params.id) {
+    const sb = sandboxInState(params.id);
+    return sb && sb.name ? sb.name : "Sandbox";
+  }
+  if (route === ROUTES["#/server"]) return "Settings";
+  return "Sandboxes";
+}
+
+function sandboxInState(id) {
+  const list = ctx.state && ctx.state.sandboxes ? ctx.state.sandboxes : [];
+  for (const sb of list) {
+    if (sb.id === id) return sb;
+  }
+  return null;
+}
+
+/* The router's assistant classification (Task 3.2): only the /assistant
+   sub-route of a sandbox flips the shell into autohide mode
+   (setShellMode assistant:true); every other route — including the guest,
+   401, and unreachable paths — keeps the normal panel shell. */
+function isAssistant(params) {
+  return Boolean(params && params.sub === "assistant");
+}
+
 function renderRoute() {
   cleanupView();
+  closeDrawer(); // a route change always dismisses an open drawer
+  closePalette(); // …and the command palette: a hashchange must never leave it floating (Task 3.4)
   if (unreachableError) {
     // Sticky: while the daemon is unreachable we refuse to render ANY
     // route — a sign-in screen would claim knowledge we cannot have.
@@ -278,8 +331,13 @@ function renderRoute() {
   }
   const { route, params } = resolveRoute();
   if (session === null) return; // boot() renders when the state arrives
-  setChromeAuthed(Boolean(session));
-  updateActiveNav();
+  // Task 3.2: the /assistant sub-route autohides the shell. isAssistant is
+  // the pure params classification; the session term in the call is the
+  // guard that keeps the guest/401/unreachable paths at assistant: false —
+  // a signed-out deep link must render the sign-in screen with normal
+  // chrome, never an empty full-viewport stage.
+  setShellMode({ authed: Boolean(session), assistant: isAssistant(params) && Boolean(session) });
+  setActiveNav(location.hash || "#/");
   if (session) {
     setStatus(session);
     if (route.guest) {
@@ -288,18 +346,25 @@ function renderRoute() {
       return;
     }
     ctx.state = session;
+    setContextTitle(contextTitleFor(route, params));
+    setSidebarContext(params && params.id ? sandboxInState(params.id) : null);
     mountResult(route.view(ctx, params));
     return;
   }
   setStatus(null);
   ctx.state = session;
+  setContextTitle("");
+  setSidebarContext(null);
   if (route.guest) mountResult(route.view(ctx, params));
   else mountResult(renderSignIn(ctx)); // hash stays put: the sign-in lands back on it
 }
 
 /* Unreachable daemon (network error, not 401): state cannot be known. */
 function renderUnreachable(err) {
-  setChromeAuthed(false); // nav + primary action go nowhere while offline
+  setShellMode({ authed: false, assistant: false }); // nav + primary action go nowhere while offline
+  closePalette(); // the honest offline screen never carries the palette
+  setContextTitle("");
+  setSidebarContext(null);
   const view = document.getElementById("view");
   clear(view);
   const card = el("section", "card");
@@ -401,7 +466,11 @@ window.addEventListener("asb:unauthorized", () => {
   // the nav and the live "New sandbox" action would float over the sign-in
   // screen as fake affordances (and a same-hash click would never re-run
   // renderRoute to hide them).
-  setChromeAuthed(false);
+  setShellMode({ authed: false, assistant: false });
+  closeDrawer();
+  closePalette(); // the sign-out swap dismisses the palette too (Task 3.4)
+  setContextTitle("");
+  setSidebarContext(null);
   const view = document.getElementById("view");
   if (view && !view.querySelector("input[type=password]")) {
     if (hadSession) ctx.note = "The session ended. Sign in again.";
@@ -414,4 +483,19 @@ window.addEventListener("hashchange", renderRoute);
 
 initTheme();
 initNewSandbox();
+initShell({ onPalette: () => openPalette() }); // the shell gates the trigger on auth and forwards here
+/* Task 3.4: the command palette. getState IS the auth gate — a guest
+   (false), a cold boot (null), or the unreachable screen all read as
+   null, so the palette never opens without a session (and the shell
+   hides the trigger for guests anyway). navigate rides the hash router;
+   openCreate is the existing wizard opener; the theme actions reuse the
+   shared cycle above. */
+initCommandPalette({
+  getState: () => (session && typeof session === "object" ? session : null),
+  navigate: (hash) => { location.hash = hash; },
+  openCreate: openCreateOverlay,
+  getTheme,
+  cycleTheme,
+});
+setShellMode({ authed: false, assistant: false }); // guest-first: no authenticated chrome flashes before boot resolves
 boot();

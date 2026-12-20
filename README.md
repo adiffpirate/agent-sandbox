@@ -26,9 +26,9 @@ endpoint.
 │  └──────┬──────────┬───────────┬───────────┘   └──────────────▲───────────────┘  │
 │         │          │           │                              │                  │
 │  virtiofsd     HAProxy     registry (OCI)          host CONNECT/DNS proxy        │
-│  (folder in)   (the only   (images for the        (domain whitelist only)        │
-│                host agent   Docker add-on)                                         │
-│                listener)                                                           │
+│  (folder in)   (model      (images for the        (domain whitelist only)        │
+│                bridge       Docker add-on)                                         │
+│                only)                                                               │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -42,10 +42,14 @@ endpoint.
 - **A golden system image** is built once from the panel (This-server →
   System image). Every sandbox boots a throwaway overlay on top of it, so a
   sandbox can always be returned to a clean state.
-- **The agent experience is a web UI you open and sign in to** — OpenCode or
-  Hermes, one at a time per sandbox, always on the sandbox's one published
-  address. Two sign-ins exist on purpose: the household passphrase for the
-  panel, the agent's own password for its UI.
+- **The assistant experience is a web UI that opens inside Homebase** —
+  OpenCode or Hermes, one at a time per sandbox. **Open assistant** frames
+  the agent's own UI in the same tab; the household passphrase is the only
+  sign-in you need — the daemon authenticates the agent server-side, so no
+  agent password prompt ever appears. The per-sandbox agent password still
+  exists (sandbox page: Reveal · Copy · Change): it is the disposable
+  per-VM secret the proxy injects and direct API access uses — not a
+  browser sign-in.
 - **Air-gapped by default**: sandbox network mode "Nothing but the model"
   (the default) gives the VM no internet at all — only the model endpoint,
   the local image registry, and the shared folder.
@@ -151,9 +155,17 @@ recognises it, says so, and asks for that one rebuild.
   (Standard 4 GB / Large 8 GB) + model, Add-ons (Docker, Web browse — each
   off by default).
   Creating runs as a live job and lands on the sandbox's card.
-- **Open assistant** — on a running card, one filled button; it opens the
-  agent's own web UI (sign in with that sandbox's agent password, revealed
-  from the sandbox page).
+- **Open assistant** — on a running card and in the sandbox page header,
+  one filled anchor; it opens the agent's own web UI inside Homebase, in
+  the same tab — no reload, no new tab. The sidebar and topbar step aside
+  while it is open; the `◆ Homebase` pill brings them back as a drawer.
+  No agent password prompt: the household session plus the daemon's
+  server-side proxy authenticate OpenCode/Hermes for you, and the sandbox
+  page's agent password card still reveals/changes the per-sandbox
+  credential the proxy injects (and direct API access uses). v1 is plain
+  HTTP on your home LAN, end to end: the framing requires the same scheme
+  — an HTTPS panel could never frame an HTTP assistant (browsers block
+  mixed content) — and HTTPS/remote access remain explicit non-goals.
 - **Files** — browse, upload (≤ 2 GiB per file), download, delete the folder
   the assistant works in. **Activity & logs** — boot console, proxy,
   registry, and network tails.
@@ -180,6 +192,23 @@ panel reconnects them when it is back. Updates only work when the daemon
 runs as the installed user service (plain dev runs say so honestly). Host
 prereq changes: re-run the install one-liner — it re-probes and prints
 the apt command for you.
+
+**Upgrading from before the integrated assistant?** Two things happen on
+the first restart, and one thing is on you:
+
+- Each sandbox's raw agent listener is retired automatically at daemon
+  startup (self-update restarts the user unit): the legacy HAProxy agent
+  frontend is stopped and the port re-published behind the household
+  session by the daemon's agent proxy — fail-closed, the daemon refuses to
+  serve rather than run alongside a possible raw bypass. Old raw-port
+  bookmarks now land back inside Homebase.
+- **Rebuild the golden image** (This server → System image → Rebuild) so
+  the framed Hermes UI loads its assets from the image, vendored at build
+  time. An old golden's Hermes UI still references `cdn.jsdelivr.net`, so
+  the framed UI makes external requests from your browser tab — outside
+  the panel origin + exact agent origin the air-gap rule allows — and the
+  browser acceptance suite fails it with the explicit message "golden
+  image predates Hermes asset vendoring — rebuild the golden image".
 
 ## Building from source
 
@@ -217,12 +246,15 @@ installed service).
   compiles it; full recipe in [`tests/browser/README.md`](tests/browser/README.md)):
 
   ```bash
+  cd tests/browser && go test ./airgap -count=1   # pure air-gap matcher (no browser, no gate)
   cd tests/browser
-  ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 10m \
-    -run 'TestFirstRunSetup|TestServerPageFlows'   # VM-free subset
+  ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 15m \
+    -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestHomebaseAssistant|TestHomebasePalette'   # VM-free subset
   ```
 
-  The full suite (a)→(d) also drives one real 4 GB create; run it with
+  The full suite also drives one real 4 GB create and BOTH live assistant
+  scenarios — the real OpenCode UI inside (c), and TestAssistantHermesLive,
+  which boots and tears down its own 4 GB Hermes VM first; run it with
   `ASB_GOLDEN_FROM=<state dir with a built golden image>` on a memory-free
   host (it self-gates and fails loudly otherwise). **Screenshots caution:**
   the shots dir of a full run can contain a revealed disposable-VM agent
@@ -317,11 +349,13 @@ What the system image and every running sandbox enforce:
   `systemd-resolved` and pins `resolv.conf` — and it **fails closed**: if
   the ruleset does not load and verify, the daemon refuses to start the
   agent ("Refusing to start the agent with no firewall in place").
-- **One host listener**: QEMU binds every hostfwd to `127.0.0.1`; HAProxy
-  is the single host listener for each sandbox's agent port (published on
-  the LAN behind the agent's own sign-in), and its health check refuses
-  connections when nothing runs. The panel itself listens on one port
-  (default 7678).
+- **One host listener per agent port**: QEMU binds every hostfwd to
+  `127.0.0.1`; the daemon's agent proxy (`internal/agentproxy`) is the
+  single host listener for each sandbox's agent port — published on the
+  LAN behind the household session + CSRF gate, with the agent credential
+  injected server-side and every upstream `Set-Cookie`/framing header
+  sanitized. HAProxy keeps only the model bridge. The panel itself listens
+  on one port (default 7678).
 - **Panel perimeter**: one household passphrase (PBKDF2-HMAC-SHA256,
   200 000 iterations, salted) gates the whole app; the LAN is the boundary
   and the panel speaks plain HTTP — HTTPS and remote access are explicit
@@ -340,6 +374,8 @@ whitelist round trip (github.com allowed, example.com refused, model-only
 blocks both), the memory refusal message, and the Docker add-on running
 `docker run --rm alpine:3.20` inside a fully offline guest. The browser
 suite additionally pins that **no panel page ever fetches anything outside
-its own origin** (the air-gap rule), that injected markup in names and file
-names renders as harmless text, and that a JS dialog never fires anywhere
-in the UI.
+its own origin** (the air-gap rule — the one exception is the exact active
+assistant origin while its route is framed, matched by
+`tests/browser/airgap` and pinned by the assistant scenarios), that
+injected markup in names and file names renders as harmless text, and that
+a JS dialog never fires anywhere in the UI.

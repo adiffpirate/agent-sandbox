@@ -111,9 +111,10 @@ func OpenCodeConfigJSON(model string, contextSize int, apiKey string, webOn bool
 }
 
 // OpenCodeUnit renders the systemd unit of bash's opencode_unit_text. The port
-// is the in-guest agent port (AGENT_VM_PORT, 19090 for slot 0), not the host's
-// published AgentWeb port.
-func OpenCodeUnit(agentWebGuestPort int) string {
+// is the in-guest agent port (AGENT_VM_PORT, 19090 for slot 0), reached from
+// the host through QEMU's loopback AgentVM hostfwd — not the host's AgentWeb
+// port, which is the daemon's session-gated agentproxy listener.
+func OpenCodeUnit(agentVMPort int) string {
 	return fmt.Sprintf(`[Unit]
 Description=OpenCode V2 server (agent-sandbox)
 After=network-online.target docker.service
@@ -141,7 +142,7 @@ LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
-`, agentWebGuestPort)
+`, agentVMPort)
 }
 
 // OpenCodeEnvText is the root-owned env file systemd reads before dropping
@@ -221,7 +222,11 @@ func StartOpenCode(r Runner, ports sandbox.Ports, model string, ctxSize int, e *
 // in-guest URL the server advertises. The non-loopback URL is what an in-guest
 // CLI must use; with none advertised, bash's vm.address default applies.
 func WaitOpenCode(ports sandbox.Ports, pw string) (string, error) {
-	endpoint := fmt.Sprintf("http://127.0.0.1:%d/api/info", ports.AgentWeb)
+	// AgentVM is the loopback QEMU hostfwd straight to the guest agent — the
+	// real upstream of this probe. AgentWeb is the daemon's session-gated
+	// Homebase proxy: it answers 401 without a household session, so it must
+	// never be probed directly here.
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/api/info", ports.AgentVM)
 	client := &http.Client{Timeout: 3 * time.Second}
 	var lastErr error
 	for try := 0; try < 24; try++ {
@@ -236,7 +241,7 @@ func WaitOpenCode(ports sandbox.Ports, pw string) (string, error) {
 			opencodeSleep(2500 * time.Millisecond)
 		}
 	}
-	msg := fmt.Sprintf("ERROR: OpenCode did not answer on port %d; check 'systemctl status opencode' and /home/agent/.local/state/opencode/opencode.log", ports.AgentWeb)
+	msg := fmt.Sprintf("ERROR: OpenCode did not answer on the guest agent port %d; check 'systemctl status opencode' and /home/agent/.local/state/opencode/opencode.log", ports.AgentVM)
 	if lastErr != nil {
 		return "", fmt.Errorf("%s: %w", msg, lastErr)
 	}

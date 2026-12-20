@@ -55,6 +55,11 @@ func notFound(w http.ResponseWriter) {
 // reserved asset prefixes, and anything with a file extension, never fall
 // back: a typo in a script or style URL surfaces as a 404.
 //
+// Every response passes through withSecurityHeaders (§1.7): the panel is
+// never framed (X-Frame-Options: DENY + frame-ancestors 'none'), unlike the
+// agent proxy, which replaces upstream framing with the exact
+// frame-ancestors <panelOrigin>.
+//
 // Mount registers this handler at "/", where Go's ServeMux has already
 // cleaned the path; Handler guards escapes itself so it is safe to use bare.
 func Handler() http.Handler {
@@ -63,7 +68,7 @@ func Handler() http.Handler {
 		// Unreachable: web/ exists at compile time because go:embed needs it.
 		panic("webui: embedded web tree missing: " + err.Error())
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return withSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "405 method not allowed", http.StatusMethodNotAllowed)
@@ -95,7 +100,7 @@ func Handler() http.Handler {
 		}
 		w.Header().Set("Cache-Control", cacheControl(clean))
 		http.ServeContent(w, r, path.Base(name), info.ModTime(), bytes.NewReader(data))
-	})
+	}))
 }
 
 // serveShell answers a deep link that belongs to no asset: the SPA boots at

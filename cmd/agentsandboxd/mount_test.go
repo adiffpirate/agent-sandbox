@@ -86,8 +86,8 @@ func TestPanelServesShellAtRoot(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("Content-Type = %q, want text/html", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "home-server") {
-		t.Errorf("GET / lacks the home-server wordmark: %q", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "Homebase") {
+		t.Errorf("GET / lacks the Homebase wordmark: %q", rec.Body.String())
 	}
 }
 

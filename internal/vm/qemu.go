@@ -50,8 +50,9 @@ func QEMUArgv(p Paths, ports sandbox.Ports, cfg RunConfig) []string {
 	// hostfwd accepts connections but does not relay them, so LAN exposure
 	// never rides it. With the toggle off slirp owns the family port; with
 	// it on slirp moves to the internal port (family+1000) and haproxy
-	// republishes the family port on every interface — the agent-port
-	// pattern. The fixed control pair never moves either way.
+	// republishes the family port on every interface. The agent port is not
+	// among them: the authenticated agent proxy (internal/agentproxy) owns
+	// the AgentWeb bind. The fixed control pair never moves either way.
 	for _, f := range cfg.Forwards {
 		port := f.Host
 		if cfg.ForwardsLAN {

@@ -153,19 +153,11 @@ func Run(sb *sandbox.Sandbox, st RunState) error {
 		return fail(err)
 	}
 	guest.SetVirtiofsdLog(p.VirtiofsdLog)
-	// LAN forwards (amendment 5): with the toggle on, haproxy republishes
-	// the family ports on every interface while slirp stays loopback-only on
-	// the internal ports; the portInUse guards in StartHAProxy cover them.
-	forwardsLAN := sb != nil && sb.Settings.ForwardsLAN
-	var lanForwards []sandbox.ForwardPort
-	if forwardsLAN {
-		lanForwards = sandbox.ForwardHostPorts(ports, sb.Settings.Forwards)
-	}
-	var lanPorts []int
-	for _, f := range lanForwards {
-		lanPorts = append(lanPorts, f.Host)
-	}
-	if err := startHAProxy(p, ports, net.HAProxyConf(ports, llmHost(st.Cfg), llmPort(st.Cfg), lanForwards, forwardsLAN), lanPorts, st.Logf); err != nil {
+	// The haproxy config and the LAN forward ports come from the shared
+	// haproxyConfigFor helper, so boot and the startup legacy retirement can
+	// never drift into publishing different configs for the same sandbox.
+	conf, lanPorts := haproxyConfigFor(sb, ports, st.Cfg)
+	if err := startHAProxy(p, ports, conf, lanPorts, st.Logf); err != nil {
 		return fail(err)
 	}
 	if err := startRegistry(p, ports, st.Logf); err != nil {
@@ -351,6 +343,25 @@ func llmPort(cfg *config.ServerConfig) int {
 		return cfg.ModelPort
 	}
 	return 8080
+}
+
+// haproxyConfigFor renders one sandbox's haproxy config and the LAN forward
+// host ports it republishes. Run (boot) and RetireLegacyAgentFrontends
+// (startup retirement) both go through this, so the restarted LLM-only config
+// can never drift from the config boot would install (task 1.9).
+func haproxyConfigFor(sb *sandbox.Sandbox, ports sandbox.Ports, cfg *config.ServerConfig) (conf string, lanPorts []int) {
+	// LAN forwards (amendment 5): with the toggle on, haproxy republishes
+	// the family ports on every interface while slirp stays loopback-only on
+	// the internal ports; the portInUse guards in StartHAProxy cover them.
+	forwardsLAN := sb != nil && sb.Settings.ForwardsLAN
+	var lanForwards []sandbox.ForwardPort
+	if forwardsLAN {
+		lanForwards = sandbox.ForwardHostPorts(ports, sb.Settings.Forwards)
+	}
+	for _, f := range lanForwards {
+		lanPorts = append(lanPorts, f.Host)
+	}
+	return net.HAProxyConf(ports, llmHost(cfg), llmPort(cfg), lanForwards, forwardsLAN), lanPorts
 }
 
 func qemuConfig(sb *sandbox.Sandbox, cfg *config.ServerConfig, restrict bool, ports sandbox.Ports) vm.RunConfig {

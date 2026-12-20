@@ -22,8 +22,12 @@ func contentTypeHas(t *testing.T, rec *httptest.ResponseRecorder, target, want s
 	}
 }
 
+// The brand is Homebase (Task 3.1 shell redesign): the wordmark, the
+// document title, and every shell copy say so. The sign-in screen's
+// "This is the home-server panel." sentence is a separate copy contract
+// (js/views/signin.js) and is NOT changed by the shell rename.
 func hasWordmark(body string) bool {
-	return strings.Contains(body, "home-server")
+	return strings.Contains(body, "Homebase")
 }
 
 // The embedded shell must arrive in the binary, not on disk at runtime: the
@@ -36,7 +40,10 @@ func TestRootServesEmbeddedShell(t *testing.T) {
 	contentTypeHas(t, rec, "/", "text/html")
 	body := rec.Body.String()
 	if !hasWordmark(body) {
-		t.Errorf("GET /: body lacks the home-server wordmark: %q", body)
+		t.Errorf("GET /: body lacks the Homebase wordmark: %q", body)
+	}
+	if !strings.Contains(body, "<title>Homebase</title>") {
+		t.Errorf("GET /: body lacks the Homebase document title: %q", body)
 	}
 	if !strings.Contains(body, `<main id="view">`) {
 		t.Errorf("GET /: body lacks the <main id=\"view\"> shell: %q", body)
@@ -67,6 +74,8 @@ func TestAppAssetsServeWithTheirTypes(t *testing.T) {
 	wants := map[string]string{
 		"/css/app.css":               "text/css",
 		"/js/app.js":                 "text/javascript",
+		"/js/command.js":             "text/javascript",
+		"/js/shell.js":               "text/javascript",
 		"/js/api.js":                 "text/javascript",
 		"/js/ui.js":                  "text/javascript",
 		"/js/controls.js":            "text/javascript",
@@ -74,6 +83,7 @@ func TestAppAssetsServeWithTheirTypes(t *testing.T) {
 		"/js/views/first-run.js":     "text/javascript",
 		"/js/views/dashboard.js":     "text/javascript",
 		"/js/views/sandbox.js":       "text/javascript",
+		"/js/views/assistant.js":     "text/javascript",
 		"/js/views/sandboxmodals.js": "text/javascript",
 		"/js/views/files.js":         "text/javascript",
 		"/js/views/logs.js":          "text/javascript",
@@ -187,5 +197,45 @@ func TestMountRegistersRootSubtree(t *testing.T) {
 	}
 	if !hasWordmark(rec.Body.String()) {
 		t.Errorf("mounted GET / lacks the wordmark: %q", rec.Body.String())
+	}
+}
+
+// TestPanelSecurityHeaders pins §1.7: EVERY response the panel handler
+// serves — shell HTML, CSS/JS assets, fonts, the shell-fallback deep link,
+// and the 404/405 error paths — carries the anti-framing policy. The panel
+// itself must never be framed (clickjacking: an attacker page embedding the
+// panel could drive the operator's household session), so frame-ancestors
+// is 'none' here; the agent proxy is the opposite case — it replaces the
+// upstream's framing with the exact "frame-ancestors <panelOrigin>" so only
+// Homebase may frame the agent UI (internal/agentproxy/response.go).
+func TestPanelSecurityHeaders(t *testing.T) {
+	h := Handler()
+	cases := []struct {
+		method string
+		target string
+		what   string
+	}{
+		{http.MethodGet, "/", "shell HTML"},
+		{http.MethodGet, "/css/app.css", "stylesheet"},
+		{http.MethodGet, "/js/app.js", "module entry"},
+		{http.MethodGet, "/fonts/archivo-400.woff2", "font asset"},
+		{http.MethodGet, "/deep/link", "shell fallback deep link"},
+		{http.MethodGet, "/js/typo.js", "404 asset path"},
+		{http.MethodPost, "/", "405 method path"},
+	}
+	want := [][2]string{
+		{"X-Frame-Options", "DENY"},
+		{"Content-Security-Policy", "frame-ancestors 'none'"},
+		{"X-Content-Type-Options", "nosniff"},
+		{"Referrer-Policy", "same-origin"},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.target, nil))
+		for _, kv := range want {
+			if got := rec.Header().Get(kv[0]); got != kv[1] {
+				t.Errorf("%s %s (%s): %s = %q, want %q", tc.method, tc.target, tc.what, kv[0], got, kv[1])
+			}
+		}
 	}
 }

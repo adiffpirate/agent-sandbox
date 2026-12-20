@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 var secretPattern = regexp.MustCompile(`^[0-9a-f]{48}$`)
@@ -306,4 +307,142 @@ func systemdUnescape(t *testing.T, s string) string {
 		out.WriteByte(s[i])
 	}
 	return out.String()
+}
+
+// TestReadEnvParsesExistingFile pins the read-only credential source: ReadEnv
+// parses an existing settings file with exactly the LoadEnv semantics — the
+// asb64: marker decodes byte-for-byte, legacy plaintext keeps the quote-strip
+// and trailing-trim rules, and the API key is validated — while never
+// generating anything and never touching the file.
+func TestReadEnvParsesExistingFile(t *testing.T) {
+	path := envPath(t)
+	exotic := ` pa"ss wör\d-1 `
+	writeTestEnv(t, path,
+		"# existing settings\n"+
+			"LLM_API_KEY=abc._:+/=-\n"+
+			"OPENCODE_PASSWORD=asb64:"+base64.StdEncoding.EncodeToString([]byte(exotic))+"\n"+
+			" \tHERMES_PASSWORD=\"legacy trim\"  \n", 0600)
+
+	env, err := ReadEnv(path)
+	if err != nil {
+		t.Fatalf("ReadEnv(%q): %v", path, err)
+	}
+	if env == nil {
+		t.Fatal("ReadEnv returned a nil Env")
+	}
+	if env.LLMAPIKey != "abc._:+/=-" {
+		t.Errorf("LLMAPIKey = %q, want abc._:+/=-", env.LLMAPIKey)
+	}
+	if env.OpenCodePassword != exotic {
+		t.Errorf("OpenCodePassword = %q, want the decoded %q", env.OpenCodePassword, exotic)
+	}
+	if env.HermesPassword != "legacy trim" {
+		t.Errorf("HermesPassword = %q, want legacy plaintext %q (quotes stripped, trailing space trimmed)", env.HermesPassword, "legacy trim")
+	}
+}
+
+// TestReadEnvMissingFile pins that a missing settings file is an error that
+// wraps os.ErrNotExist and that ReadEnv creates nothing — not the file, not
+// even its parent directories.
+func TestReadEnvMissingFile(t *testing.T) {
+	missing := envPath(t) // <tmp>/instances/test-id/.env, nothing created
+	_, err := ReadEnv(missing)
+	if err == nil {
+		t.Fatal("ReadEnv on a missing file: want error, got nil")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ReadEnv error = %v, want it to wrap os.ErrNotExist", err)
+	}
+	if _, statErr := os.Stat(missing); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("ReadEnv created the env file %q: %v", missing, statErr)
+	}
+	if _, statErr := os.Stat(filepath.Dir(filepath.Dir(missing))); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("ReadEnv created parent directories for %q: %v", missing, statErr)
+	}
+}
+
+// TestReadEnvBlankPasswordsStayBlank pins the fail-closed contract: a blank
+// password is reported blank (the manager/handler fail closed on it) instead
+// of being replaced with a generated secret.
+func TestReadEnvBlankPasswordsStayBlank(t *testing.T) {
+	path := envPath(t)
+	writeTestEnv(t, path, "LLM_API_KEY=\nOPENCODE_PASSWORD=\nHERMES_PASSWORD=   \n", 0600)
+
+	env, err := ReadEnv(path)
+	if err != nil {
+		t.Fatalf("ReadEnv: %v", err)
+	}
+	if env.OpenCodePassword != "" {
+		t.Errorf("OpenCodePassword = %q, want blank (ReadEnv must never generate)", env.OpenCodePassword)
+	}
+	if env.HermesPassword != "" {
+		t.Errorf("HermesPassword = %q, want blank (ReadEnv must never generate)", env.HermesPassword)
+	}
+	if env.LLMAPIKey != "" {
+		t.Errorf("LLMAPIKey = %q, want blank", env.LLMAPIKey)
+	}
+}
+
+// TestReadEnvNeverWritesFile pins the read-only guarantee on the filesystem:
+// repeated reads leave the bytes and the modification time exactly as they
+// were, even when the file would tempt a rewrite (the mtime is pinned to a
+// distinct past time so any write cannot hide behind clock resolution).
+func TestReadEnvNeverWritesFile(t *testing.T) {
+	path := envPath(t)
+	content := "# operator edited\nLLM_API_KEY=\nOPENCODE_PASSWORD=one\nHERMES_PASSWORD=two\n"
+	writeTestEnv(t, path, content, 0600)
+	fixed := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, fixed, fixed); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 3; i++ {
+		if _, err := ReadEnv(path); err != nil {
+			t.Fatalf("ReadEnv #%d: %v", i+1, err)
+		}
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != content {
+		t.Errorf("env bytes changed by ReadEnv:\ngot  %q\nwant %q", data, content)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(fixed) {
+		t.Errorf("env mtime changed by ReadEnv: %v, want %v", info.ModTime(), fixed)
+	}
+}
+
+// TestReadEnvValidatesAPIKey pins that the shared parser's validation applies
+// to the read-only path too: an unsafe key is an error, not a pass-through.
+func TestReadEnvValidatesAPIKey(t *testing.T) {
+	path := envPath(t)
+	writeTestEnv(t, path, "LLM_API_KEY=bad key!\nOPENCODE_PASSWORD=one\n", 0600)
+	if _, err := ReadEnv(path); !errors.Is(err, ErrAPIKeyChars) {
+		t.Errorf("ReadEnv with a bad key = %v, want ErrAPIKeyChars", err)
+	}
+}
+
+// TestReadEnvParsesLoadEnvOutput is the drift pin: whatever LoadEnv stores
+// (marker-encoded passwords, generated or reused) ReadEnv must parse back to
+// exactly the same Env, because the manager's credential cache reads the file
+// through ReadEnv while the rest of the appliance writes it through LoadEnv.
+func TestReadEnvParsesLoadEnvOutput(t *testing.T) {
+	path := envPath(t)
+	loaded, err := LoadEnv(path)
+	if err != nil {
+		t.Fatalf("LoadEnv: %v", err)
+	}
+	read, err := ReadEnv(path)
+	if err != nil {
+		t.Fatalf("ReadEnv after LoadEnv: %v", err)
+	}
+	if *read != *loaded {
+		t.Errorf("ReadEnv = %+v, want the LoadEnv values %+v", read, loaded)
+	}
 }
