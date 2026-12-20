@@ -52,8 +52,10 @@ type Deps struct {
 	// sandbox. A nil Web means this daemon cannot run the web pipe.
 	Web *webservices.Manager
 	// AgentProxies owns the per-sandbox session-gated agent listeners: the
-	// create route binds through it and the delete job releases it. Nil means
-	// this daemon has no proxy; every call is then a tolerated no-op.
+	// create route binds through it, the delete job releases it, and a real
+	// agent switch in the settings PATCH rebuilds it (the listener's agent is
+	// bind-time state). Nil means this daemon has no proxy; every call is
+	// then a tolerated no-op.
 	AgentProxies AgentProxyManager
 	// service overrides the sandbox service (tests inject hermetic seams).
 	service *sandboxService

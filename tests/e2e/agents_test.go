@@ -68,7 +68,9 @@ func TestBuildGoldenLive(t *testing.T) {
 // public AgentWeb port's session gate (cookie-less 401) and its proxied
 // answer (household session cookie reaches the guest agent), switches the
 // same sandbox to OpenCode and drives a prompt through the stub LLM over
-// the loopback upstream.
+// the loopback upstream, then proves the agent listener FOLLOWED the
+// switch: a household-session GET on the public port answers 200 from the
+// rebuilt OpenCode handler (the stale hermes-phase listener cannot).
 func TestRunBothAgentsRoundTrip(t *testing.T) {
 	auditScenario(t)
 	ensureGolden(t)
@@ -172,6 +174,28 @@ func TestRunBothAgentsRoundTrip(t *testing.T) {
 		t.Fatalf("assistant reply = %q, want the stub's negative reply line", reply)
 	}
 	t.Logf("OpenCode round trip through the stub LLM succeeded")
+
+	// The listener followed the switch. The agent proxy captures the sandbox's
+	// agent at bind time, so the settings PATCH's rebuild is what puts the
+	// OpenCode handler back on the public AgentWeb port: a household-session
+	// GET on /api/info there answers 200 with the OpenCode payload — the
+	// proxy injects the Basic credential server-side (the loopback 401/200
+	// pair above pins this endpoint's auth contract; /health is the
+	// Hermes-side unauthenticated endpoint, /api/info is the OpenCode-side
+	// equivalent). A stale hermes-phase listener could NOT answer here: its
+	// server-side Hermes login against OpenCode fails, and the handler
+	// answers 502/503 without a usable upstream answer.
+	rebuiltResp, err := proxied.Get(gatedWeb + "/api/info")
+	if err != nil {
+		t.Fatalf("panel-session GET on the rebuilt agent port: %v", err)
+	}
+	rebuiltBody, _ := io.ReadAll(io.LimitReader(rebuiltResp.Body, 1<<20))
+	rebuiltResp.Body.Close()
+	if rebuiltResp.StatusCode != http.StatusOK || !strings.Contains(string(rebuiltBody), "version") {
+		t.Fatalf("panel-session GET %s/api/info = %d after the agent switch, want 200 with the OpenCode payload through the REBUILT listener: %s",
+			gatedWeb, rebuiltResp.StatusCode, truncate(string(rebuiltBody), 300))
+	}
+	t.Logf("panel-session GET on AgentWeb :%d proxied to the switched OpenCode agent (200) — the listener followed the switch", sb.Ports.AgentWeb)
 }
 
 func sandboxPassword(t *testing.T, id string) string {

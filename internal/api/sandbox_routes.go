@@ -61,15 +61,19 @@ type sandboxService struct {
 	// (the reap-race guard); a seam so unit tests can stage the race.
 	webBootInFlight func() bool
 	// agentProxies is the daemon's agent-proxy manager (Deps.AgentProxies):
-	// createSandbox binds the sandbox's session-gated listener through it and
-	// the delete job releases it. Nil means no proxy — every call is a
-	// tolerated no-op, which is what the unit tests run with.
+	// createSandbox binds the sandbox's session-gated listener through it,
+	// the delete job releases it, and the settings PATCH rebuilds it when the
+	// agent really switches (the listener captures the agent at bind time).
+	// Nil means no proxy — every call is a tolerated no-op, which is what the
+	// unit tests run with.
 	//
-	// Listeners deliberately OUTLIVE the VM: stop, reset, restart, the golden
-	// rebuild's stopAll and backup/restore's temporary boots never touch
-	// them, so a stopped box keeps its gate up (401 without the household
-	// cookie, 502 once the guest is gone) and a rebuild or restore never has
-	// to re-bind. Only delete releases a listener.
+	// Listeners deliberately OUTLIVE the VM: stop, reset, a plain restart,
+	// the golden rebuild's stopAll and backup/restore's temporary boots
+	// never touch them, so a stopped box keeps its gate up (401 without the
+	// household cookie, 502 once the guest is gone) and a rebuild or
+	// restore never has to re-bind. Only delete releases a listener for
+	// good; a real agent switch releases and immediately re-binds it
+	// (rebuildAgentProxy).
 	agentProxies AgentProxyManager
 }
 
@@ -726,6 +730,23 @@ func (s *sandboxService) releaseAgentProxy(id string) {
 	}
 }
 
+// rebuildAgentProxy swaps one sandbox's agent listener so it serves the
+// sandbox's CURRENT settings. The listener's agent is captured at bind time
+// (agentproxy.Manager.Add), and Add is idempotent per ID+port, so a real
+// agent switch needs a full rebuild: the old listener is released first
+// (Remove also frees the port for the rebind), then the updated record is
+// bound. An Add failure is returned to the caller — the stale listener stays
+// released, so no wrong-agent handler keeps serving (fail closed); the next
+// daemon-start Sync rebinds. Nil manager = tolerated no-op, like every other
+// seam call.
+func (s *sandboxService) rebuildAgentProxy(sb *sandbox.Sandbox) error {
+	if s.agentProxies == nil {
+		return nil
+	}
+	s.agentProxies.Remove(sb.ID)
+	return s.agentProxies.Add(sb)
+}
+
 // startSandbox queues the start first so ErrJobRunning always wins; the
 // memory budget is enforced inside the job under the global boot lock.
 // sandboxDetailView is the full non-secret view served by GET /api/sandboxes/{id}.
@@ -1012,10 +1033,16 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bounce := false
+	agentChanged := false
 	settings := sb.Settings
 	if body.Agent != nil {
 		settings.Agent = *body.Agent
 		bounce = true
+		// The agent listener captures the agent AT BIND TIME, so only a REAL
+		// switch (a value that differs from the stored agent) rebuilds the
+		// listener through the create/delete seam; re-saving the same agent
+		// never churns it.
+		agentChanged = *body.Agent != sb.Settings.Agent
 	}
 	if body.Model != nil {
 		settings.Model = *body.Model
@@ -1114,6 +1141,16 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "registry_error", err)
 			return
 		}
+		if agentChanged {
+			// Rebuild the listener so it serves the new agent. A bind
+			// failure is an honest 500 (consistent with create): the stale
+			// listener is already released — no wrong-agent handler keeps
+			// serving — and the next daemon-start Sync rebinds.
+			if err := h.svc.rebuildAgentProxy(sb); err != nil {
+				writeErr(w, http.StatusInternalServerError, "agent_proxy_error", err)
+				return
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"restart": false})
 		return
 	}
@@ -1122,6 +1159,15 @@ func (h *handler) patchSettings(w http.ResponseWriter, r *http.Request) {
 		sb.Settings = settings
 		if err := h.svc.reg.Update(sb); err != nil {
 			return err
+		}
+		if agentChanged {
+			// Rebuild inside the job: serialized with the bounce and after
+			// the new settings are persisted, so the new listener serves the
+			// new agent. A failed Add fails the job honestly — the stale
+			// listener stays released and the VM is not bounced.
+			if err := h.svc.rebuildAgentProxy(sb); err != nil {
+				return err
+			}
 		}
 		return h.svc.runJob(sb, j, true)
 	})

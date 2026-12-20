@@ -1659,3 +1659,211 @@ func TestStopResetRestartKeepAgentProxy(t *testing.T) {
 		t.Errorf("stop/reset/restart re-bound the listener: %v", proxies.trace())
 	}
 }
+
+// ------------------- agent-switch listener rebuild (Task 5.4) ------------------
+//
+// agentproxy.Manager.Add captures the sandbox's agent AT BIND TIME, so a
+// settings PATCH that really switches the agent must rebuild the listener
+// (Remove then Add) through the same seam create/delete use — otherwise
+// AgentWeb keeps serving the OLD agent's handler until the daemon restarts.
+// An unchanged-agent PATCH must never churn the listener, and a failed
+// rebuild must fail closed honestly (the stale listener stays released).
+
+// seedSwitchSandbox seeds one opencode sandbox whose create-phase listener is
+// already bound through the proxy seam, and returns the registry record.
+func seedSwitchSandbox(t *testing.T, svc *sandboxService, proxies *fakeAgentProxy) *sandbox.Sandbox {
+	t.Helper()
+	sb, err := svc.reg.Create("switcher", "", sandbox.Settings{Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G", NetworkMode: "model-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxies.Add(sb); err != nil { // the create-phase bind
+		t.Fatal(err)
+	}
+	return sb
+}
+
+// TestPatchSettingsAgentSwitchRebuildsAgentProxy pins the stopped-path
+// contract: a PATCH whose agent actually differs from the stored agent
+// rebuilds the listener — Remove then Add, with the updated settings — while
+// an unchanged-agent PATCH never touches it.
+func TestPatchSettingsAgentSwitchRebuildsAgentProxy(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, _, _ := newTestServiceWithProxies(t, proxies)
+	sb := seedSwitchSandbox(t, svc, proxies)
+
+	// Stopped sandbox: the PATCH persists without a job, so the rebuild must
+	// land synchronously before the success response.
+	code, body := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"agent": "hermes"})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH agent switch = %d; %s", code, body)
+	}
+	var resp struct {
+		Restart bool `json:"restart"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil || resp.Restart {
+		t.Fatalf("stopped PATCH response = %s (%v)", body, err)
+	}
+	want := joined([]string{"add:" + sb.ID, "remove:" + sb.ID, "add:" + sb.ID})
+	if got := joined(proxies.trace()); got != want {
+		t.Fatalf("listener trace = %q, want %q (a real agent switch must rebuild the listener)", got, want)
+	}
+	if len(proxies.adds) != 2 {
+		t.Fatalf("Add calls = %d, want 2 (the create bind + the rebuild)", len(proxies.adds))
+	}
+	if added := proxies.adds[1]; added.Settings.Agent != "hermes" {
+		t.Errorf("rebuilt listener received agent %q, want hermes", added.Settings.Agent)
+	}
+	if first := proxies.adds[0]; first.Settings.Agent != "opencode" {
+		t.Errorf("create-phase record mutated to %q — the pins must observe distinct snapshots", first.Settings.Agent)
+	}
+	if got, err := svc.reg.Get(sb.ID); err != nil || got.Settings.Agent != "hermes" {
+		t.Fatalf("persisted settings = %#v, err %v", got, err)
+	}
+
+	// An unchanged-agent PATCH must NOT churn the listener.
+	before := joined(proxies.trace())
+	code, body = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"agent": "hermes"})
+	if code != http.StatusOK {
+		t.Fatalf("unchanged-agent PATCH = %d; %s", code, body)
+	}
+	if got := joined(proxies.trace()); got != before {
+		t.Errorf("unchanged-agent PATCH churned the listener: %q -> %q", before, got)
+	}
+}
+
+// TestPatchSettingsAgentSwitchAddFailureStoppedPathFailsClosed: when the
+// rebuilt listener cannot bind, the stopped-path PATCH answers an honest 500
+// agent_proxy_error carrying the manager's message. The stale listener is
+// already released (no wrong-agent handler keeps serving), and the next
+// daemon-start Sync rebinds — the settings change itself stays persisted.
+func TestPatchSettingsAgentSwitchAddFailureStoppedPathFailsClosed(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, _, _ := newTestServiceWithProxies(t, proxies)
+	sb := seedSwitchSandbox(t, svc, proxies)
+
+	proxies.addErr = errors.New("listen :9090: permission denied")
+	code, body := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"agent": "hermes"})
+	if code != http.StatusInternalServerError || errorCode(t, body) != "agent_proxy_error" {
+		t.Fatalf("switch with a failing Add = %d %s", code, body)
+	}
+	if !strings.Contains(string(body), "listen :9090: permission denied") {
+		t.Errorf("error message %q does not carry the manager's honest failure", body)
+	}
+	// The stale listener is gone: Remove ran before the failed Add. (The fake
+	// records the Add attempt before returning its error, so the trace ends
+	// with the failed rebind; the real manager binds nothing on failure.)
+	want := joined([]string{"add:" + sb.ID, "remove:" + sb.ID, "add:" + sb.ID})
+	if got := joined(proxies.trace()); got != want {
+		t.Errorf("listener trace = %q, want %q (the old listener must be released even when the rebuild fails)", got, want)
+	}
+	if len(proxies.removes) != 1 || proxies.removes[0] != sb.ID {
+		t.Errorf("removes = %v, want exactly the one released listener", proxies.removes)
+	}
+	if got, err := svc.reg.Get(sb.ID); err != nil || got.Settings.Agent != "hermes" {
+		t.Errorf("the accepted agent change should stay persisted for the next Sync: %#v, err %v", got, err)
+	}
+}
+
+// TestPatchSettingsAgentSwitchRebuildsInsideRestartJob pins the running-path
+// contract: the rebuild happens INSIDE the queued restart job — after the
+// settings are persisted and BEFORE the VM bounce — so the listener receives
+// the new settings and the swap is serialized with the restart. An
+// unchanged-agent PATCH on a live box still bounces but never churns.
+func TestPatchSettingsAgentSwitchRebuildsInsideRestartJob(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, ops, dir := newTestServiceWithProxies(t, proxies)
+	sb := seedSwitchSandbox(t, svc, proxies)
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true
+	// Trace the VM boot too: the rebuild must land before the bounce.
+	innerRun := svc.run
+	svc.run = func(target *sandbox.Sandbox, st orchestrator.RunState) error {
+		proxies.record("run")
+		return innerRun(target, st)
+	}
+
+	code, body := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"agent": "hermes"})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH agent switch = %d; %s", code, body)
+	}
+	var resp struct {
+		Restart bool          `json:"restart"`
+		Job     jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Restart || resp.Job.ID == "" {
+		t.Fatalf("running PATCH response = %s", body)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("restart job = %#v", snap)
+	}
+	want := joined([]string{"add:" + sb.ID, "remove:" + sb.ID, "add:" + sb.ID, "run"})
+	if got := joined(proxies.trace()); got != want {
+		t.Fatalf("listener+boot trace = %q, want %q (rebuild inside the job, before the bounce)", got, want)
+	}
+	if added := proxies.adds[1]; added.Settings.Agent != "hermes" {
+		t.Errorf("rebuilt listener received agent %q, want hermes", added.Settings.Agent)
+	}
+
+	// An unchanged-agent PATCH on a live box still bounces (existing agent
+	// semantics: any agent write rides the bounce ladder) but must not churn
+	// the listener.
+	before := joined(proxies.trace())
+	code, body = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"agent": "hermes"})
+	if code != http.StatusOK {
+		t.Fatalf("unchanged-agent PATCH = %d; %s", code, body)
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Restart || resp.Job.ID == "" {
+		t.Fatalf("unchanged-agent PATCH on a live box should still bounce: %s", body)
+	}
+	if snap := waitRouteJob(t, svc, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("unchanged-agent restart job = %#v", snap)
+	}
+	if got := joined(proxies.trace()); got != before+",run" {
+		t.Errorf("unchanged-agent PATCH churned the listener: %q -> %q (want only the boot trace)", before, got)
+	}
+}
+
+// TestPatchSettingsAgentSwitchJobFailureSurfaces: when the rebuild's Add
+// fails inside the running-path restart job, the job fails honestly with the
+// manager's message, the stale listener stays released, and the VM is NOT
+// bounced (the boot never runs).
+func TestPatchSettingsAgentSwitchJobFailureSurfaces(t *testing.T) {
+	proxies := &fakeAgentProxy{}
+	svc, h, ops, dir := newTestServiceWithProxies(t, proxies)
+	sb := seedSwitchSandbox(t, svc, proxies)
+	ops.runningDirs[sandbox.PathsFor(dir, sb.ID).Dir] = true
+	proxies.addErr = errors.New("listen :9090: permission denied")
+
+	code, body := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"agent": "hermes"})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH = %d; %s (the job is queued; its failure surfaces in the job)", code, body)
+	}
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitRouteJob(t, svc, resp.Job.ID)
+	if snap.Status != jobs.StatusError {
+		t.Fatalf("restart job = %#v, want error", snap)
+	}
+	if !strings.Contains(snap.Error, "listen :9090: permission denied") {
+		t.Errorf("job error %q does not carry the manager's honest failure", snap.Error)
+	}
+	if len(proxies.removes) != 1 || proxies.removes[0] != sb.ID {
+		t.Errorf("failed rebuild did not release the old listener: %v", proxies.trace())
+	}
+	if len(proxies.adds) != 2 {
+		t.Errorf("Add calls = %d, want 2 (the original bind + the failed rebuild)", len(proxies.adds))
+	}
+	if ops.runs != 0 {
+		t.Errorf("failed rebuild still booted the VM (runs=%d)", ops.runs)
+	}
+}
