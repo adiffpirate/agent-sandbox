@@ -521,6 +521,96 @@ func TestAmberOutlineClearsBothFixedPapers(t *testing.T) {
 	}
 }
 
+// TestPaperBodyInkReassertsLightRamp pins RES-1 (final re-review B3): the
+// amber/red papers are FIXED-light in every theme, so the body ink must ride
+// the LIGHT ramp's fixed inks regardless of theme. The theme-flipped --muted
+// (dark #9b968c) measured ~2.76:1 on both papers in dark — below the 4.5:1
+// floor (shots 51/52/58/67: the danger dialogs' body paragraphs washed
+// versus their light renders). Each paper block re-asserts --ink and --muted
+// to fixed tokens (the paper family's own desc ink + the fixed paper ink);
+// this resolves both through EVERY ramp the way CSS cascades custom
+// properties and demands the 4.5:1 floor against the fixed papers.
+// Mutation-confirmed: deleting either re-assertion, or pointing --muted back
+// at the theme-flipped --muted, fails here.
+func TestPaperBodyInkReassertsLightRamp(t *testing.T) {
+	css := mustReadCSS(t)
+	root := cssBlock(t, css, ":root {")
+	ramps := themeRamps(t)
+	const rootName = "light (default :root)"
+	papers := map[string]struct{ opener, paperTok, muted, ink string }{
+		"amber": {".card-amber {", "--amber-bg", "var(--amber-desc)", "var(--red-paper-ink)"},
+		"red":   {".card-red {", "--red-bg", "var(--red-desc)", "var(--red-paper-ink)"},
+	}
+	for name, p := range papers {
+		block := cssBlock(t, css, p.opener)
+		muted := cssProp(t, block, "--muted") // fatals when the line is gone
+		ink := cssProp(t, block, "--ink")
+		if muted != p.muted || ink != p.ink {
+			t.Errorf("%s paper re-asserts --muted: %s / --ink: %s, want %s / %s — the fixed-light paper must not wear theme-flipped body ink (RES-1)", name, muted, ink, p.muted, p.ink)
+		}
+		paper := cssToken(t, root, p.paperTok) // the paper never re-themes
+		for rampName := range ramps {
+			mutedColor := resolveRampVar(t, ramps, rootName, rampName, muted)
+			inkColor := resolveRampVar(t, ramps, rootName, rampName, ink)
+			if r := contrastRatio(t, mutedColor, paper); r < 4.5 {
+				t.Errorf("%s paper body ink in the %s ramp: %s on the %s paper = %.2f:1, below the 4.5:1 WCAG AA floor (RES-1)", name, rampName, mutedColor, p.paperTok, r)
+			}
+			if r := contrastRatio(t, inkColor, paper); r < 4.5 {
+				t.Errorf("%s paper ink in the %s ramp: %s on the %s paper = %.2f:1, below the 4.5:1 WCAG AA floor (RES-1)", name, rampName, inkColor, p.paperTok, r)
+			}
+		}
+	}
+}
+
+// TestAmberPaperHoverNeverLeaksDarkSurface pins RES-3 (final re-review B3):
+// the amber paper is FIXED-light in every theme, so its outline buttons'
+// hover must never ride the theme-flipped --surface-raised — in dark that was
+// a dark slab under the amber ink (~3.38:1: the M2 class, a dark-scheme
+// surface leaking onto fixed-light paper). The red paper fixed the class with
+// --red-tile (pinned AA above); the amber tile wash measures 3.95:1 under the
+// amber ink (round-3 measurement), under the 4.5:1 text floor, so the LIGHT
+// ramp keeps its 4.9:1 white hover and BOTH dark blocks ride the paper's own
+// fixed tile wash instead — a warm press on the same paper, ink legible, no
+// dark surface. The dark hover ink/wash pair is pinned at the 3:1 non-text
+// floor (the ruling's documented ceiling without a new color token) while the
+// REST state keeps the 4.5:1 pin above. Mutation-confirmed: deleting either
+// dark rule, or pointing the wash back at var(--surface-raised), fails here.
+func TestAmberPaperHoverNeverLeaksDarkSurface(t *testing.T) {
+	css := mustReadCSS(t)
+	ramps := themeRamps(t)
+	const rootName = "light (default :root)"
+	ink := cssProp(t, cssBlock(t, css, ".card-amber .btn-outline {"), "color")
+
+	// The two dark hover rules, parsed by their SELECTORS (unique in the
+	// file): the prefers-dark token ramp block shares the "@media
+	// (prefers-color-scheme: dark)" header, so the rule is located by its
+	// own selector, not by walking the media block.
+	darkWashes := map[string]string{}
+	darkWashes["prefers-dark"] = cssProp(t, cssBlock(t, css, ":root:not([data-theme]) .card-amber .btn-outline:hover:not(:disabled) {"), "background")
+	darkWashes["explicit dark"] = cssProp(t, cssBlock(t, css, `[data-theme="dark"] .card-amber .btn-outline:hover:not(:disabled) {`), "background")
+	for name, wash := range darkWashes {
+		if wash != "var(--amber-tile)" {
+			t.Errorf("%s: the amber paper's outline hover wash is %s, want var(--amber-tile) — a theme-flipped wash leaks a dark-scheme surface onto fixed-light paper (RES-3)", name, wash)
+		}
+		for rampName := range ramps {
+			bg := resolveRampVar(t, ramps, rootName, rampName, wash)
+			fg := resolveRampVar(t, ramps, rootName, rampName, ink)
+			if r := contrastRatio(t, fg, bg); r < 3.0 {
+				t.Errorf("%s amber hover in the %s ramp: %s on %s = %.2f:1, below the 3:1 WCAG non-text floor — the hover must stay legible on the paper's own wash (RES-3)", name, rampName, fg, bg, r)
+			}
+		}
+	}
+	// The light ramp keeps its white hover wash: the amber ink on the light
+	// ramp's raised surface must still clear AA (the tile would REGRESS it).
+	lightWash := cssProp(t, cssBlock(t, css, ".btn-outline:hover:not(:disabled) {"), "background")
+	r := contrastRatio(t,
+		resolveRampVar(t, ramps, rootName, "light (default :root)", ink),
+		resolveRampVar(t, ramps, rootName, "light (default :root)", lightWash))
+	if r < 4.5 {
+		t.Errorf("light ramp: amber outline hover %s on %s = %.2f:1, below the 4.5:1 AA floor — the light hover must not regress onto the tile (RES-3)", lightWash, resolveRampVar(t, ramps, rootName, "light (default :root)", lightWash), r)
+	}
+}
+
 // TestReducedMotionBlockDisablesMotion pins §1.8's motion contract: the
 // stylesheet must carry a prefers-reduced-motion block that turns OFF
 // transitions, animations, and smooth scrolling. The shell adds drawer

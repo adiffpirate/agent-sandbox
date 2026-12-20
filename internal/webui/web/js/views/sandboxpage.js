@@ -686,20 +686,29 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       actions: [actionButton("Stop", () => modals.stop(), busy || !running || !ready)],
     }).card);
 
-    // 8 · RED Reset (state gone, folder kept) — danger group.
-    danger.appendChild(mgmtCard({
+    // 8 · RED Reset (state gone, folder kept) — danger group. MIN-7/CAR-2
+    // ruling: the card carries exactly ONE commit-weight door — "Reset" —
+    // because two equal-weight red pills read as one action group with two
+    // destructive doors (shots 38/71). The spec's other half of the reset
+    // promise (a home backup made there is restorable from this page) rides
+    // as a QUIET link at the hierarchy floor — borderless, paper ink, the
+    // same weight family as the instructions modal's Reset-to-default — so
+    // the card reads as one destructive verb plus one quiet alternative.
+    // The modal states the route's real gate (stopped only) and lists the
+    // names the server has.
+    const resetCard = mgmtCard({
       icon: "list",
       variant: "card-red",
       title: "Reset to clean state",
       desc: "Your folder stays. The sandbox's working state starts over.",
-      actions: [
-        actionButton("Reset", () => modals.reset(), busy || !ready),
-        // The spec's other half of the reset promise: a home backup made
-        // there is restorable from this page. The modal states the route's
-        // real gate (stopped only) and lists the names the server has.
-        actionButton("Restore a backup", () => modals.backups(), busy || !ready),
-      ],
-    }).card);
+      actions: [actionButton("Reset", () => modals.reset(), busy || !ready)],
+    });
+    const restoreDoor = el("button", "btn btn-quiet", "Restore a backup");
+    restoreDoor.type = "button";
+    restoreDoor.disabled = busy || !ready;
+    restoreDoor.addEventListener("click", () => modals.backups());
+    resetCard.actionsNode.appendChild(restoreDoor);
+    danger.appendChild(resetCard.card);
 
     // 9 · RED Delete (asks about the folder — the modal does) — danger group.
     danger.appendChild(mgmtCard({

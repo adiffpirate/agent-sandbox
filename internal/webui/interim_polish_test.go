@@ -84,10 +84,13 @@ func TestInterimMin2RestoreDestructiveFamily(t *testing.T) {
 			t.Errorf("Restore modal lost the pinned body copy %q — keep the body copy (interim MIN-2)", want)
 		}
 	}
-	// The door on the Reset card stays a quiet outline (the modal is the
-	// destructive surface; the card door is not).
+	// The door on the Reset card stays OUT of the commit weight (the modal
+	// is the destructive surface; the card door is not). Final re-review
+	// MIN-7/CAR-2 moved it from an equal-weight red pill to the quiet floor
+	// weight — the door census in task10's TestModalVerbWeights pins the
+	// quiet door and forbids the pill coming back.
 	page := readWebFile(t, "js/views/sandboxpage.js")
-	if !strings.Contains(page, `actionButton("Restore a backup"`) {
+	if !strings.Contains(page, `el("button", "btn btn-quiet", "Restore a backup")`) {
 		t.Errorf("sandboxpage.js lost the Restore-a-backup door on the Reset card")
 	}
 }

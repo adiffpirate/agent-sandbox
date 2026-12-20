@@ -261,8 +261,8 @@ ASB_BROWSER_E2E=1 ASB_VISUAL_GALLERY=1 \
   go test -count=1 -run TestVisualGallery -v -timeout 5m
 ```
 
-Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` — 95 shots on the
-round-4 baseline: 46 desktop-light (cold sign-in/first-run/empty
+Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` — 101 shots on the
+round-5 baseline: 46 desktop-light (cold sign-in/first-run/empty
 dashboard/checklist, populated + empty dashboard, wizard step 1 under the
 create gate (the cold/main fixtures seed no golden, so interim MIN-3 blocks
 their walk — the gate notice + the disabled Next IS the honest shot there),
@@ -277,19 +277,25 @@ scrolled lower-cards shot + its five dialogs, the palette
 open/filtered/empty, the framed assistant + drawer + settings panel top/danger
 + nested modal, honest stopped/missing assistant states, and the
 wizard-walk fixture's UNGATED wizard walk — steps 1-5 + the name refusal
-(w01-w05, see below); 37 dark-theme
+(w01-w05, see below); 42 dark-theme
 recaptures of every distinct page/modal/panel (the cold sign-in guest screen
 — Task 9 review minor — dashboard, wizard step 1 under the gate, both
 sandbox pages, all ten sandbox modals + the danger-Cancel hover shots — the
 ramp where the theme-flipped hover wash used to swallow the fixed paper ink
 at ~1.01:1 (Task 10 fix round I-2), stop modal, files, logs, server +
 scrolled + all five server dialogs, framed assistant + drawer + panel
-top/danger, stopped/missing states, palette, and the wizard-walk fixture's
-ungated wizard step 1 (w06)); and 12 phone-390x844 (dashboard,
-drawer, palette, wizard under the gate, sandbox page, server, files, logs,
-Internet +
-instructions modals, panel over the frame, and the wizard-walk fixture's
-ungated wizard step 1 (w07)).
+top/danger, stopped/missing states, palette, the wizard-walk fixture's
+ungated wizard step 1 (w06) plus its steps 2-5 (w08-w11, round-5 GAP-2 —
+the dark ramp carries the whole ungated walk's tail) and the amber commit's
+hover on the fixed paper (k10b, round-5 RES-3 — the ramp where the
+theme-flipped wash used to leak a dark slab under fixed-light paper ink));
+and 13 phone-390x844 (dashboard,
+drawer, palette, wizard under the gate, sandbox page, server, files — the
+frame carrying the MIN-5/CAR-1 verb-attachment tripwire, the verbs pinned to
+the name row — logs, Internet +
+instructions modals, panel over the frame, the assistant-stopped frame
+(m12, round-5 GAP-1 — the Start door's phone rendering), and the
+wizard-walk fixture's ungated wizard step 1 (w07)).
 
 The wizard-walk fixture ("gallery-wizard-walk", round 4) exists because
 interim MIN-3 gates the create wizard while `golden.present` is false: the

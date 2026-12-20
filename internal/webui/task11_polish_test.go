@@ -296,13 +296,27 @@ func TestTask11CSSPolish(t *testing.T) {
 	if !strings.Contains(when, "tabular-nums") {
 		t.Errorf(".file-time lost tabular-nums — timestamps must align")
 	}
+	// Final re-review MIN-5/CAR-1 lockstep: the phone row is no longer a
+	// wrapping flex row (the full-width name dropped the verbs onto the meta
+	// line BELOW a wrapped name — shot 83-m07) but a TWO-COLUMN grid that
+	// pins the verb group to the name row. The anti-shred contract stays:
+	// the name column is minmax(0, 1fr) and the name keeps overflow-wrap:
+	// anywhere, so a long guest-authored name wraps inside its column.
 	rowPhone := cssBlock(t, m640, ".file-row {")
-	if !strings.Contains(rowPhone, "flex-wrap: wrap") {
-		t.Errorf("the 640px .file-row does not wrap — a long name shreds to one word per line on phones")
+	if !strings.Contains(rowPhone, "display: grid") || !strings.Contains(rowPhone, "minmax(0, 1fr)") {
+		t.Errorf("the 640px .file-row is not the two-column verb-attached grid — verbs detach from the name or the name shreds (MIN-5/CAR-1)")
 	}
 	namePhone := cssBlock(t, m640, ".file-name, .name-btn {")
-	if !strings.Contains(namePhone, "100%") {
-		t.Errorf("the 640px name rule does not give the name its own line (flex basis 100%%)")
+	if !strings.Contains(namePhone, "grid-column: 1") {
+		t.Errorf("the 640px name rule does not place the name in the wrapping column (grid-column 1)")
+	}
+	actionsPhone := cssBlock(t, m640, ".file-actions {")
+	if !strings.Contains(actionsPhone, "grid-column: 2") || !strings.Contains(actionsPhone, "grid-row: 1") {
+		t.Errorf("the 640px verb group is not pinned to the NAME row (grid column 2, row 1) — the verbs detach from the name (MIN-5/CAR-1)")
+	}
+	metaPhone := cssBlock(t, m640, ".file-meta {")
+	if !strings.Contains(metaPhone, "grid-column: 1") || !strings.Contains(metaPhone, "grid-row: 2") {
+		t.Errorf("the 640px meta pair is not placed under the name (grid column 1, row 2)")
 	}
 
 	// Logs: the active tab is a raised chip with an accent underline —
@@ -427,6 +441,9 @@ func TestTask11CSSPolish(t *testing.T) {
 		".file-time":                        when,
 		".file-row (640px)":                 rowPhone,
 		".file-name, .name-btn (640px)":     namePhone,
+		".file-actions (640px)":             actionsPhone,
+		".file-meta (640px)":                metaPhone,
+		".file-meta":                        cssBlock(t, css, ".file-meta {"),
 		".log-tab":                          tab,
 		".log-tab:hover":                    tabHover,
 		".log-tab.is-active":                tabActive,

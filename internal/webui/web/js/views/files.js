@@ -368,14 +368,18 @@ export function renderFiles(ctx, params) {
 
     // Folders get no size (a directory's byte count means nothing) — the
     // empty cell keeps the size/time columns aligned; files carry the
-    // humanised size and the exact byte count in the title.
+    // humanised size and the exact byte count in the title. The quiet meta
+    // pair rides ONE node so the phone grid (MIN-5/CAR-1) can place it
+    // under the name while the verbs stay on the name row.
+    const meta = el("div", "file-meta");
     const size = el("span", "file-size", entry.dir ? "" : humanSize(entry.size));
     if (!entry.dir) size.title = entry.size + " bytes";
-    row.appendChild(size);
+    meta.appendChild(size);
 
     const when = el("span", "file-time", humanDate(entry.modTime));
     when.title = entry.modTime; // raw RFC3339 stays readable to support
-    row.appendChild(when);
+    meta.appendChild(when);
+    row.appendChild(meta);
 
     if (!entry.dir) {
       const acts = el("div", "file-actions");

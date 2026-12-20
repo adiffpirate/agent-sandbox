@@ -333,6 +333,36 @@ func TestModalVerbWeights(t *testing.T) {
 	if !strings.Contains(mod, `row.appendChild(el("span", null, name));`) {
 		t.Errorf("restore modal does not render the bare backup name — names only, never invented dates (m11)")
 	}
+
+	// Final re-review MIN-7/CAR-2 ruling — the danger trio's door census.
+	// The group carries ONE commit-weight door per card: Stop rides the
+	// amber paper's outline (recoverable caution), Reset and Delete the red
+	// paper's outline (destructive). The Reset card's alternative route
+	// (Restore a backup) rides the QUIET floor weight — borderless, paper
+	// ink — not an equal-weight red pill: two identical red commits read as
+	// one action group with two destructive doors (shots 38/71). The modals
+	// above are unchanged by the ruling; this is the card-side half of the
+	// same ramp. Mutation-confirmed: reverting the door to actionButton (or
+	// adding a second commit pill to the Reset card) fails this pin.
+	page := readWebFile(t, "js/views/sandboxpage.js")
+	stopCard := jsSlice(t, page, "// 7 · AMBER Stop", "// 8 · RED Reset")
+	if !strings.Contains(stopCard, `variant: "card-amber"`) || strings.Count(stopCard, "actionButton(") != 1 {
+		t.Errorf("the Stop card is not a single-door amber paper — the recoverable end of the danger trio (interim D-3 + MIN-7 ruling)")
+	}
+	resetCard := jsSlice(t, page, "// 8 · RED Reset", "// 9 · RED Delete")
+	if n := strings.Count(resetCard, "actionButton("); n != 1 {
+		t.Errorf("the Reset card has %d commit-weight doors, want exactly 1 — one destructive commit per card (MIN-7/CAR-2)", n)
+	}
+	if !strings.Contains(resetCard, `el("button", "btn btn-quiet", "Restore a backup")`) {
+		t.Errorf("the Reset card lost the quiet Restore-a-backup door — the alternative route rides the floor weight (MIN-7/CAR-2)")
+	}
+	if strings.Contains(resetCard, `actionButton("Restore a backup"`) {
+		t.Errorf("the Reset card's Restore door is back at commit weight — two equal-weight red pills read as one action group (MIN-7/CAR-2)")
+	}
+	deleteCard := jsSlice(t, page, "// 9 · RED Delete", "mount.appendChild(cards)")
+	if !strings.Contains(deleteCard, `variant: "card-red"`) || strings.Count(deleteCard, "actionButton(") != 1 {
+		t.Errorf("the Delete card is not a single-door red paper — the destructive end of the danger trio (MIN-7 ruling)")
+	}
 }
 
 // TestServerPagePolish pins the System Settings half: checklist state chips
@@ -397,13 +427,19 @@ func TestServerPagePolish(t *testing.T) {
 			t.Errorf("server.js lost %s — affirmative commits are filled (M3)", want)
 		}
 	}
-	// The destructive verbs keep their hierarchy.
+	// The destructive verbs keep their hierarchy. RES-2 lockstep: the
+	// rebuild dialog's commit (and the refusal's secondary verb) wear the
+	// door's word — conditional on the image's presence, the same fact the
+	// card's label keys on (interim D-1) — while both stay danger-outline.
 	for _, want := range []string{
-		`button("Rebuild", "btn-danger-outline")`,
-		`button("Stop them and rebuild", "btn-danger-outline")`,
+		`const verb = goldenState.present ? "Rebuild" : "Build";`,
+		`const stopThemLabel = goldenState.present ? "Stop them and rebuild" : "Stop them and build";`,
+		`button(verb, "btn-danger-outline")`,
+		`button(stopThemLabel, "btn-danger-outline")`,
+		`title: verb + " the system image"`,
 	} {
 		if !strings.Contains(srv, want) {
-			t.Errorf("server.js lost %s — destructive confirms stay danger-outline", want)
+			t.Errorf("server.js lost %s — the rebuild dialog wears the door's word (RES-2) and destructive confirms stay danger-outline", want)
 		}
 	}
 }

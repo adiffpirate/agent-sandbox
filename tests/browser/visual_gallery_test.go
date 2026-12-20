@@ -12,10 +12,14 @@
 // gate shots (interim MIN-3 gates the walk while golden.present is false).
 //
 // It is NOT an acceptance pin: the only assertions are setup sanity (the
-// waits below), the JS-dialog tripwire, the air-gap policy, and the
+// waits below), the JS-dialog tripwire, the air-gap policy, the
 // danger-group scroll readback (Minor 2 of the review: the shot must never
-// repeat the previous frame). The product of the run is the screenshot
-// inventory itself (audit-phase-b.md reads it).
+// repeat the previous frame), and the phone files-row verb-attachment
+// tripwire (final re-review MIN-5/CAR-1: the verbs must ride the name row).
+// The product of the run is the screenshot inventory itself (audit-phase-b.md
+// reads it). Round 5 added six frames: the ungated dark wizard steps 2-5
+// (w08-w11, GAP-2), the amber commit's hover on the fixed paper in dark
+// (k10b, RES-3), and the phone assistant-stopped frame (m12, GAP-1).
 //
 // Safety contract (same class as (a)/(d)/(e) and the Homebase scenarios):
 //
@@ -298,6 +302,10 @@ func TestVisualGallery(t *testing.T) {
 	galleryDangerHoverWalk(tab, "k08b", "-dark")
 	galleryAlphaPage(tab, "k09-sandbox-running-dark")
 	galleryRunStopModal(tab, "k10-modal-stop-dark")
+	// RES-3 evidence: the amber paper's own hover wash under the amber
+	// commit in dark — the ramp where the theme-flipped --surface-raised
+	// used to leak a dark slab under fixed-light paper ink (the M2 class).
+	galleryAmberCommitHoverShot(tab, "k10b-modal-stop-commit-hover-dark")
 	galleryFilesPage(tab, "k11-files-dark")
 	galleryLogsPage(tab, "k12-logs-dark")
 	galleryServerPage(tab, "k13-server-dark")
@@ -358,6 +366,14 @@ func TestVisualGallery(t *testing.T) {
 	tab.waitExpr(`all('.file-row').length>=4`, "phone files listing", 20*time.Second)
 	tab.settle(1200 * time.Millisecond)
 	tab.shot("m07-files-phone")
+	// MIN-5/CAR-1 tripwire: on the phone the verb group rides the NAME row —
+	// the actions' box overlaps the name's vertical span, stops above the
+	// meta line, and sits flush to the row's right edge. The old full-width
+	// name wrap dropped Download/Delete onto the meta line below a wrapped
+	// name (shot 83-m07); a detached verb group fails here, not by eye.
+	if got := tab.jsStr(`(function(){var r=all('.file-row').find(function(x){return x.querySelector('.file-actions');});if(!r)return 'NOROW';var a=r.querySelector('.file-actions').getBoundingClientRect();var m=r.querySelector('.file-meta');if(!m)return 'NOMETA';var mr=m.getBoundingClientRect();var n=r.querySelector('.file-name').getBoundingClientRect();if(!(a.top<n.bottom&&a.bottom>n.top))return 'DETACHED';if(a.bottom>mr.top+4)return 'BELOW-META';var rr=r.getBoundingClientRect();if(rr.right-a.right>24)return 'NOT-FLUSH';return 'OK';})()`); got != "OK" {
+		t.Fatalf("phone files row verb attachment = %q, want OK — the verbs must ride the name row (final re-review MIN-5/CAR-1)", got)
+	}
 
 	tab.call(`(function(){location.hash='#/s/`+betaID+`/logs';return 'OK';})()`, "gallery-phone-logs")
 	tab.wantText("System startup", "gallery-phone-logs-tab")
@@ -389,6 +405,10 @@ func TestVisualGallery(t *testing.T) {
 	galleryEnterAssistant(tab)
 	galleryPanelTopShot(tab, "m11-panel-phone")
 	galleryLeaveAssistant(tab)
+	// GAP-1 closed (round 5): the stopped assistant's Start door on the
+	// phone — the round-4 phone set had no stopped frame, so the new door's
+	// phone rendering was unverified (desktop light+dark: 40, 72).
+	galleryStoppedState(tab, "m12-assistant-stopped-phone")
 	tab.setViewport(1280, 800)
 
 	// ------------------ wizard-walk fixture: seeded golden -------------------
@@ -450,6 +470,13 @@ func TestVisualGallery(t *testing.T) {
 	walkTab.call(`jsClick('#theme-toggle')`, "walk-theme-dark")
 	walkTab.waitExpr(`document.documentElement.getAttribute('data-theme')==='dark'`, "walk theme dark", 10*time.Second)
 	galleryWizardOpenShot(walkTab, "w06-wizard-name-dark", "escape")
+	// GAP-2 closed (round 5): the dark ramp now carries the ungated walk's
+	// tail — steps 2-5 — not only step 1. The round-4 report queued exactly
+	// this ("extend the fixture's dark capture to steps 2-5").
+	galleryWizardDarkSteps(walkTab, wizardSlugs{
+		step2: "w08-wizard-assistant-dark", step3: "w09-wizard-internet-dark",
+		step4: "w10-wizard-sizing-dark", step5: "w11-wizard-addons-dark",
+	})
 	walkTab.call(`jsClick('#theme-toggle')`, "walk-theme-auto")
 	walkTab.waitExpr(`!document.documentElement.hasAttribute('data-theme')`, "walk theme auto", 10*time.Second)
 
@@ -549,6 +576,66 @@ func galleryWizardOpenShot(tab *browserTab, slug, closer string) {
 		tab.pressKey(kb.Escape)
 	}
 	tab.waitExpr(`all('.overlay-backdrop').length===0`, slug+"-closed", 10*time.Second)
+}
+
+// galleryWizardDarkSteps walks steps 2→5 of the seeded (ungated) wizard in
+// the live theme and shoots each: GAP-2 closed — the round-4 fixture scoped
+// the dark capture to step 1 (w06), so the dark ramp carried no ungated
+// steps 2-5. It reopens from the topbar, RE-VERIFIES the ungated regime (a
+// gated open fails loudly instead of silently shooting gate frames as the
+// walk), passes step 1's name, and closes at step 5 with Escape — Create is
+// never clicked, same safety contract as the light walk.
+func galleryWizardDarkSteps(tab *browserTab, sl wizardSlugs) {
+	tab.clickText("button", "New sandbox", "wizard-dark-steps-open")
+	tab.wantText("Step 1 of 5 — Name", "wizard-dark-steps-step1")
+	tab.waitExpr(`!document.querySelector('.overlay-sheet .wiz-gate')`, "wizard-dark-steps-ungated", 10*time.Second)
+	tab.setField("Sandbox name", "gallery-probe")
+	tab.clickText("button", "Next", "wizard-dark-steps-next1")
+
+	tab.wantText("Step 2 of 5 — Pick your assistant", sl.step2)
+	tab.pickTile("OpenCode")
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step2)
+	tab.clickText("button", "Next", sl.step2+"-next")
+
+	tab.wantText("Step 3 of 5 — Internet", sl.step3)
+	tab.pickTile("Nothing but the model (default)")
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step3)
+	tab.clickText("button", "Next", sl.step3+"-next")
+
+	tab.wantText("Step 4 of 5 — Sizing", sl.step4)
+	tab.pickTile("Standard")
+	galleryWaitModelOptions(tab)
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step4)
+	tab.clickText("button", "Next", sl.step4+"-next")
+
+	tab.wantText("Step 5 of 5 — Add-ons", sl.step5)
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step5)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`all('.overlay-backdrop').length===0`, sl.step5+"-closed", 10*time.Second)
+}
+
+// galleryAmberCommitHoverShot is the RES-3 evidence: the amber paper's hover
+// wash under the amber COMMIT in the live theme. The pointer parks on the
+// Stop commit (hover only — the verb is never clicked) and the computed
+// background is read back against --amber-tile, the paper's own fixed wash
+// (the red paper's I-2 readback's amber sibling): a hover that leaks the
+// theme-flipped --surface-raised — a dark slab under fixed-light paper ink,
+// the M2 class — fails the readback instead of shooting a rest-state frame.
+// The dialog closes with Cancel; the commit is never touched.
+func galleryAmberCommitHoverShot(tab *browserTab, slug string) {
+	tab.cardAction("Stop sandbox", "Stop", slug+"-open")
+	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, slug+"-backdrop", 10*time.Second)
+	tab.settle(600 * time.Millisecond)
+	tab.hoverModalButton("Stop", "--amber-tile", slug+"-hover-locate")
+	tab.settle(800 * time.Millisecond) // the hover background transition finishes before the shot
+	tab.shot(slug)
+	tab.parkPointer()
+	tab.modalClick("Cancel", slug+"-close")
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, slug+"-closed", 10*time.Second)
 }
 
 // galleryWaitModelOptions gives the live endpoint probe a bounded, lenient

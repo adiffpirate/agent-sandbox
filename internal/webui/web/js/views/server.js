@@ -818,15 +818,24 @@ export function renderServer(ctx) {
     let dialog = null;
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => dialog.close());
+    // RES-2: the dialog wears the door's word. The card's label is
+    // conditional on the image's presence (interim D-1: "Build" beside
+    // "Not built", "Rebuild" beside "Ready"), so the title and the commit
+    // follow the same fact — an operator who just clicked "Build" is no
+    // longer told "Rebuild". The refusal's secondary verb and its offer
+    // sentence carry the same word.
+    const goldenState = golden();
+    const verb = goldenState.present ? "Rebuild" : "Build";
+    const stopThemLabel = goldenState.present ? "Stop them and rebuild" : "Stop them and build";
     // The second verb the spec asks for ("refuses while any sandbox runs,
     // after offering to stop them"): both stay hidden until the server
     // refuses, and the server's own sentence (which names the sandboxes)
     // stays visible in `line` as the reason.
-    const stopThem = button("Stop them and rebuild", "btn-danger-outline");
+    const stopThem = button(stopThemLabel, "btn-danger-outline");
     stopThem.hidden = true;
-    const offer = el("p", "panel-note", "Choose \u201cStop them and rebuild\u201d to stop them and carry on.");
+    const offer = el("p", "panel-note", "Choose \u201c" + stopThemLabel + "\u201d to stop them and carry on.");
     offer.hidden = true;
-    const go = button("Rebuild", "btn-danger-outline");
+    const go = button(verb, "btn-danger-outline");
 
     const body = [
       el("p", "card-desc", "Every sandbox starts fresh from the new image on its next start."),
@@ -870,7 +879,7 @@ export function renderServer(ctx) {
     stopThem.addEventListener("click", () =>
       runJob(dialog, "/api/server/build", buildBody(true), line, [go, stopThem]));
 
-    dialog = openModal({ title: "Rebuild the system image", variant: "card-red", body, actions: [cancel, stopThem, go] });
+    dialog = openModal({ title: verb + " the system image", variant: "card-red", body, actions: [cancel, stopThem, go] });
   }
 
   function modelDialog() {

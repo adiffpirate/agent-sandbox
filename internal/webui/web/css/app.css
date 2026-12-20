@@ -770,6 +770,16 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
      there (pinned in color_contract_test), so the ring rides it inside the
      paper instead of leaking the theme's ring onto fixed-light. */
   --focus-ring: var(--accent);
+  /* RES-1: the paper is FIXED-light in every theme, so the body ink rides
+     the LIGHT ramp's fixed inks regardless of theme. The theme-flipped
+     --muted (the dark ramp's warm grey) measured ~2.76:1 on this paper in
+     dark (shots 51/52/58/67) — below the 4.5:1 floor. Custom properties inherit, so
+     every descendant (panel-note, field-label, quiet doors, links) reads
+     the fixed ink set in every theme: the muted ink is the paper family's
+     own fixed desc ink, the ink is the fixed paper-ink token. Pinned in
+     color_contract_test (TestPaperBodyInkReassertsLightRamp). */
+  --ink: var(--red-paper-ink);
+  --muted: var(--amber-desc);
 }
 .card-amber .card-title { color: var(--amber-title); }
 .card-amber .card-desc { color: var(--amber-desc); }
@@ -793,6 +803,12 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
      3:1 floor). Both are pinned in color_contract_test. */
   color-scheme: light;
   --focus-ring: var(--accent);
+  /* RES-1: same paper contract as the amber variant — the body ink rides
+     the LIGHT ramp's fixed inks in every theme (the theme-flipped --muted
+     measured ~2.76:1 on this paper in dark), so the danger dialogs' body
+     copy never washes out against the fixed paper. */
+  --ink: var(--red-paper-ink);
+  --muted: var(--red-desc);
 }
 .card-red .card-title { color: var(--red-title); }
 .card-red .card-desc { color: var(--red-desc); }
@@ -849,6 +865,21 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    the paper's own deeper wash: the hover reads as a warm press on the same
    paper, in both themes, and keeps every fixed ink at AA. */
 .card-red .btn-outline:hover:not(:disabled) { background: var(--red-tile); }
+/* RES-3: the amber paper's hover wash. The red paper fixed this class of
+   leak with --red-tile, which clears AA under the red ink; the amber tile
+   wash measures 3.95:1 under the amber ink (round-3 measurement), under the
+   4.5:1 text floor — so the amber hover cannot ride the tile in the LIGHT
+   ramp (that would regress the light hover's 4.9:1 white wash). What it
+   MUST never do is leak the theme-flipped --surface-raised onto fixed-light
+   paper in DARK (~3.38:1 under the amber ink: a dark slab under light ink,
+   the M2 class). In BOTH dark blocks the amber hover therefore rides the
+   paper's own fixed tile wash — warm on the paper, ink legible, no
+   dark-scheme surface. Pinned in color_contract_test
+   (TestAmberPaperHoverNeverLeaksDarkSurface). */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); }
+}
+[data-theme="dark"] .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); }
 .btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
 .btn-danger-outline:hover:not(:disabled) { background: var(--red-bg); }
 /* Quiet text action (Reset to default and friends): the hierarchy floor —
@@ -856,6 +887,10 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    without disturbing it. The pointer acknowledges with ink on a wash. */
 .btn-quiet { color: var(--muted); background: transparent; border-color: transparent; }
 .btn-quiet:hover:not(:disabled) { color: var(--ink); background: var(--bg); }
+/* MIN-7/CAR-2: the Reset card's quiet alternative door hovers into the
+   paper's own tile wash — never the theme-flipped --bg the quiet verb's
+   base hover rides (a dark slab on fixed-light paper in dark). */
+.card-red .btn-quiet:hover:not(:disabled) { background: var(--red-tile); }
 a.btn { text-decoration: none; display: inline-block; text-align: center; }
 
 .icon-btn {
@@ -1720,6 +1755,11 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
    instead of ragged grey fragments. */
 .file-size { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 56px; text-align: right; }
 .file-time { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The quiet meta pair (size + time) rides ONE node so the phone grid can
+   place it under the name while the verbs stay on the name row
+   (final re-review MIN-5/CAR-1). Desktop: the row's own gap keeps the
+   12px rhythm between the three columns. */
+.file-meta { display: flex; gap: 12px; align-items: center; }
 .file-actions { display: flex; gap: 6px; margin-left: auto; }
 .btn-sm { padding: 6px 12px; font-size: 12px; }
 /* Upload progress: honest percent, one line at a time. */
@@ -1857,11 +1897,26 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .sb-start { width: 100%; margin-left: 0; }
   .addon-row { flex-wrap: wrap; }
   .card-row { flex-wrap: wrap; }
-  /* Files rows (Task 11, m9): the name takes its own full-width line on a
-     phone — squeezed into a flex row beside size/time/actions, a long
-     guest-authored name shredded to one word per line. */
-  .file-row { flex-wrap: wrap; }
-  .file-name, .name-btn { flex: 1 1 100%; }
+  /* Files rows on a phone (Task 11 m9, amended by final re-review
+     MIN-5/CAR-1): a TWO-COLUMN grid pins the verb group to the NAME row —
+     column 1 carries the name (with the quiet size/time meta under it),
+     column 2 carries Download/Delete aligned with the name. The old
+     full-width name dropped the verbs onto the meta line BELOW a
+     (possibly multi-line) name, detaching them from the file they act on
+     (shot 83-m07). The name column is minmax(0, 1fr) and the name keeps
+     overflow-wrap: anywhere, so a long guest-authored name still wraps
+     inside its column instead of shredding; folder rows occupy column 1
+     and leave column 2 empty. Light and dark alike. */
+  .file-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 12px;
+    row-gap: 2px;
+  }
+  .file-name, .name-btn { grid-column: 1; grid-row: 1; }
+  .file-meta { grid-column: 1; grid-row: 2; }
+  .file-actions { grid-column: 2; grid-row: 1; margin-left: 0; }
 
   .wiz-tiles { flex-direction: column; }
   .wiz-inline { flex-direction: column; align-items: stretch; }
