@@ -433,8 +433,13 @@ export function renderServer(ctx) {
     if (chips) body.appendChild(chips);
     if (extra) body.appendChild(extra);
     card.appendChild(body);
-    for (const action of actions) card.appendChild(action);
-    return { card, descNode };
+    // Self-eval round 1 (Minor-1): same action GROUP as the sandbox page's
+    // mgmtCard — on a phone the verbs wrap whole and right-align instead of
+    // stranding a lone verb (the model card's Change) under the icon column.
+    const actionsNode = el("div", "card-actions");
+    for (const action of actions) actionsNode.appendChild(action);
+    card.appendChild(actionsNode);
+    return { card, descNode, actionsNode };
   }
 
   function actionButton(label, onClick, busy) {

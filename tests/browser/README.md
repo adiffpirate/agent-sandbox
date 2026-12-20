@@ -92,7 +92,10 @@ Pinned by scenario:
   open over the panel — pill inert + backdrop-covered; the dock hides while
   the drawer is open), the stopped route's gear + honest Stopped panel, and
   the 390px phone fit (sheet inside the viewport, no horizontal overflow,
-  internal body scroll)
+  internal body scroll, and — self-eval round 1 Minor-1 — the Password
+  card's three verbs riding in ONE flush-right `.card-actions` group with no
+  loose button sibling, so a phone row can never strand a lone left-aligned
+  verb under the icon column)
 - shell context surfaces (TestHomebaseAssistant, VM-free): the topbar
   contextual title (`#context-title` — the sandbox's name on `#/s/<id>`,
   "Sandboxes" on `#/`, "System Settings" on `#/server`). The static export

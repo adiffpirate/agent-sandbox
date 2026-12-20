@@ -880,6 +880,14 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');b.scrollTop=60;var moved=b.scrollTop>0;b.scrollTop=0;return String(moved);})()`); got != "true" {
 		t.Fatal("the phone panel body did not scroll")
 	}
+	// Self-eval round 1 (Minor-1): the Password card's three verbs ride in ONE
+	// .card-actions group, flush to the card's content right edge — no loose
+	// button sibling that a phone row would strand as a lone left-aligned
+	// orphan under the icon column (shots 90/96; same family on the server
+	// page's model card, shot 91). Regression pin for the wrap-as-a-group fix.
+	if got := tab.jsStr(`(function(){var c=all('.card.mgmt-card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='Password';});if(!c)return 'NOCARD';var loose=Array.from(c.children).filter(function(x){return x.tagName==='BUTTON'||x.tagName==='A';});if(loose.length)return 'LOOSE-VERBS:'+loose.length;var g=c.querySelector('.card-actions');if(!g)return 'NOGROUP';var n=g.querySelectorAll('button,a').length;if(n!==3)return 'GROUP-CHILDREN:'+n;var cr=c.getBoundingClientRect();var gr=g.getBoundingClientRect();var padR=parseFloat(getComputedStyle(c).paddingRight)||0;var off=Math.round((cr.right-padR)-gr.right);if(Math.abs(off)>2)return 'NOT-FLUSH-RIGHT:'+off;return 'OK';})()`); got != "OK" {
+		t.Fatalf("phone Password card action group contract = %q, want OK (three verbs in one flush-right group)", got)
+	}
 	tab.settle(1500 * time.Millisecond)
 	tab.shot("h15-phone-panel")
 	tab.pressKey(kb.Escape)

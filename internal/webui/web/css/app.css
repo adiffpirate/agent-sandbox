@@ -1564,6 +1564,14 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 }
 .mgmt-card { display: flex; align-items: center; gap: 16px; padding: 18px 20px; }
 .mgmt-card .icon-tile { width: 40px; height: 40px; border-radius: 12px; }
+/* Self-eval round 1 (Minor-1): a card's verbs ride in ONE group, never as
+   loose siblings of the icon and body. On a wide row the group sits flush
+   right exactly as before (the body's flex-grow absorbs the slack); on a
+   phone row it wraps WHOLE instead of splitting the verbs across rows with
+   a lone left-aligned orphan under the icon column. An action-less card
+   keeps its old geometry: the empty group leaves the flow. */
+.card-actions { display: flex; align-items: center; gap: 16px; }
+.card-actions:empty { display: none; }
 /* Revealed password value: mono, and it only exists in an explicitly revealed
    card (views re-render it back to dots; never cached in state). */
 .mono-value { font-family: var(--font-mono); font-size: 13px; word-break: break-all; }
@@ -1603,12 +1611,17 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 .file-row:last-of-type { border-bottom: 0; }
 /* Subtle row affordance: a raised surface under the pointer. */
 .file-row:hover { background: var(--surface-raised); border-radius: var(--radius-btn); }
-.file-name { flex: 1; font-size: 14px; word-break: break-all; }
+/* Self-eval round 1 (Minor-2): guest-authored names wrap GRACEFULLY — at
+   spaces and hyphens first, mid-word only when a single token cannot fit a
+   line (overflow-wrap anywhere also shrinks min-content, so a flex row can
+   always shrink instead of overflowing). word-break: break-all shredded
+   every word at the line edge, even ones that fit whole on the next line. */
+.file-name { flex: 1; font-size: 14px; overflow-wrap: anywhere; }
 /* Directory names are buttons (the folder is view state, not a hash route). */
 .name-btn {
   background: none; border: 0; padding: 0; margin: 0;
   font: inherit; font-size: 14px; font-weight: 600; color: var(--ink);
-  cursor: pointer; text-align: left; word-break: break-all;
+  cursor: pointer; text-align: left; overflow-wrap: anywhere;
 }
 .name-btn:hover { text-decoration: underline; }
 /* Row columns (Task 11, m9): size right-aligns into its own column and the
@@ -1739,6 +1752,13 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 
   .grid { grid-template-columns: 1fr; }
   .mgmt-card { flex-wrap: wrap; }
+  /* Self-eval round 1 (Minor-1): when a card's action group cannot share the
+     row with the icon + label/value it wraps WHOLE (one flex item) and
+     margin-left:auto pins the group to the card's content right edge — the
+     verbs read as a right-aligned action row under the label, never as a
+     lone left-aligned orphan. On rows where the group still fits, the
+     body's flex-grow absorbs the slack and this margin stays zero. */
+  .mgmt-card .card-actions { margin-left: auto; }
   .sb-head { flex-wrap: wrap; }
   /* The one filled CTA goes full-width and thumb-friendly. */
   .sb-open { width: 100%; margin-left: 0; }

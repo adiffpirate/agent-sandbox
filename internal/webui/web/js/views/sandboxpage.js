@@ -342,8 +342,14 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     if (chips) body.appendChild(chips);
     if (extra) body.appendChild(extra);
     card.appendChild(body);
-    for (const action of actions) card.appendChild(action);
-    return { card, descNode };
+    // Self-eval round 1 (Minor-1): the verbs ride in ONE group node so a
+    // phone row wraps them whole (and the 640px rule right-aligns the
+    // group) instead of stranding a lone verb under the icon column. An
+    // empty group stays out of the flow via .card-actions:empty.
+    const actionsNode = el("div", "card-actions");
+    for (const action of actions) actionsNode.appendChild(action);
+    card.appendChild(actionsNode);
+    return { card, descNode, actionsNode };
   }
 
   function actionButton(label, onClick, busy) {
@@ -422,9 +428,12 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     // blind rotation is gone from the page — a set value is typed and
     // confirmed, and the modal's run callback owns the job narration.
     const change = actionButton("Change", () => modals.password(), busy);
-    built.card.appendChild(reveal);
-    built.card.appendChild(copy);
-    built.card.appendChild(change);
+    // The three verbs ride in the card's action GROUP (Minor-1): on a phone
+    // the group wraps whole and right-aligns under the dots instead of
+    // leaving Change as a lone left-aligned row.
+    built.actionsNode.appendChild(reveal);
+    built.actionsNode.appendChild(copy);
+    built.actionsNode.appendChild(change);
     return built.card;
   }
 
@@ -601,7 +610,7 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       addrLine.hidden = false;
       copyAddress.disabled = false;
     }, !port);
-    addressCard.card.appendChild(copyAddress);
+    addressCard.actionsNode.appendChild(copyAddress);
     cards.appendChild(addressCard.card);
 
     // 3b · Port forwarding — the declared guest ports with their SERVER-
@@ -665,7 +674,7 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     });
     const openFiles = el("a", "btn btn-outline", "Open");
     openFiles.href = "#/s/" + encodeURIComponent(id) + "/files";
-    filesCard.card.appendChild(openFiles);
+    filesCard.actionsNode.appendChild(openFiles);
     cards.appendChild(filesCard.card);
 
     // 7 · AMBER Stop (recoverable caution, digest copy verbatim) — danger group.
