@@ -185,10 +185,25 @@ func TestFirstRunSetup(t *testing.T) {
 	tab.shot("a01-signin")
 	tab.shot("cold-signin")
 
+	// Task 9 review minor: the guest phone-overflow claim gets a PERMANENT
+	// pin here (the old throwaway probe is gone, and the 390px overflow pin
+	// in (e) only runs on authenticated pages). The sign-in screen must not
+	// overflow horizontally at 390px; the first-run screen — the other guest
+	// surface — gets the same check right after its door click, and the
+	// desktop viewport returns for the footer-fit pin below.
+	tab.setViewport(390, 844)
+	if over := tab.jsStr(`String(document.documentElement.scrollWidth - document.documentElement.clientWidth)`); over != "0" {
+		t.Fatalf("guest sign-in overflows horizontally at 390px by %s px", over)
+	}
+
 	// Task 2's behavior: a guest lands on SIGN-IN first; the setup screen is
 	// reached through its own link.
 	tab.clickText("a", "Set up this server", "a-to-setup")
 	tab.wantText("Nothing is configured on this server yet.", "a-first-run-screen")
+	if over := tab.jsStr(`String(document.documentElement.scrollWidth - document.documentElement.clientWidth)`); over != "0" {
+		t.Fatalf("guest first-run overflows horizontally at 390px by %s px", over)
+	}
+	tab.setViewport(1280, 800)
 	// The same m1 pin on the first-run screen: the whole setup surface AND
 	// the footer honesty line fit the viewport, so a first-time operator can
 	// see the passphrase requirement without discovering it by scrolling.
@@ -1813,12 +1828,14 @@ func guestChromeExpr() string {
 }
 
 // footerInViewportExpr reports whether the .footer-note honesty line sits
-// inside the window rect (Task 9 m1): top at or below the viewport top and
-// bottom at or above the viewport bottom. The guest strip used to stack on
-// top of a 100vh main column and push this sentence below the fold; the
-// shell's flex column keeps it on screen on the guest pages.
+// inside the window rect (Task 9 m1): a NON-VACUOUS rect (width>0 AND
+// height>0 — a zero-size or display-collapsed footer must not pass) whose
+// top is at or below the viewport top and whose bottom is at or above the
+// viewport bottom. The guest strip used to stack on top of a 100vh main
+// column and push this sentence below the fold; the shell's flex column
+// keeps it on screen on the guest pages.
 func footerInViewportExpr() string {
-	return `(function(){var f=document.querySelector('.footer-note');if(!f)return 'NOFOOTER';var r=f.getBoundingClientRect();return (r.top>=0&&r.bottom<=window.innerHeight+0.5)?'OK':'OFFSCREEN:'+Math.round(r.bottom)+'of'+window.innerHeight;})()`
+	return `(function(){var f=document.querySelector('.footer-note');if(!f)return 'NOFOOTER';var r=f.getBoundingClientRect();if(r.width<=0||r.height<=0)return 'EMPTYRECT:'+Math.round(r.width)+'x'+Math.round(r.height);return (r.top>=0&&r.bottom<=window.innerHeight+0.5)?'OK':'OFFSCREEN:'+Math.round(r.bottom)+'of'+window.innerHeight;})()`
 }
 
 // sidebarInertExpr reports whether #sidebar currently carries the inert

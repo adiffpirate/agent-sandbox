@@ -98,6 +98,20 @@ func TestVisualGallery(t *testing.T) {
 	coldTab.settle(1200 * time.Millisecond)
 	coldTab.shot("c01-signin")
 
+	// Task 9 review minor: the dark pass used to start post-sign-in, leaving
+	// the guest screens unproven in dark. The theme toggle IS guest chrome
+	// (pinned visible in the minimal strip), so cycle it auto -> light ->
+	// dark on the sign-in screen, capture, then cycle back to auto so the
+	// rest of the cold walk starts from the default theme.
+	coldTab.call(`jsClick('#theme-toggle')`, "gallery-cold-theme-light")
+	coldTab.waitExpr(`document.documentElement.getAttribute('data-theme')==='light'`, "cold theme light", 10*time.Second)
+	coldTab.call(`jsClick('#theme-toggle')`, "gallery-cold-theme-dark")
+	coldTab.waitExpr(`document.documentElement.getAttribute('data-theme')==='dark'`, "cold theme dark", 10*time.Second)
+	coldTab.settle(1200 * time.Millisecond)
+	coldTab.shot("c01b-signin-dark")
+	coldTab.call(`jsClick('#theme-toggle')`, "gallery-cold-theme-auto")
+	coldTab.waitExpr(`!document.documentElement.hasAttribute('data-theme')`, "cold theme auto", 10*time.Second)
+
 	coldTab.clickText("a", "Set up this server", "gallery-cold-to-setup")
 	coldTab.wantText("Nothing is configured on this server yet.", "gallery-cold-setup")
 	coldTab.settle(1200 * time.Millisecond)
