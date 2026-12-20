@@ -39,6 +39,7 @@ func TestAssistantStateCardPolish(t *testing.T) {
 		`el("div", "icon-tile assistant-state-icon")`,
 		`tile.setAttribute("aria-hidden", "true")`,
 		`svgIcon(state === "missing" ? "warning" : "cpu")`,
+		`card.appendChild(tile);`,
 	} {
 		if !strings.Contains(card, want) {
 			t.Errorf("stateCard lost %q — the card needs its subtle status glyph from the existing sprite (m5)", want)
@@ -55,6 +56,17 @@ func TestAssistantStateCardPolish(t *testing.T) {
 	iName := strings.Index(card, `el("p", "assistant-state-name"`)
 	if iResolve < 0 || iName < 0 || iResolve > iName {
 		t.Errorf("stateCard does not resolve the sandbox before the name line (offsets %d/%d) — an unresolved sandbox must not name anything", iResolve, iName)
+	}
+	// The name line sits INSIDE the resolution guard: the guard itself is
+	// pinned (a dropped guard would pass a Contains-only pin), and nothing
+	// between the guard's opening brace and the name line may close it.
+	iGuard := strings.Index(card, "if (sb && sb.name) {")
+	if iGuard < 0 {
+		t.Errorf("stateCard lost the `if (sb && sb.name)` guard — the name line must render ONLY when the sandbox resolves (m5)")
+	} else if iName < 0 || iGuard > iName {
+		t.Errorf("stateCard's name line does not sit inside the resolution guard (offsets %d/%d)", iGuard, iName)
+	} else if strings.Contains(card[iGuard:iName], "}") {
+		t.Errorf("stateCard's name line escaped the resolution guard — the guard closes before the name line renders")
 	}
 
 	// The pins the polish reorganizes but never moves: heading, the three
@@ -113,10 +125,12 @@ func TestAssistantStateCardPolish(t *testing.T) {
 	}
 
 	// The token ramp is the only palette in every new/changed block.
+	h1Block := cssBlock(t, css, ".assistant-state-card h1 {")
 	for name, block := range map[string]string{
 		".card.assistant-state-card": cardBlock,
 		".assistant-state-icon":      iconBlock,
 		".assistant-state-name":      nameBlock,
+		".assistant-state-card h1":   h1Block,
 	} {
 		if strings.Contains(block, "#") {
 			t.Errorf("%s uses a raw hex color — the Task 12 surfaces stay on the token ramp", name)

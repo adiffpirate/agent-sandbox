@@ -629,8 +629,9 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 }
 /* The state card is a centered status card, not a dashboard card (m5/
    Task 12): comfortable measure + padding, centered composition. The
-   compound selector outranks the generic .card rule (same specificity,
-   later source order) that would otherwise flatten its padding. */
+   compound selector outranks the generic .card rule by specificity
+   (two classes beat one), regardless of source order — .card sits later
+   in the file and would otherwise flatten its padding. */
 .card.assistant-state-card {
   width: 100%;
   max-width: 440px;
