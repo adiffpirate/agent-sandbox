@@ -149,7 +149,9 @@ export function renderDashboard(ctx) {
       open.href = "#/s/" + encodeURIComponent(sb.id) + "/assistant";
       card.appendChild(open);
     } else if (!running) {
-      const start = el("button", "btn btn-outline", "Start");
+      // The stopped card's one obvious action: full-width outline Start,
+      // pinned to the card floor like the running card's Open (Task 9).
+      const start = el("button", "btn btn-outline btn-start", "Start");
       start.type = "button";
       start.addEventListener("click", async () => {
         start.disabled = true;
@@ -217,7 +219,7 @@ export function renderDashboard(ctx) {
       // (state.golden), and make "System Settings" a link so the sentence
       // that names the fix leads there.
       if (!(state.golden && state.golden.present)) {
-        const hint = el("p", "panel-note");
+        const hint = el("p", "panel-note empty-hint");
         hint.appendChild(document.createTextNode(
           "The server has no system image yet — build one in "));
         const settings = el("a", null, "System Settings");

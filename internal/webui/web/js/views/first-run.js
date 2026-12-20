@@ -21,6 +21,14 @@
    Both routes demand the X-Requested-With header, which apiFetch attaches
    to every mutation. No innerHTML: every server string lands in a text
    node.
+
+   Layout (Task 9, audit M4+m1): one wider .panel-setup holding two
+   .setup-section blocks separated by a hairline. Each section owns its own
+   controls — the model section keeps Host+Port (a .field-row, side by side
+   on desktop), the API key, the Save/Test connection row AND the result
+   line; the passphrase section keeps its fields, the Set passphrase button
+   and the error line. Nothing commits between the sections, and the whole
+   surface plus the footer honesty line fits a 1280x800 viewport.
 */
 
 import { apiFetch, ApiError } from "/js/api.js";
@@ -30,14 +38,18 @@ export function renderFirstRun(ctx) {
   const view = document.getElementById("view");
   clear(view);
 
-  const panel = el("section", "panel");
+  const panel = el("section", "panel panel-setup");
   panel.appendChild(el("h1", "panel-title", "Set up this server"));
   panel.appendChild(el("p", "panel-note",
     "Nothing is configured on this server yet. This screen sets the model endpoint and the household passphrase. It is only shown while no passphrase exists."));
 
   /* ---------------- step A: the model endpoint ---------------- */
-  panel.appendChild(el("h2", "panel-title", "Model endpoint"));
-  panel.appendChild(el("p", "panel-note",
+  // The section owns EVERYTHING of step A — fields, commit row and result
+  // line — so the verbs can never read as belonging to the passphrase
+  // section below (audit M4).
+  const modelSection = el("section", "setup-section");
+  modelSection.appendChild(el("h2", "panel-title", "Model endpoint"));
+  modelSection.appendChild(el("p", "panel-note",
     "The OpenAI-compatible server every sandbox's assistant talks to."));
 
   const hostField = field("Host", "text", "192.168.1.20");
@@ -46,9 +58,12 @@ export function renderFirstRun(ctx) {
   portField.input.inputMode = "numeric";
   const keyField = field("API key (optional)", "password", "");
   keyField.input.autocomplete = "new-password"; // never re-populated
-  panel.appendChild(hostField.node);
-  panel.appendChild(portField.node);
-  panel.appendChild(keyField.node);
+  // Host + Port share one row on desktop and stack on phones (.field-row).
+  const addressRow = el("div", "field-row");
+  addressRow.appendChild(hostField.node);
+  addressRow.appendChild(portField.node);
+  modelSection.appendChild(addressRow);
+  modelSection.appendChild(keyField.node);
 
   const endpointActions = el("div", "actions");
   const saveButton = el("button", "btn btn-outline", "Save");
@@ -57,12 +72,13 @@ export function renderFirstRun(ctx) {
   testButton.type = "button";
   endpointActions.appendChild(saveButton);
   endpointActions.appendChild(testButton);
-  panel.appendChild(endpointActions);
+  modelSection.appendChild(endpointActions);
 
   const endpointLine = el("p", "result-line is-muted");
   endpointLine.hidden = true;
   endpointLine.setAttribute("role", "status");
-  panel.appendChild(endpointLine);
+  modelSection.appendChild(endpointLine);
+  panel.appendChild(modelSection);
 
   function modelBody() {
     return {
@@ -114,27 +130,34 @@ export function renderFirstRun(ctx) {
   testButton.addEventListener("click", test);
 
   /* ---------------- step B: the household passphrase ---------------- */
-  panel.appendChild(el("h2", "panel-title", "Household passphrase"));
-  panel.appendChild(el("p", "panel-note",
+  // Its own section: heading, note, the field pair, the commit verb and the
+  // error line all live inside .setup-section — a required step that reads
+  // as optional because it sat below the fold is the bug this fixes.
+  const passSection = el("section", "setup-section");
+  passSection.appendChild(el("h2", "panel-title", "Household passphrase"));
+  passSection.appendChild(el("p", "panel-note",
     "The one password for this page. Everyone who knows it manages every sandbox on this server."));
 
   const passField = field("Household passphrase", "password", "");
   passField.input.autocomplete = "new-password";
   const repeatField = field("Repeat passphrase", "password", "");
   repeatField.input.autocomplete = "new-password";
-  panel.appendChild(passField.node);
-  panel.appendChild(repeatField.node);
+  const passRow = el("div", "field-row");
+  passRow.appendChild(passField.node);
+  passRow.appendChild(repeatField.node);
+  passSection.appendChild(passRow);
 
   const passActions = el("div", "actions");
   const passButton = el("button", "btn btn-primary", "Set passphrase");
   passButton.type = "button";
   passActions.appendChild(passButton);
-  panel.appendChild(passActions);
+  passSection.appendChild(passActions);
 
   const passLine = el("p", "error-line");
   passLine.hidden = true;
   passLine.setAttribute("role", "alert");
-  panel.appendChild(passLine);
+  passSection.appendChild(passLine);
+  panel.appendChild(passSection);
 
   async function setPassphrase() {
     passButton.disabled = true;

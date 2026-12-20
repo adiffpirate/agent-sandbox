@@ -177,6 +177,11 @@ func TestFirstRunSetup(t *testing.T) {
 	tab.wantText("Setting up this server for the first time?", "a-signin-screen")
 	tab.wantText("This is the home-server panel. Enter the household passphrase.", "a-cold-note")
 	tab.wantAbsent("The session ended. Sign in again.", "a-cold-no-ended-note", 3*time.Second)
+	// m1 (Task 9): the honesty footer must sit INSIDE the 1280x800 viewport
+	// on the guest screens — a below-the-fold caveat is no caveat.
+	if got := tab.jsStr(footerInViewportExpr()); got != "OK" {
+		t.Fatalf("sign-in footer honesty line off-viewport (%s)", got)
+	}
 	tab.shot("a01-signin")
 	tab.shot("cold-signin")
 
@@ -184,6 +189,12 @@ func TestFirstRunSetup(t *testing.T) {
 	// reached through its own link.
 	tab.clickText("a", "Set up this server", "a-to-setup")
 	tab.wantText("Nothing is configured on this server yet.", "a-first-run-screen")
+	// The same m1 pin on the first-run screen: the whole setup surface AND
+	// the footer honesty line fit the viewport, so a first-time operator can
+	// see the passphrase requirement without discovering it by scrolling.
+	if got := tab.jsStr(footerInViewportExpr()); got != "OK" {
+		t.Fatalf("first-run footer honesty line off-viewport (%s)", got)
+	}
 	tab.shot("a02-first-run")
 
 	tab.setField("Host", "127.0.0.1")
@@ -1799,6 +1810,15 @@ func commandTriggerVisibleExpr() string {
 // decorative corpse.
 func guestChromeExpr() string {
 	return `(function(){function vis(e){if(!e)return 'missing';var s=getComputedStyle(e);if(s.display==='none'||s.visibility==='hidden')return 'hidden';return e.offsetParent!==null?'visible':'hidden';}return vis(document.querySelector('a.wordmark'))+'/'+vis(document.getElementById('theme-toggle'));})()`
+}
+
+// footerInViewportExpr reports whether the .footer-note honesty line sits
+// inside the window rect (Task 9 m1): top at or below the viewport top and
+// bottom at or above the viewport bottom. The guest strip used to stack on
+// top of a 100vh main column and push this sentence below the fold; the
+// shell's flex column keeps it on screen on the guest pages.
+func footerInViewportExpr() string {
+	return `(function(){var f=document.querySelector('.footer-note');if(!f)return 'NOFOOTER';var r=f.getBoundingClientRect();return (r.top>=0&&r.bottom<=window.innerHeight+0.5)?'OK':'OFFSCREEN:'+Math.round(r.bottom)+'of'+window.innerHeight;})()`
 }
 
 // sidebarInertExpr reports whether #sidebar currently carries the inert

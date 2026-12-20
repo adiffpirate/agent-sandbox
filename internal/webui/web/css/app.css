@@ -276,7 +276,12 @@ a { color: inherit; }
 .icon-tile.is-danger { color: var(--red-outline); }
 
 /* ------------------------------- shell layout ---------------------------- */
-.app-shell { min-height: 100vh; }
+/* The shell is a flex COLUMN (Task 9, audit m1): the guest strip sits IN
+   the flow above the main column, so a 100vh main column used to stack on
+   top of it and push the footer honesty line past the fold. As a flex
+   column the main column fills whatever is left and the footer stays on
+   screen at 1280x800 on the guest pages. */
+.app-shell { min-height: 100vh; display: flex; flex-direction: column; }
 
 /* The sidebar: fixed graphite chrome on desktop; the SAME element becomes
    the off-canvas drawer below 900px (and in the assistant route). One DOM,
@@ -308,7 +313,7 @@ a { color: inherit; }
 
 /* Primary nav as quiet pills; the active one carries the ink, the weight,
    a soft cobalt tint, and a left indicator — the current page, marked. */
-.sidebar-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 20px; }
+.sidebar-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 24px; }
 .nav-link {
   display: flex; align-items: center;
   padding: 9px 12px;
@@ -377,10 +382,12 @@ a { color: inherit; }
 }
 .sidebar .icon-btn:hover { background: rgba(255, 255, 255, 0.06); border-color: var(--sidebar-muted); }
 
-/* The offset main column. */
+/* The offset main column: flexes inside the shell column (never a fixed
+   100vh of its own — that double-counted the guest strip and buried the
+   footer, audit m1). */
 .app-main {
   margin-left: var(--sidebar-w);
-  min-height: 100vh;
+  flex: 1;
   display: flex; flex-direction: column;
 }
 
@@ -389,7 +396,7 @@ a { color: inherit; }
 .topbar {
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 20px;
+  padding: 12px 20px;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
@@ -426,7 +433,7 @@ a { color: inherit; }
   padding: 1px 6px;
 }
 
-main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20px 40px; }
+main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20px 24px; }
 /* The footer honesty line (spec §Auth): muted, small, below the view —
    never an accent color. Hidden in the assistant route (full-viewport
    iframe stage). */
@@ -643,6 +650,12 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 #app[data-authed="false"] #topbar,
 #app[data-authed="false"] #new-sandbox { display: none; }
 #app[data-authed="false"] .app-main { margin-left: 0; }
+/* The guest screens center their card in the column (Task 9): auto margins
+   are the SAFE flex centering — they collapse to 0 when the content is
+   taller than the column (phone first-run), so nothing is ever clipped
+   out of scroll reach. */
+#app[data-authed="false"] main { display: flex; flex-direction: column; }
+#app[data-authed="false"] .panel { margin: auto; }
 
 /* -------------------------------- cards -------------------------------- */
 .card {
@@ -1066,6 +1079,42 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 .result-line.is-bad { color: var(--danger); }
 .result-line.is-muted { color: var(--muted); }
 
+/* --------------------------- setup surface (Task 9) ---------------------- */
+/* The first-run screen is a wider, clearly sectioned surface (audit M4+m1):
+   a .panel-setup card hugging the top of the column, split into two
+   .setup-section blocks by a hairline. Each section owns its controls, and
+   the compact field rhythm keeps the whole setup — plus the footer honesty
+   line — inside a 1280x800 viewport. Scoped rules only: the shared .panel,
+   .field and input forms keep their page-wide rhythm everywhere else. */
+.panel-setup {
+  max-width: 620px;
+  margin: 16px auto 20px;
+  padding: 22px 26px;
+}
+.panel-setup > .panel-title { margin-bottom: 6px; }
+.panel-setup > .panel-note { margin-bottom: 10px; }
+.setup-section + .setup-section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.setup-section .panel-title { font-size: 16px; margin-bottom: 4px; }
+.setup-section .panel-note { margin-bottom: 2px; }
+.setup-section .field { margin: 8px 0; }
+.setup-section .field-label { margin-bottom: 4px; }
+.setup-section .actions { margin-top: 6px; }
+/* Compact inputs on the setup surface only (the phone touch-target floor
+   rides the 640px block below). */
+.panel-setup input[type="text"], .panel-setup input[type="password"] { padding: 8px 12px; }
+/* Host + Port (and the passphrase pair) share one row on desktop… */
+.field-row { display: flex; gap: 12px; }
+.field-row .field { flex: 1 1 0; min-width: 0; }
+/* …and stack on phones, where two columns of fields would crush the
+   placeholders (the 640px block below). */
+/* A link inside a note (the sign-in setup door, the golden-hint fix) reads
+   as a link: ink + weight over the inherited muted prose. */
+.panel-note a { color: var(--ink); font-weight: 600; }
+
 /* Card grid (dashboard) and the card-row anatomy: .card-row-body is the body
    of every management card on the sandbox and System Settings pages. */
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
@@ -1093,7 +1142,10 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 }
 /* The empty-state sentence reads as ink at body size; the guidance hint
    below it stays the quiet panel-note. */
-.empty-note { font-size: 15px; color: var(--ink); margin: 0 0 6px; }
+.empty-note { font-size: 16px; color: var(--ink); margin: 0 0 6px; }
+/* The absent-golden guidance line (audit m13): one step above a footnote —
+   readable at a glance, still quieter than the sentence it follows. */
+.empty-hint { font-size: 14px; margin: 0 0 20px; }
 .card-dash {
   display: flex; flex-direction: column; gap: 12px;
   padding: 20px;
@@ -1138,14 +1190,20 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   background: var(--surface-raised);
-  font-size: 12px;
+  font-size: 12px; font-weight: 600;
   color: var(--status-stopped);
 }
 .dash-meta .status-dot { width: 8px; height: 8px; }
 .dash-meta.is-running { color: var(--status-live); }
 /* Live job chip: household word + the job's latest step (SSE-fed). Muted
    and plain — it never competes with the status pill. */
-.dash-job { font-size: 12px; color: var(--muted); }
+.dash-job {
+  align-self: flex-start;
+  font-size: 12px; color: var(--muted);
+  background: var(--chip-bg);
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
+}
 /* The card's one filled action: oversized, full-width, pinned to the card
    floor, with a real press. */
 .btn-open {
@@ -1156,6 +1214,9 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
               transform var(--dur) var(--ease);
 }
 .btn-open:active:not(:disabled) { transform: translateY(1px); }
+/* The stopped card's one obvious action: full-width outline, pinned to the
+   card floor so both card states end in the same action band (Task 9). */
+.btn-start { width: 100%; margin-top: auto; }
 /* The ghost tile: a dashed empty slot at card scale, inviting the create
    wizard. Hover lights the border cobalt; press pushes it down a hair. */
 .dash-ghost {
@@ -1170,6 +1231,14 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 }
 .dash-ghost:hover { border-color: var(--accent); color: var(--ink); background: var(--surface-raised); }
 .dash-ghost:active { transform: translateY(1px); }
+/* The empty state's invite (audit m13): when the ghost tile is the grid's
+   only child it IS the surface — one clear full-width dashed panel instead
+   of a small tile floating in a void. */
+.grid > .dash-ghost:only-child {
+  grid-column: 1 / -1;
+  min-height: 200px;
+  font-size: 15px;
+}
 /* Server-wide jobs (build/pull): honest strip explaining why start/stop would
    be refused while one runs. */
 .job-strip {
@@ -1509,6 +1578,12 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   .btn { min-height: 42px; }
   .btn-sm { min-height: 38px; }
   .icon-btn { min-width: 40px; min-height: 40px; }
+  /* The setup surface stacks its field rows on phones and returns the
+     compact inputs to a thumb-friendly height (flex:none keeps the stacked
+     fields at content height — the row's flex:1 1 0 is a desktop measure). */
+  .field-row { flex-direction: column; gap: 0; }
+  .field-row .field { flex: none; }
+  .panel-setup input[type="text"], .panel-setup input[type="password"] { padding: 10px 12px; min-height: 44px; }
   /* The dock's gear reaches the 44px touch target on phones (the pill's
      max-width already reserves this width). */
   .homebase-gear { width: 44px; height: 44px; }
