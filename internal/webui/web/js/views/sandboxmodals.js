@@ -258,7 +258,7 @@ export function createSandboxModals(page) {
     // this modal's true contract: an existing box always carries a resolved
     // positive number (the blank refusal above), so blank never applies HERE.
     const ctxMirror = el("p", "panel-note",
-      "A new sandbox can leave this blank to detect it from the model server; 256000 is used when detection fails. This box keeps the resolved number, so it must stay positive.");
+      "A new sandbox can leave this blank to detect it from the model server; 256000 is used when detection fails. This box already has a number, so it must stay positive.");
     handle = openModal({
       title: "Assistant",
       body: [note, restartNote, bodyBox, ctxField, ctxHelp, ctxMirror, line],
@@ -365,15 +365,19 @@ export function createSandboxModals(page) {
       return box;
     }
 
-    function addonRow(title, on, onToggle) {
-      // Wizard-step5 row anatomy minus the icon: labelled body + On/Off pill.
+    function addonRow(title, descText, on, onToggle) {
+      // Wizard-step5 row anatomy minus the icon: title + the same plain
+      // description the wizard gives (final-review MIN-1/B5), plus a
+      // pressed-state toggle (no disclosure chevron: these rows expand
+      // nothing).
       const row = el("div", "addon-row");
       const body = el("div", "addon-body");
       body.appendChild(el("b", "tile-title", title));
+      body.appendChild(el("div", "tile-desc", descText));
       row.appendChild(body);
-      const pill = el("button", "pill", (on ? "On" : "Off") + " \u25be");
+      const pill = el("button", "pill", on ? "On" : "Off");
       pill.type = "button";
-      pill.setAttribute("aria-expanded", String(on));
+      pill.setAttribute("aria-pressed", String(on));
       pill.addEventListener("click", onToggle);
       row.appendChild(pill);
       return row;
@@ -384,14 +388,18 @@ export function createSandboxModals(page) {
       if (!handle || !handle.node.isConnected) return;
       clear(bodyBox);
 
-      bodyBox.appendChild(addonRow("Docker", draft.enabled, () => {
+      bodyBox.appendChild(addonRow("Docker",
+        "Lets the assistant use Docker inside the sandbox. Images you pick from the server are made available without internet.",
+        draft.enabled, () => {
         draft.enabled = !draft.enabled;
         if (!draft.enabled) draft.images = []; // an off add-on never carries images
         redraw();
       }));
       if (draft.enabled) bodyBox.appendChild(imageBox());
 
-      bodyBox.appendChild(addonRow("Web browse", draft.webEnabled, () => {
+      bodyBox.appendChild(addonRow("Web browse",
+        "Search the web and read pages \u2014 searches go through your own private web search (SearXNG), and pages are only fetched after showing up in a search.",
+        draft.webEnabled, () => {
         draft.webEnabled = !draft.webEnabled;
         redraw();
       }));
@@ -466,7 +474,7 @@ export function createSandboxModals(page) {
     // interface and any device on the network can reach the ports.
     let lan = page.settings().forwards_lan === true;
     const note = el("p", "panel-note",
-      "The server itself can always reach the forwarded ports. The toggle below decides whether every other device on your network can reach them too.");
+      "The server itself can always reach the forwarded ports. The checkbox below decides whether every other device on your network can reach them too.");
     const bindNote = el("p", "panel-note",
       "The app inside the sandbox must listen on all interfaces (for example --host 0.0.0.0). A server bound only to the sandbox's own 127.0.0.1 is not reachable.");
     const lanWarn = el("p", "panel-note",

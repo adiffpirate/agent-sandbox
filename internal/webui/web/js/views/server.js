@@ -593,7 +593,7 @@ export function renderServer(ctx) {
     const extra = el("div");
     if (webState) {
       if (webState.available) {
-        desc = "Host containers the web browse add-on runs.";
+        desc = "Containers on this server that the web browse add-on uses.";
         for (const svc of webState.services || []) {
           const row = el("div", "detail-row");
           row.appendChild(el("span", "detail-name", svc.name || "?"));
@@ -826,6 +826,7 @@ export function renderServer(ctx) {
     // sentence carry the same word.
     const goldenState = golden();
     const verb = goldenState.present ? "Rebuild" : "Build";
+    const firstBuild = !goldenState.present && ((state.sandboxes || []).length === 0);
     const stopThemLabel = goldenState.present ? "Stop them and rebuild" : "Stop them and build";
     // The second verb the spec asks for ("refuses while any sandbox runs,
     // after offering to stop them"): both stay hidden until the server
@@ -835,9 +836,19 @@ export function renderServer(ctx) {
     stopThem.hidden = true;
     const offer = el("p", "panel-note", "Choose \u201c" + stopThemLabel + "\u201d to stop them and carry on.");
     offer.hidden = true;
-    const go = button(verb, "btn-danger-outline");
+    const go = button(verb, firstBuild ? "btn-primary" : "btn-danger-outline");
 
-    const body = [
+    // First build on a fresh server (no image, no sandboxes): nothing is
+    // being replaced, so the dialog speaks plainly and neutrally instead of
+    // wearing replacement-first destructive framing (final-review B7). Once
+    // an image exists or sandboxes do, the warning copy and red paper stay.
+    const body = firstBuild ? [
+      el("p", "card-desc", "Builds the system image every sandbox starts from."),
+      el("p", "panel-note", "It takes 15\u201325 minutes. Nothing on this server is erased."),
+      advanced,
+      line,
+      offer,
+    ] : [
       el("p", "card-desc", "Every sandbox starts fresh from the new image on its next start."),
       // Final-review m7: "VM working state" gets its plain gloss — the state
       // lives inside the sandbox's own machine — beside the exact fact.
@@ -879,7 +890,7 @@ export function renderServer(ctx) {
     stopThem.addEventListener("click", () =>
       runJob(dialog, "/api/server/build", buildBody(true), line, [go, stopThem]));
 
-    dialog = openModal({ title: verb + " the system image", variant: "card-red", body, actions: [cancel, stopThem, go] });
+    dialog = openModal({ title: verb + " the system image", variant: firstBuild ? "" : "card-red", body, actions: [cancel, stopThem, go] });
   }
 
   function modelDialog() {
@@ -1050,7 +1061,7 @@ export function renderServer(ctx) {
 
     const pullRow = el("div", "wiz-inline");
     pullRow.appendChild(image.node);
-    const pull = button("Pull", "btn-outline");
+    const pull = button("Pull", "btn-primary");
     pullRow.appendChild(pull);
 
     pull.addEventListener("click", async () => {
@@ -1098,7 +1109,7 @@ export function renderServer(ctx) {
       body.push(el("p", "panel-note", "The server\u2019s report has not been read yet. Close and open this again."));
     } else {
       body.push(el("p", "card-desc",
-        "disk " + mb(diag.diskFreeMB) + " free \u00b7 RAM " + mb(diag.memAvailableMB) + " free \u00b7 app " + (diag.version || "unknown")));
+        "disk " + mb(diag.diskFreeMB) + " free \u00b7 RAM " + mb(diag.memAvailableMB) + " free \u00b7 app " + (diag.version || "unknown") + (diag.version === "dev" ? " (development build)" : "")));
       // m6 (Task 10): failures FIRST — they are the only rows that matter —
       // and red stays reserved for them; advisory failures are muted facts
       // (optional: only the Docker add-on needs docker).
@@ -1129,7 +1140,7 @@ export function renderServer(ctx) {
           "Each name is one check on this server \u2014 /dev/kvm is hardware virtualization, and the others are the tools needed to build the system image and run a sandbox."));
       }
       body.push(el("p", "panel-note",
-        "Optional rows are advice: only the Docker add-on needs docker. Everything else is needed to build the system image and run a sandbox."));
+        "Only the Docker add-on needs Docker; everything else is required to build the system image and run a sandbox."));
     }
     let dialog = null;
     const close = button("Close", "btn-outline");

@@ -198,12 +198,13 @@ func TestFinalReviewM5CardRowAlignment(t *testing.T) {
 
 // TestFinalReviewM6QuietCaption pins the logs caption fix (final-review m6,
 // shots 29/69/93): the raw server name stays a fact but renders as quiet
-// caption text ("Source: boot") — the bordered mono pill read as a second,
-// clickable tab under the active one. (The CSS half is pinned in
+// caption text in the tab's household label ("Source: System startup") — the
+// bordered mono pill read as a second, clickable tab under the active one.
+// (The CSS half is pinned in
 // TestTask11CSSPolish in lockstep; the copy half lives here.)
 func TestFinalReviewM6QuietCaption(t *testing.T) {
 	logs := readWebFile(t, "js/views/logs.js")
-	if !strings.Contains(logs, `el("div", "log-caption", "Source: " + shown.name)`) {
+	if !strings.Contains(logs, `el("div", "log-caption", "Source: " + logLabel(shown.name))`) {
 		t.Errorf("logs.js caption lost the \"Source: \" quiet-caption form — the raw name must stay a labeled fact, not a tab-shaped pill (final-review m6)")
 	}
 }
@@ -227,7 +228,7 @@ func TestFinalReviewM7PlainGlosses(t *testing.T) {
 	// The pinned sentences survive verbatim (the browser suite asserts them).
 	for _, want := range []string{
 		`All good \u2014 `,
-		"Optional rows are advice",
+		"Only the Docker add-on needs Docker",
 		"root-equivalent",
 		"in-VM homes",
 	} {

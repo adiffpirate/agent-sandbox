@@ -1249,6 +1249,9 @@ a.chip:hover { border-color: var(--muted); }
    The anatomy stays label.field + .field-label — that is what the browser
    harness's fieldNode matches on — so only this row adds the flex
    treatment; the label's block margin drops to zero inside it. */
+/* Native check/radio glyphs ride the accent token in both themes (final-review
+   B6: browser-default blue inside otherwise custom-token UI). */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .field-check { display: flex; align-items: center; gap: 10px; }
 .field-check input { flex: none; margin: 0; }
 .field-check .field-label { margin: 0; }
@@ -1713,7 +1716,7 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 }
 .crumb a { color: var(--ink); font-weight: 600; text-decoration: none; }
 .crumb a:hover { text-decoration: underline; }
-.crumb-sep { color: var(--line); }
+.crumb-sep { color: var(--muted); }
 .crumb-btn {
   background: none; border: 0; padding: 0; margin: 0;
   font: inherit; color: var(--muted); cursor: pointer;
@@ -1754,6 +1757,9 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
    timestamp keeps tabular figures, so a folder of rows scans as a table
    instead of ragged grey fragments. */
 .file-size { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 56px; text-align: right; }
+/* Folders carry no byte count: an empty size span must not hold its column open
+   on the phone two-column grid (final-review B2). */
+.file-size:empty { display: none; }
 .file-time { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* The quiet meta pair (size + time) rides ONE node so the phone grid can
    place it under the name while the verbs stay on the name row
@@ -1950,7 +1956,9 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .sandbox-panel-bar { padding: 12px 16px; }
   .sandbox-panel-body { padding: 16px; }
 
-  .btn { min-height: 42px; }
+  .btn { min-height: 44px; }
+  .palette-option { min-height: 44px; }
+  .img-row, .field-check { min-height: 44px; }
   /* Final-review m9: the 44px touch floor on phones — the small button and
      the icon button grew with it (the review measured .btn-sm at 38px and
      .icon-btn at 40px; the log tab at ~29px and the palette trigger at
@@ -1974,7 +1982,7 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .homebase-pill { min-height: 44px; }
   .nav-link { padding: 8px 10px; min-height: 44px; }
   .back-link { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
-  .chip-x { min-width: 32px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; }
+  .chip-x { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
 
   /* The palette fits the phone viewport (Task 3.4): the backdrop hugs the
      edges, the dialog takes the height it needs, and the input stays at

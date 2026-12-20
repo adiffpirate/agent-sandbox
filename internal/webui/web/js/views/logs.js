@@ -171,10 +171,10 @@ export function renderLogs(ctx, params) {
 
     const shown = logs.find((entry) => entry.name === selected);
     if (shown) {
-      // Support parity (final-review m6): the raw server name stays visible,
-      // but as a QUIET caption sentence ("Source: boot") — the old bordered
-      // mono pill sat under the active tab like a second, clickable tab.
-      view.appendChild(el("div", "log-caption", "Source: " + shown.name));
+      // Support parity (final-review m6 + A-MIN-5): the source is a QUIET
+      // caption sentence in the same household label as the tab ("Source:
+      // System startup"); the raw server name stays in the tab's title attr.
+      view.appendChild(el("div", "log-caption", "Source: " + logLabel(shown.name)));
       block = el("div", "log-block logs-tail");
       block.textContent = shown.text; // sanitized-but-untrusted: textContent only
       view.appendChild(block);

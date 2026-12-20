@@ -409,10 +409,10 @@ func TestCreateWizardLive(t *testing.T) {
 	// stays exactly where the user left it (model-only). The row's desc
 	// sentence is pinned verbatim (wizard.js).
 	tab.call(`(function(){var r=all('.addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});if(!r)return 'NOROW:Web browse';var p=r.querySelector('button.pill');if(!p)return 'NOPILL';p.click();return 'OK';})()`, "b-web-pill-on")
-	if got := tab.jsStr(`(function(){var r=all('.addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent)+'|'+String(p.getAttribute('aria-expanded')):'NOPILL';})()`); got != "On ▾|true" {
-		t.Fatalf(`web browse pill after the toggle = %q, want %q`, got, "On ▾|true")
+	if got := tab.jsStr(`(function(){var r=all('.addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent)+'|'+String(p.getAttribute('aria-pressed')):'NOPILL';})()`); got != "On|true" {
+		t.Fatalf(`web browse pill after the toggle = %q, want %q`, got, "On|true")
 	}
-	tab.wantText("Search the web and read pages — searches go through your own SearXNG, and pages are only fetched after showing up in a search.", "b-web-row-desc")
+	tab.wantText("Search the web and read pages — searches go through your own private web search (SearXNG), and pages are only fetched after showing up in a search.", "b-web-row-desc")
 	// No provider tiles ever mount under the web row (the era's tiles are
 	// gone): with docker off and web on, the step carries no tile elements
 	// at all — the web row is a plain toggle.
@@ -465,7 +465,7 @@ func TestCreateWizardLive(t *testing.T) {
 // web browse add-on ON (the wizard's plain web pill on a model-only draft,
 // no mode interlock any more) — so this walk also pins the web carry-over:
 // the Add-ons card line "Docker: off · Web browse: on", the Add-ons modal's
-// on-state (pill "On ▾", NO provider tiles anywhere, plain "Save"), the
+// on-state (pill "On", NO provider tiles anywhere, plain "Save"), the
 // Internet modal proving the mode stayed model-only (the pipe is legal in
 // every mode) before the site-chip draft walk (chips are plain user chips
 // now — the provider era's automatic vendor chip and its merge wiring are
@@ -1160,21 +1160,21 @@ func TestSandboxPageFlows(t *testing.T) {
 
 	// Add-ons modal, web-ON state — the carry-over from (b)'s wizard (the
 	// box was CREATED web-on; nothing here has toggled it yet). The web row's
-	// pill reads "On ▾" (aria-expanded true), the docker row keeps its own
-	// "Off ▾", and NO provider tiles exist anywhere in the modal — the
+	// pressed toggle reads "On" (aria-pressed true), the docker row keeps its
+	// own disclosure pill "Off ▾", and NO provider tiles exist anywhere in the modal — the
 	// pipe era's web row is a plain {enabled} toggle with no catalog. The
 	// save verb is the plain "Save": no gate/confirm shape exists in the
 	// app any more at all (the provider era's two-step verbs were deleted
 	// with it).
 	webPillState := func() string {
-		return tab.jsStr(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent)+'|'+String(p.getAttribute('aria-expanded')):'NOPILL';})()`)
+		return tab.jsStr(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent)+'|'+String(p.getAttribute('aria-pressed')):'NOPILL';})()`)
 	}
 	tab.cardAction("Add-ons", "Manage", "c-open-addons-modal")
-	if got := webPillState(); got != "On ▾|true" {
-		t.Fatalf(`web browse pill in the Add-ons modal = %q, want "On ▾|true"`, got)
+	if got := webPillState(); got != "On|true" {
+		t.Fatalf(`web browse pill in the Add-ons modal = %q, want "On|true" (pressed toggle, no dropdown chevron)`, got)
 	}
-	if got := tab.jsStr(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Docker';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent):'NOPILL';})()`); got != "Off ▾" {
-		t.Fatalf(`docker pill in the Add-ons modal = %q, want the untouched "Off ▾"`, got)
+	if got := tab.jsStr(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Docker';});var p=r?r.querySelector('button.pill'):null;return p?norm(p.textContent):'NOPILL';})()`); got != "Off" {
+		t.Fatalf(`docker pill in the Add-ons modal = %q, want the untouched "Off"`, got)
 	}
 	if n := tab.js(`all('.modal label.wiz-tile').length`); fmt.Sprint(n) != "0" {
 		t.Fatalf(`provider tiles still exist in the Add-ons modal (count %v); the pipe era has none`, n)
@@ -1504,7 +1504,7 @@ func TestSandboxPageFlows(t *testing.T) {
 
 	// Toggle web browse OFF in the Add-ons modal and SAVE: re-opening first
 	// pins that the earlier Cancel left the draft untouched (pill still
-	// "On ▾"). The toggle re-render mounts no tiles (the pipe era has none
+	// pressed toggle "On"). The toggle re-render mounts no tiles (the pipe era has none
 	// at all) and the save verb stays plain "Save" — no gate verbs exist
 	// any more. With the 2026-12-02 amended rule the add-ons PATCH
 	// changing the WEB row DOES bounce a live box (sandbox_routes.go
@@ -1520,12 +1520,12 @@ func TestSandboxPageFlows(t *testing.T) {
 	// off-means-off boot side is e2e-pinned (tests/e2e/web_test.go), and
 	// nothing after this point in (c) needs web on.
 	tab.cardAction("Add-ons", "Manage", "c-open-addons-off-modal")
-	if got := webPillState(); got != "On ▾|true" {
-		t.Fatalf(`web browse pill after the earlier Cancel = %q, want the untouched "On ▾|true"`, got)
+	if got := webPillState(); got != "On|true" {
+		t.Fatalf(`web browse pill after the earlier Cancel = %q, want the untouched "On|true"`, got)
 	}
 	tab.call(`(function(){var r=all('.modal .addon-row').find(function(x){var t=x.querySelector('.tile-title');return t&&norm(t.textContent)==='Web browse';});if(!r)return 'NOROW:Web browse';var p=r.querySelector('button.pill');if(!p)return 'NOPILL';p.click();return 'OK';})()`, "c-web-pill-off")
-	if got := webPillState(); got != "Off ▾|false" {
-		t.Fatalf(`web browse pill after the off-toggle = %q, want "Off ▾|false"`, got)
+	if got := webPillState(); got != "Off|false" {
+		t.Fatalf(`web browse pill after the off-toggle = %q, want "Off|false"`, got)
 	}
 	if n := tab.js(`all('.modal label.wiz-tile').length`); fmt.Sprint(n) != "0" {
 		t.Fatalf(`tiles appeared in the Add-ons modal after the off-toggle (count %v); the pipe-era row never carries a picker`, n)
@@ -2196,14 +2196,14 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	}
 	tab.cardAction("Health & diagnostics", "Details", "e-health-open")
 	mtxt := tab.jsStr(`modalText()`)
-	for _, want := range []string{"free", "app dev", "/dev/kvm", "Optional rows are advice"} {
+	for _, want := range []string{"free", "app dev", "/dev/kvm", "Only the Docker add-on needs Docker"} {
 		if !strings.Contains(mtxt, want) {
 			t.Fatalf("diagnostics Details dialog missing %q: %s", want, snippet(mtxt, 400))
 		}
 	}
 	tab.shot("e04-health-details")
 	tab.modalClick("Close", "e-health-close")
-	tab.wantAbsent("Optional rows are advice", "e-health-closed", 10*time.Second)
+	tab.wantAbsent("Only the Docker add-on needs Docker", "e-health-closed", 10*time.Second)
 
 	// Responsive (Task 8 + the Task 3.1 shell): at a phone viewport the
 	// sidebar leaves the layout and becomes an off-canvas drawer behind the

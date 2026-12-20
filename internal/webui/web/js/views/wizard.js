@@ -249,8 +249,6 @@ export function renderWizard(ctx, root, hooks = {}) {
   /* --------------------------- step 1: Name --------------------------- */
   function stepName(nextButton) {
     if (goldenMissing()) panel.appendChild(goldenGateNotice());
-    panel.appendChild(el("p", "panel-note",
-      "Letters, digits, spaces or hyphens. Up to 40 characters."));
     const field = el("label", "field");
     field.appendChild(el("span", "field-label", "Sandbox name"));
     const input = document.createElement("input");
@@ -264,6 +262,10 @@ export function renderWizard(ctx, root, hooks = {}) {
     });
     field.appendChild(input);
     panel.appendChild(field);
+    // Every other field's helper sits beneath its input (final-review MIN-6):
+    // the rule hint rides right under the name field, not above its label.
+    field.appendChild(el("p", "panel-note",
+      "Letters, digits, spaces or hyphens. Up to 40 characters."));
     input.focus();
   }
 
@@ -460,11 +462,13 @@ export function renderWizard(ctx, root, hooks = {}) {
     const webBody = el("div", "addon-body");
     webBody.appendChild(el("b", "tile-title", "Web browse"));
     webBody.appendChild(el("div", "tile-desc",
-      "Search the web and read pages \u2014 searches go through your own SearXNG, and pages are only fetched after showing up in a search."));
+      "Search the web and read pages \u2014 searches go through your own private web search (SearXNG), and pages are only fetched after showing up in a search."));
     webRow.appendChild(webBody);
-    const webPill = el("button", "pill", (draft.web ? "On" : "Off") + " \u25be");
+    const webPill = el("button", "pill", draft.web ? "On" : "Off");
     webPill.type = "button";
-    webPill.setAttribute("aria-expanded", String(draft.web));
+    // The web row expands nothing (unlike the Docker row's image picker), so
+    // it is a pressed-state toggle, not a disclosure (final-review B5).
+    webPill.setAttribute("aria-pressed", String(draft.web));
     webPill.addEventListener("click", () => {
       draft.web = !draft.web;
       renderStep();

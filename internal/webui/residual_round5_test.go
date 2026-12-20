@@ -79,7 +79,7 @@ func TestResidualRes2DialogWearsDoorWord(t *testing.T) {
 	if !strings.Contains(dlg, `title: verb + " the system image"`) {
 		t.Errorf("rebuildDialog's title is not keyed on the conditional verb (RES-2)")
 	}
-	if !strings.Contains(dlg, `button(verb, "btn-danger-outline")`) {
+	if !strings.Contains(dlg, `const go = button(verb, firstBuild ? "btn-primary" : "btn-danger-outline");`) {
 		t.Errorf("rebuildDialog's commit is not the conditional verb (RES-2)")
 	}
 	if !strings.Contains(dlg, `const stopThemLabel = goldenState.present ? "Stop them and rebuild" : "Stop them and build";`) {

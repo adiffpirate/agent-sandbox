@@ -183,7 +183,7 @@ func TestInterimMin4AssistantContextHelper(t *testing.T) {
 	if !strings.Contains(mod, "detect it from the model server; 256000 is used when detection fails") {
 		t.Errorf("Assistant modal does not mirror the wizard's detect/fallback meaning (interim MIN-4)")
 	}
-	if !strings.Contains(mod, "This box keeps the resolved number, so it must stay positive.") {
+	if !strings.Contains(mod, "This box already has a number, so it must stay positive.") {
 		t.Errorf("Assistant modal's mirror sentence lost the modal-true half (an existing box keeps a resolved positive number — blank is refused there)")
 	}
 }

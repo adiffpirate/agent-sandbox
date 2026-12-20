@@ -410,7 +410,7 @@ func TestServerPagePolish(t *testing.T) {
 		t.Errorf("detailsDialog does not compact the passing prerequisites — a chip cloud, not a wall (m6)")
 	}
 	// The pinned report text survives: disk/RAM/app line + advisory note.
-	for _, want := range []string{"disk ", "free", "Optional rows are advice"} {
+	for _, want := range []string{"disk ", "free", "Only the Docker add-on needs Docker"} {
 		if !strings.Contains(sec, want) {
 			t.Errorf("detailsDialog lost pinned report text %q", want)
 		}
@@ -434,7 +434,8 @@ func TestServerPagePolish(t *testing.T) {
 	for _, want := range []string{
 		`const verb = goldenState.present ? "Rebuild" : "Build";`,
 		`const stopThemLabel = goldenState.present ? "Stop them and rebuild" : "Stop them and build";`,
-		`button(verb, "btn-danger-outline")`,
+		`const firstBuild = !goldenState.present && ((state.sandboxes || []).length === 0);`,
+		`const go = button(verb, firstBuild ? "btn-primary" : "btn-danger-outline");`,
 		`button(stopThemLabel, "btn-danger-outline")`,
 		`title: verb + " the system image"`,
 	} {
