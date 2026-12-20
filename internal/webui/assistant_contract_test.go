@@ -78,6 +78,55 @@ func TestAssistantRouteWiring(t *testing.T) {
 	}
 }
 
+// TestSandboxPageRendererExtraction pins the shared renderer contract: the
+// sandbox page renderer lives in sandboxpage.js, exports the mount-based
+// signature, and omits ONLY the back arrow and the Open assistant anchor in
+// embedded mode (the floating panel reuses the full page body).
+func TestSandboxPageRendererExtraction(t *testing.T) {
+	page := readWebFile(t, "js/views/sandboxpage.js")
+	for _, want := range []string{
+		"export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {",
+		`const base = "/api/sandboxes/" + encodeURIComponent(id);`,
+		"if (!embedded) {",
+		"if (!embedded && running && port) {",
+		"clear(mount);",
+		"mount.appendChild(head);",
+		`el("h1", "sb-name", name)`,
+		"mount.appendChild(cards);",
+		"mount.appendChild(danger);",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("js/views/sandboxpage.js lost the shared renderer contract %q", want)
+		}
+	}
+	// No dependency on the route dispatcher or assistant view (panel/page
+	// import sandboxpage.js without a module cycle).
+	for _, banned := range []string{
+		`from "/js/views/assistant.js"`, `from "/js/views/sandbox.js"`,
+	} {
+		if strings.Contains(page, banned) {
+			t.Errorf("js/views/sandboxpage.js must not import the route/assistant view (%q would create a cycle)", banned)
+		}
+	}
+	// XSS house rule: no DOM-injection surfaces in the shared renderer.
+	for _, banned := range []string{"innerHTML", "insertAdjacentHTML", "outerHTML", "document.write"} {
+		if strings.Contains(page, banned) {
+			t.Errorf("js/views/sandboxpage.js contains banned DOM-injection pattern %q", banned)
+		}
+	}
+	// Embedded mode keeps every card title and danger verb reachable.
+	for _, want := range []string{
+		`"Internet access"`, `"Assistant"`, `"Address"`, `"Port forwarding"`,
+		`"Global instructions"`, `"Password"`, `"Add-ons"`,
+		`"Files \u00b7 Activity & logs"`, `"Stop sandbox"`,
+		`"Reset to clean state"`, `"Delete sandbox"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("js/views/sandboxpage.js lost card title %q", want)
+		}
+	}
+}
+
 // TestOpenAssistantLinksAreSameTab pins the navigation half: every
 // "Open assistant" affordance (dashboard card + sandbox header) is a
 // same-tab hash anchor into the assistant route — no target/rel machinery,
@@ -92,18 +141,19 @@ func TestOpenAssistantLinksAreSameTab(t *testing.T) {
 		t.Errorf("js/views/dashboard.js: the oversized filled Open assistant button lost its class contract")
 	}
 
-	sbjs := readWebFile(t, "js/views/sandbox.js")
+	sbjs := readWebFile(t, "js/views/sandboxpage.js")
 	if !strings.Contains(sbjs, `open.href = "#/s/" + encodeURIComponent(id) + "/assistant";`) {
-		t.Errorf("js/views/sandbox.js: the Open assistant anchor is not the same-tab hash route (#/s/<id>/assistant)")
+		t.Errorf("js/views/sandboxpage.js: the Open assistant anchor is not the same-tab hash route (#/s/<id>/assistant)")
 	}
 	if !strings.Contains(sbjs, `"btn btn-primary sb-open"`) {
-		t.Errorf("js/views/sandbox.js: the Open assistant button lost its class contract")
+		t.Errorf("js/views/sandboxpage.js: the Open assistant button lost its class contract")
 	}
 
-	// No new-tab machinery anywhere in the two views.
+	// No new-tab machinery anywhere in the sandbox page views.
 	for name, text := range map[string]string{
-		"js/views/dashboard.js": dash,
-		"js/views/sandbox.js":   sbjs,
+		"js/views/dashboard.js":   dash,
+		"js/views/sandbox.js":     readWebFile(t, "js/views/sandbox.js"),
+		"js/views/sandboxpage.js": sbjs,
 	} {
 		for _, banned := range []string{`"_blank"`, "noopener", "noreferrer", "target =", "target="} {
 			if strings.Contains(text, banned) {
