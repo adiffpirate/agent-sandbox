@@ -1537,6 +1537,70 @@ func (b *browserTab) typeText(text string) {
 	}
 }
 
+// parkPointer moves the real pointer to a neutral corner of the viewport so
+// the next shot is rest state (a hover left parked leaks :hover into later
+// evidence frames).
+func (b *browserTab) parkPointer() {
+	b.t.Helper()
+	if err := chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		return input.DispatchMouseEvent(input.MouseMoved, 2, 2).Do(ctx)
+	})); err != nil {
+		b.shot("FAILED-parkpointer")
+		b.t.Fatalf("parkPointer: %v", err)
+	}
+}
+
+// hoverModalButton moves the REAL pointer onto the open modal's button with
+// the given label — a CDP mouseMoved at the element's centre, so :hover is
+// genuine Chrome state, never a JS synthesis — and VERIFIES the hover landed
+// when expectToken names a CSS custom property: it reads the button's
+// computed background back and compares it with that token's resolved value
+// (a dead hover would otherwise shoot a rest-state frame and call it
+// evidence). The pointer stays on the element afterwards; callers park it
+// away when the next shot must be rest state.
+func (b *browserTab) hoverModalButton(label, expectToken, slug string) {
+	b.t.Helper()
+	posExpr := fmt.Sprintf(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var el=matchEl(Array.from(m.querySelectorAll('button')), %s, false);if(!el)return 'NOBTN:'+%s;var r=el.getBoundingClientRect();if(r.width===0||r.height===0)return 'NORECT';return Math.round(r.left+r.width/2)+','+Math.round(r.top+r.height/2);})()`, q(label), q(label))
+	pos := b.jsStr(posExpr)
+	var x, y float64
+	if _, err := fmt.Sscanf(pos, "%f,%f", &x, &y); err != nil {
+		b.shot("FAILED-" + slug)
+		b.t.Fatalf("hover target %q not located: %s", label, pos)
+	}
+	if err := chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		return input.DispatchMouseEvent(input.MouseMoved, x, y).Do(ctx)
+	})); err != nil {
+		b.shot("FAILED-" + slug)
+		b.t.Fatalf("hover %q: mouseMoved: %v", label, err)
+	}
+	if expectToken == "" {
+		return
+	}
+	// Readback (POLLED): the renderer processes input events asynchronously,
+	// and the hover background transitions over var(--dur) — a mid-transition
+	// frame reads the interpolated color, never the target. Poll until the
+	// computed background EQUALS the resolved token; a hover that never lands
+	// fails instead of shooting a rest-state frame.
+	readExpr := fmt.Sprintf(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL|?|false';var el=matchEl(Array.from(m.querySelectorAll('button')), %s, false);if(!el)return 'NOBTN|?|false';var tok=String(getComputedStyle(document.documentElement).getPropertyValue(%s)).trim();var got=getComputedStyle(el).backgroundColor;if(tok.charAt(0)!=='#')return got+'|'+tok+'|'+String(got===tok);var h=tok.slice(1);if(h.length===3)h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];var want='rgb('+parseInt(h.slice(0,2),16)+', '+parseInt(h.slice(2,4),16)+', '+parseInt(h.slice(4,6),16)+')';return got+'|'+want+'|'+String(got===want);})()`, q(label), q(expectToken))
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		res := b.jsStr(readExpr)
+		parts := strings.Split(res, "|")
+		if len(parts) == 3 && parts[2] == "true" {
+			return
+		}
+		if time.Now().After(deadline) {
+			got, want := res, "?"
+			if len(parts) >= 2 {
+				got, want = parts[0], parts[1]
+			}
+			b.shot("FAILED-" + slug)
+			b.t.Fatalf("hover %q did not land: computed background %q, %s resolves to %q — the shot would document the rest state", label, got, expectToken, want)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func (b *browserTab) clickText(sel, label, slug string) {
 	b.call(fmt.Sprintf("doClick(%s,%s,false)", q(sel), q(label)), slug)
 }

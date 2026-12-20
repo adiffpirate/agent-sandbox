@@ -211,6 +211,9 @@ func TestVisualGallery(t *testing.T) {
 	// NOTE: the Stop modal is captured from the RUNNING page below: a stopped
 	// box honestly disables its Stop verb, and the gallery never fakes one.
 	galleryRunSandboxModals(tab, "d09", "")
+	// Task 10 fix round I-2 evidence: the danger dialogs' neutral Cancel
+	// HOVER on the fixed-light paper (real pointer + computed-bg readback).
+	galleryDangerHoverWalk(tab, "d09b", "")
 
 	// --------------------- alpha: the RUNNING sandbox page ----------------------
 	// Read-only visit: NO lifecycle verb is clicked (Restart/Stop/Open
@@ -279,6 +282,9 @@ func TestVisualGallery(t *testing.T) {
 	tab.settle(1200 * time.Millisecond)
 	tab.shot("k07-sandbox-stopped-dark")
 	galleryRunSandboxModals(tab, "k08", "-dark")
+	// I-2 evidence in dark — the ramp where the theme-flipped hover wash
+	// used to swallow the fixed paper ink at ~1.01:1.
+	galleryDangerHoverWalk(tab, "k08b", "-dark")
 	galleryAlphaPage(tab, "k09-sandbox-running-dark")
 	galleryRunStopModal(tab, "k10-modal-stop-dark")
 	galleryFilesPage(tab, "k11-files-dark")
@@ -554,6 +560,34 @@ func galleryRunStopModal(tab *browserTab, slug string) {
 	tab.shot(slug)
 	tab.modalClick("Cancel", slug+"-close")
 	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, slug+"-closed", 10*time.Second)
+}
+
+// galleryDangerHoverWalk is the Task 10 fix-round I-2 evidence: the danger
+// dialogs' neutral Cancel HOVER on the FIXED-light paper. The old hover
+// inherited the theme-flipped --surface-raised wash, which in dark swallowed
+// the fixed paper ink at ~1.01:1 — the button vanished under the pointer.
+// The walk opens each danger dialog, parks the REAL pointer on Cancel (CDP
+// mouseMoved — genuine :hover state), verifies the computed background is
+// the paper's fixed wash (--red-tile, read back from the token itself — a
+// dead hover fails instead of shooting a rest-state frame), settles the
+// background transition, shoots, parks the pointer away, and closes with
+// Cancel. The commit verb is never touched; the dialogs stay GET-only.
+func galleryDangerHoverWalk(tab *browserTab, prefix, theme string) {
+	for _, d := range []struct{ card, verb, stem string }{
+		{"Reset to clean state", "Reset", "reset"},
+		{"Delete sandbox", "Delete", "delete"},
+	} {
+		slug := prefix + "-modal-" + d.stem
+		tab.cardAction(d.card, d.verb, slug+"-hover-open")
+		tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, slug+"-hover-backdrop", 10*time.Second)
+		tab.settle(600 * time.Millisecond)
+		tab.hoverModalButton("Cancel", "--red-tile", slug+"-hover-locate")
+		tab.settle(800 * time.Millisecond) // the hover background transition finishes before the shot
+		tab.shot(slug + "-cancel-hover" + theme)
+		tab.parkPointer()
+		tab.modalClick("Cancel", slug+"-hover-close")
+		tab.waitExpr(`!document.querySelector('.modal-backdrop')`, slug+"-hover-closed", 10*time.Second)
+	}
 }
 
 func galleryFilesPage(tab *browserTab, slug string) {

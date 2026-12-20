@@ -237,8 +237,9 @@ dir.
 `TestVisualGallery` (visual_gallery_test.go) walks every user-visible surface
 on VM-free fixtures and writes one screenshot per surface — the inventory the
 Phase B UI audits read. It carries no new coverage pins: the only assertions
-are setup sanity, the JS-dialog tripwire and the air-gap policy, so it is
-deliberately absent from the scenario matrix above. Gated twice:
+are setup sanity (including the danger-Cancel hover-landing readback below),
+the JS-dialog tripwire and the air-gap policy, so it is deliberately absent
+from the scenario matrix above. Gated twice:
 `ASB_BROWSER_E2E=1` AND `ASB_VISUAL_GALLERY=1` (it skips otherwise).
 
 ```sh
@@ -248,21 +249,27 @@ ASB_BROWSER_E2E=1 ASB_VISUAL_GALLERY=1 \
   go test -count=1 -run TestVisualGallery -v -timeout 5m
 ```
 
-Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` — 92 shots on the
-2026-12-20 fix-round baseline: 43 desktop-light (cold sign-in/first-run/empty
+Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` — 96 shots on the
+2026-12-20 fix-round baseline: 45 desktop-light (cold sign-in/first-run/empty
 dashboard/checklist, populated + empty dashboard, wizard steps 1-5 + the name
 refusal, stopped + running sandbox pages, all ten sandbox modals
-opened-then-cancelled, files, logs, the seven System Settings cards + a
+opened-then-cancelled + the Reset/Delete danger dialogs' neutral-Cancel hover
+shots, files, logs, the seven System Settings cards + a
 scrolled lower-cards shot + its five dialogs, the palette
 open/filtered/empty, the framed assistant + drawer + settings panel top/danger
-+ nested modal, honest stopped/missing assistant states), 38 dark-theme
++ nested modal, honest stopped/missing assistant states), 40 dark-theme
 recaptures of every distinct page/modal/panel (the cold sign-in guest screen
 — Task 9 review minor — dashboard, wizard 1-5, both
-sandbox pages, all ten sandbox modals, stop modal, files, logs, server +
+sandbox pages, all ten sandbox modals + the danger-Cancel hover shots — the
+ramp where the theme-flipped hover wash used to swallow the fixed paper ink
+at ~1.01:1 (Task 10 fix round I-2), stop modal, files, logs, server +
 scrolled + all five server dialogs, framed assistant + drawer + panel
 top/danger, stopped/missing states, palette), and 11 phone-390x844 (dashboard,
 drawer, palette, wizard, sandbox page, server, files, logs, Internet +
-instructions modals, panel over the frame). At start the harness removes the
+instructions modals, panel over the frame). The hover shots park a REAL CDP
+pointer on the modal's Cancel and fail unless the button's computed
+background is the resolved `--red-tile` wash — a dead hover can never pass
+itself off as evidence. At start the harness removes the
 previous run's `*.png` from the resolved run dir (scoped to
 `$ASB_SHOTS_DIR/$ASB_SHOTS_RUNID`) and logs the count, so a reused label
 never keeps stale evidence.

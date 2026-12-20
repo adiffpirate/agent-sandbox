@@ -735,6 +735,14 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   color: var(--outline-ink); background: transparent;
 }
 .btn-outline:hover:not(:disabled) { background: var(--surface-raised); }
+/* Red cards are fixed-light paper in EVERY theme (the --red-* family is
+   defined once and never re-themed), so an outline button inside one must
+   not hover into the theme-flipped --surface-raised wash: in dark that was
+   #1a1f27 under the neutral Cancel's fixed paper ink, ~1.01:1 — the button
+   vanished the moment the pointer arrived (re-review I-2). --red-tile is
+   the paper's own deeper wash: the hover reads as a warm press on the same
+   paper, in both themes, and keeps every fixed ink at AA. */
+.card-red .btn-outline:hover:not(:disabled) { background: var(--red-tile); }
 .btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
 .btn-danger-outline:hover:not(:disabled) { background: var(--red-bg); }
 /* Quiet text action (Reset to default and friends): the hierarchy floor —

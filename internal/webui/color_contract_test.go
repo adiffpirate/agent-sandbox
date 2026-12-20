@@ -55,6 +55,30 @@ func cssToken(t *testing.T, block, token string) string {
 	return strings.TrimSpace(rest[:j])
 }
 
+// cssProp returns the value of one declaration in a flat rule block, matching
+// the WHOLE property name: "color" must not answer to "border-color:" (the
+// card-red rules carry both). The value runs to the next ";", newline, or
+// closing brace.
+func cssProp(t *testing.T, block, prop string) string {
+	t.Helper()
+	for i := 0; ; {
+		j := strings.Index(block[i:], prop+":")
+		if j < 0 {
+			t.Fatalf("rule block has no %s declaration: %s", prop, strings.TrimSpace(block))
+		}
+		j += i
+		if j == 0 || strings.IndexByte(" \t\n;{}", block[j-1]) >= 0 {
+			rest := block[j+len(prop)+1:]
+			k := strings.IndexAny(rest, ";\n}")
+			if k < 0 {
+				k = len(rest)
+			}
+			return strings.TrimSpace(rest[:k])
+		}
+		i = j + 1
+	}
+}
+
 // rgbOf parses #RGB / #RRGGBB into channels.
 func rgbOf(t *testing.T, hex string) (int, int, int) {
 	t.Helper()
@@ -190,6 +214,10 @@ func TestHomebaseTokensDefinedInEveryThemeRamp(t *testing.T) {
 	}
 	// The radius scale and the fixed paper-note card variants live once in
 	// :root (theme-invariant by design): cards ~16px, buttons ~10px, pills 999px.
+	// The red paper family carries --red-paper-ink too (Task 10 fix round
+	// I-3): the paper stays light in every theme, so anything that must read
+	// on it — the neutral Cancel's ink, unclassed dialog labels — is fixed
+	// the same way; deleting it would leave light-on-light ink in dark.
 	root := cssBlock(t, mustReadCSS(t), ":root {")
 	for _, tok := range []string{"--radius-card", "--radius-btn", "--radius-pill"} {
 		if !strings.Contains(root, tok+":") {
@@ -199,6 +227,7 @@ func TestHomebaseTokensDefinedInEveryThemeRamp(t *testing.T) {
 	for _, tok := range []string{
 		"--amber-border", "--amber-bg", "--amber-tile", "--amber-title", "--amber-desc", "--amber-outline",
 		"--red-border", "--red-bg", "--red-tile", "--red-title", "--red-desc", "--red-outline",
+		"--red-paper-ink",
 	} {
 		if !strings.Contains(root, tok+":") {
 			t.Errorf(":root is missing fixed card-variant token %s — amber/red paper notes must be defined once and never re-themed", tok)
@@ -312,6 +341,89 @@ func TestKeyTokenPairsMeetWcagAA(t *testing.T) {
 			ratio := contrastRatio(t, cssToken(t, block, p.fg), cssToken(t, block, p.bg))
 			if ratio < p.min {
 				t.Errorf("%s ramp: %s on %s = %.2f:1, below the %.1f:1 WCAG AA floor — text/ring must stay readable", name, p.fg, p.bg, ratio, p.min)
+			}
+		}
+	}
+	// Task 10 fix round (I-3): the fixed paper family is defined once in :root
+	// and never re-themed, so its pairs are pinned once against the paper they
+	// read on — the neutral Cancel's fixed ink on the paper at rest and on the
+	// hover wash it presses into (I-2), the red outline ink on both (the plain
+	// red-card outline rests on the paper and hovers onto the wash; the danger
+	// commit's own hover rides --red-bg). Deleting --red-paper-ink, or breaking
+	// any of these ratios, fails here — not silently in a dark screenshot.
+	root := cssBlock(t, css, ":root {")
+	for _, p := range []pair{
+		{"--red-paper-ink", "--red-bg", 4.5},
+		{"--red-paper-ink", "--red-tile", 4.5},
+		{"--red-outline", "--red-bg", 4.5},
+		{"--red-outline", "--red-tile", 4.5},
+	} {
+		ratio := contrastRatio(t, cssToken(t, root, p.fg), cssToken(t, root, p.bg))
+		if ratio < p.min {
+			t.Errorf(":root fixed paper: %s on %s = %.2f:1, below the %.1f:1 WCAG AA floor — the red paper is fixed-light in every theme, so its inks must stay AA on every fixed wash", p.fg, p.bg, ratio, p.min)
+		}
+	}
+}
+
+// resolveRampVar resolves var(--token) for an element rendered in the given
+// theme ramp the way CSS custom properties cascade: the ramp's own definition
+// wins; a token the ramp does not define falls through to :root (the
+// amber/red paper family is defined once and must never be redefined —
+// TestSemanticColorsKeepHueAcrossAllThemes pins that). Literal values pass
+// through untouched.
+func resolveRampVar(t *testing.T, ramps map[string]string, rootName, rampName, ref string) string {
+	t.Helper()
+	ref = strings.TrimSpace(ref)
+	if !strings.HasPrefix(ref, "var(") || !strings.HasSuffix(ref, ")") {
+		return ref
+	}
+	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(ref, "var("), ")"))
+	block, ok := ramps[rampName]
+	if !ok {
+		t.Fatalf("unknown theme ramp %q", rampName)
+	}
+	if strings.Contains(block, name+":") {
+		return cssToken(t, block, name)
+	}
+	rootBlock, ok := ramps[rootName]
+	if !ok {
+		t.Fatalf("unknown root ramp %q", rootName)
+	}
+	return cssToken(t, rootBlock, name)
+}
+
+// TestRedCardOutlineHoverStaysLegible pins re-review I-2: the red card's
+// paper is FIXED-light in every theme, so an outline button inside one must
+// hover into a fixed light wash too. The old hover inherited the theme's
+// --surface-raised — in dark that was #1a1f27 under the neutral Cancel's
+// fixed paper ink #211d16, ~1.01:1: the button vanished the moment the
+// pointer arrived. The pin parses the ACTUAL rules — the hover rule's
+// background and both ink rules (the neutral Cancel's fixed paper ink, the
+// red-card outline ink) — resolves both sides through EVERY theme ramp the
+// way CSS cascades them, and demands WCAG AA. Mutation-confirmed: swapping
+// the hover background back to var(--surface-raised) fails both dark ramps;
+// swapping an ink to a theme-flipped token fails; deleting the hover rule
+// fails outright.
+func TestRedCardOutlineHoverStaysLegible(t *testing.T) {
+	css := mustReadCSS(t)
+	ramps := themeRamps(t)
+	const rootName = "light (default :root)"
+
+	hover := cssBlock(t, css, ".card-red .btn-outline:hover:not(:disabled) {")
+	hoverBg := cssProp(t, hover, "background")
+
+	inKS := map[string]string{
+		"neutral Cancel":   cssBlock(t, css, ".card-red .btn-outline.btn-cancel-neutral {"),
+		"red-card outline": cssBlock(t, css, ".card-red .btn-outline {"),
+	}
+	for name, block := range inKS {
+		ink := cssProp(t, block, "color")
+		for rampName := range ramps {
+			fg := resolveRampVar(t, ramps, rootName, rampName, ink)
+			bg := resolveRampVar(t, ramps, rootName, rampName, hoverBg)
+			ratio := contrastRatio(t, fg, bg)
+			if ratio < 4.5 {
+				t.Errorf("%s in the %s ramp: hover wash %s resolves to %s under ink %s = %.2f:1, below the 4.5:1 WCAG AA floor — the red paper is fixed-light in every theme, so its hover wash must stay a fixed light wash (I-2)", name, rampName, hoverBg, bg, fg, ratio)
 			}
 		}
 	}

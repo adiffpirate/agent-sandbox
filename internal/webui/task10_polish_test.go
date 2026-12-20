@@ -439,10 +439,14 @@ func TestTask10CSSPolish(t *testing.T) {
 	if !strings.Contains(start, "margin-left: auto") {
 		t.Errorf(".sb-start does not ride the header's right edge — Start is the stopped page's primary action (M2)")
 	}
-	// Phone: the stopped CTA goes full-width like .sb-open does — parse the
-	// VALUES (review M-4: the old exact-string Contains broke on a harmless
-	// added property while raw hex slipped through the sweep).
-	startPhone := cssBlock(t, css, ".sb-start { width: 100%")
+	// Phone: the stopped CTA goes full-width like .sb-open does. Locate the
+	// 640px media block FIRST, then parse the .sb-start rule's properties
+	// inside it (review M-6: the old ".sb-start { width: 100%" locator
+	// assumed exact property adjacency — a harmless property inserted before
+	// width failed the pin; property order must not matter, and the rule must
+	// actually live inside the phone block, so deleting it fails here too).
+	media640 := braceBlock(t, css, "@media (max-width: 640px)")
+	startPhone := cssBlock(t, media640, ".sb-start {")
 	if w := cssToken(t, startPhone, "width"); w != "100%" {
 		t.Errorf("the 640px .sb-start width = %q, want 100%% — the stopped CTA must be thumb-friendly on phones (M-4)", w)
 	}
@@ -451,8 +455,8 @@ func TestTask10CSSPolish(t *testing.T) {
 	}
 	// The WHOLE 640px block rides the hex sweep too (review M-4's confirmed
 	// mutation: a raw-hex .sb-start:active added beside the rule passed the
-	// per-rule map) — brace-balanced because the block nests rules.
-	media640 := braceBlock(t, css, "@media (max-width: 640px)")
+	// per-rule map) — braceBlock above is brace-balanced because the block
+	// nests rules.
 
 	// Review M-1: the .addr-url CSS block alone is a vacuous pin if the
 	// wiring dies — the Address card must actually CARRY the class
