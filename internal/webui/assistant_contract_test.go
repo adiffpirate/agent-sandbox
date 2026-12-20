@@ -357,6 +357,18 @@ func TestSandboxSettingsPanelContract(t *testing.T) {
 		t.Errorf("js/views/sandboxpanel.js never calls the optional onOpenChange callback")
 	}
 
+	// Focus lands INSIDE the sheet on open (the create wizard's pattern):
+	// the first control, else the sheet itself. #app is inert by then, so
+	// nothing behind the backdrop can take focus back — and the gear click's
+	// own focus (blurred by the inert mutation) must not strand focus on
+	// <body> for keyboard and screen-reader users.
+	if !strings.Contains(panel, `sheet.querySelector("button, input, select, a[href]")`) {
+		t.Errorf("js/views/sandboxpanel.js does not resolve the first control inside the sheet on open")
+	}
+	if !strings.Contains(panel, "first.focus();") || !strings.Contains(panel, "sheet.focus();") {
+		t.Errorf("js/views/sandboxpanel.js does not move focus inside the sheet on open (first control, else the sheet)")
+	}
+
 	// No module cycle: the panel imports the shared renderer, never the route
 	// dispatcher or the assistant view (both would cycle through the dock).
 	for _, banned := range []string{

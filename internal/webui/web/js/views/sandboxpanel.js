@@ -128,6 +128,16 @@ export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {})
   if (app) app.setAttribute("inert", "");
   const gear = currentGear();
   if (gear) gear.setAttribute("aria-expanded", "true");
+
+  /* Focus lands INSIDE the sheet (the create wizard's pattern): the first
+     control — the close button — else the sheet itself. #app is inert by
+     now, so nothing behind the backdrop can take focus back, and the gear
+     click's own focus (blurred by the inert mutation) is replaced by a
+     dialog-scoped focus. */
+  const first = sheet.querySelector("button, input, select, a[href]");
+  if (first) first.focus();
+  else sheet.focus();
+
   active = handle;
   if (typeof onOpenChange === "function") onOpenChange(true);
   return handle;
