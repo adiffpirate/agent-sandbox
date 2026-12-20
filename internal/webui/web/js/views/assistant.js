@@ -153,13 +153,28 @@ export function renderAssistant(ctx, params) {
   }
 
   /* The honest non-iframe states: one centered card with the reason and
-     one way back. Never a broken iframe (plan §1.8). */
+     one way back. Never a broken iframe (plan §1.8). Task 12 (audit m5):
+     the card NAMES the sandbox when it resolves — the autohidden shell
+     hides the sidebar, so an operator with two boxes could not tell which
+     sandbox the card means — and carries a subtle status glyph from the
+     existing inline sprite (a missing sandbox has no name to show; the
+     warning glyph stands in). Every pinned sentence/label/href/heading
+     below stays verbatim: the polish reorganizes the card AROUND the
+     pins, never over them. */
   function stateCard(state) {
     const copy = copyFor(state);
+    const sb = resolveSandbox();
     const stage = el("div", "assistant-stage");
     const box = el("div", "assistant-state");
     const card = el("section", "card assistant-state-card");
+    const tile = el("div", "icon-tile assistant-state-icon");
+    tile.setAttribute("aria-hidden", "true"); // decorative: the heading + reason carry the meaning
+    tile.appendChild(svgIcon(state === "missing" ? "warning" : "cpu"));
+    card.appendChild(tile);
     card.appendChild(el("h1", null, "Assistant"));
+    if (sb && sb.name) {
+      card.appendChild(el("p", "assistant-state-name", sb.name));
+    }
     card.appendChild(el("p", "assistant-state-reason", copy.reason));
     const back = el("a", "btn btn-outline", copy.backLabel);
     back.href = copy.backHref;
@@ -236,6 +251,9 @@ export function renderAssistant(ctx, params) {
     gear.setAttribute("aria-haspopup", "dialog");
     gear.setAttribute("aria-controls", "sandbox-settings-panel");
     gear.setAttribute("aria-expanded", "false");
+    // The hover tooltip makes the gear's purpose unmistakable for pointer
+    // users too; aria-label remains the accessible name (Task 12).
+    gear.title = "Sandbox settings";
     // The dock re-renders on live-state changes while the panel can stay
     // open (a panel verb stopped/restarted the sandbox — Review Focus #3):
     // a rebuilt gear must announce the panel that is already open, or the

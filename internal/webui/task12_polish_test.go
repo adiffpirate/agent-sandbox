@@ -1,0 +1,258 @@
+package webui
+
+// Task 12 static pins: assistant route polish (audit m5 + the dock/veil
+// polish round). Static contract over the embedded sources — they fail at
+// commit time when the state cards lose the sandbox name / status glyph,
+// the gear loses its tooltip, or the loading veil loses its calm animation
+// or its reduced-motion collapse. Runtime behaviour stays in tests/browser
+// (the stopped/missing name lines + the veil snapshot ride
+// TestHomebaseAssistant; the gallery walks the shots).
+//
+// Rules honoured here: no brittle full-hex colours (semantic tokens and
+// relationships only), no new color tokens, no raw hex in any new/changed
+// block (the sweep map below is the Task 12 inventory), existing tests are
+// not weakened.
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestAssistantStateCardPolish pins the m5 half: the stopped/missing/no-port
+// card names the sandbox when it resolves, carries a subtle status glyph
+// from the EXISTING inline sprite, and keeps every pinned sentence/label/
+// href/heading verbatim — the polish reorganizes the card AROUND the pins,
+// never over them.
+func TestAssistantStateCardPolish(t *testing.T) {
+	js := readWebFile(t, "js/views/assistant.js")
+
+	// The card builder: glyph tile + heading + name line + reason + back.
+	if !strings.Contains(js, "function stateCard(state) {") {
+		t.Fatalf("js/views/assistant.js lost stateCard() (the pin anchor for the m5 structure)")
+	}
+	card := jsSlice(t, js, "function stateCard(state) {", "\n  }")
+
+	// The status glyph: existing sprite symbols ONLY (no new assets), and
+	// the tile is decorative (aria-hidden — heading + reason carry the
+	// meaning). missing -> warning, stopped/no-port -> cpu.
+	for _, want := range []string{
+		`el("div", "icon-tile assistant-state-icon")`,
+		`tile.setAttribute("aria-hidden", "true")`,
+		`svgIcon(state === "missing" ? "warning" : "cpu")`,
+	} {
+		if !strings.Contains(card, want) {
+			t.Errorf("stateCard lost %q — the card needs its subtle status glyph from the existing sprite (m5)", want)
+		}
+	}
+
+	// The name line: quiet subtitle naming WHICH sandbox the card means,
+	// gated on the sandbox resolving (a missing sandbox has no name — the
+	// honest sentence stands alone there).
+	if !strings.Contains(card, `el("p", "assistant-state-name", sb.name)`) {
+		t.Errorf("stateCard has no .assistant-state-name line — the card must name the sandbox it means (m5)")
+	}
+	iResolve := strings.Index(card, "resolveSandbox()")
+	iName := strings.Index(card, `el("p", "assistant-state-name"`)
+	if iResolve < 0 || iName < 0 || iResolve > iName {
+		t.Errorf("stateCard does not resolve the sandbox before the name line (offsets %d/%d) — an unresolved sandbox must not name anything", iResolve, iName)
+	}
+
+	// The pins the polish reorganizes but never moves: heading, the three
+	// reason sentences, the back labels/hrefs (the contract suite pins them
+	// too; this keeps the m5 round honest at the builder itself).
+	for _, want := range []string{
+		`el("h1", null, "Assistant")`,
+		"That sandbox was not found.",
+		"This sandbox is not running. Start it to open the assistant.",
+		"This sandbox has no assistant web address yet. Try again after restarting it.",
+		"Back to sandboxes",
+		"Back to sandbox",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("js/views/assistant.js lost copy %q — the m5 polish keeps every pinned string verbatim", want)
+		}
+	}
+
+	// The glyph symbols exist exactly once in the sprite (a missing or
+	// duplicated symbol renders an empty tile).
+	html := readWebFile(t, "index.html")
+	for _, sym := range []string{`id="icon-cpu"`, `id="icon-warning"`} {
+		if n := strings.Count(html, sym); n != 1 {
+			t.Errorf("index.html: sprite symbol %s occurs %d times, want exactly 1 — the state cards render empty without it", sym, n)
+		}
+	}
+
+	// CSS: the comfortable centered card (the compound selector outranks the
+	// generic .card padding rule that sits later in the file), the muted
+	// glyph tile, the quiet name line that wraps long sandbox names.
+	css := mustReadCSS(t)
+	cardBlock := cssBlock(t, css, ".card.assistant-state-card {")
+	for _, want := range []string{
+		"max-width: 440px",
+		"padding: 32px 28px",
+		"text-align: center",
+	} {
+		if !strings.Contains(cardBlock, want) {
+			t.Errorf(".card.assistant-state-card lost %q — the state card is a comfortable centered status card (m5)", want)
+		}
+	}
+	iconBlock := cssBlock(t, css, ".assistant-state-icon {")
+	for _, want := range []string{"margin: 0 auto", "color: var(--muted)"} {
+		if !strings.Contains(iconBlock, want) {
+			t.Errorf(".assistant-state-icon lost %q — the glyph tile is centered + muted (m5)", want)
+		}
+	}
+	nameBlock := cssBlock(t, css, ".assistant-state-name {")
+	for _, want := range []string{
+		"color: var(--muted)",
+		"overflow-wrap: anywhere",
+	} {
+		if !strings.Contains(nameBlock, want) {
+			t.Errorf(".assistant-state-name lost %q — the name line is quiet and wraps instead of overflowing (m5)", want)
+		}
+	}
+
+	// The token ramp is the only palette in every new/changed block.
+	for name, block := range map[string]string{
+		".card.assistant-state-card": cardBlock,
+		".assistant-state-icon":      iconBlock,
+		".assistant-state-name":      nameBlock,
+	} {
+		if strings.Contains(block, "#") {
+			t.Errorf("%s uses a raw hex color — the Task 12 surfaces stay on the token ramp", name)
+		}
+	}
+}
+
+// TestAssistantVeilCalmLoading pins the veil half: the loading veil keeps
+// its pinned class/role/status sentence and gains a quiet CSS spinner that
+// collapses under prefers-reduced-motion. The sentence stays verbatim; the
+// spinner is a pseudo-element (zero DOM, zero a11y surface — the
+// role=status sentence is the announcement).
+func TestAssistantVeilCalmLoading(t *testing.T) {
+	js := readWebFile(t, "js/views/assistant.js")
+
+	// The view mounts the veil with the exact status sentence + role.
+	for _, want := range []string{
+		`el("div", "assistant-veil", "Loading assistant\u2026")`,
+		`loadingVeil.setAttribute("role", "status")`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("js/views/assistant.js lost the veil contract %q — the loading sentence stays verbatim", want)
+		}
+	}
+
+	css := mustReadCSS(t)
+	veil := cssBlock(t, css, ".assistant-veil {")
+	for _, want := range []string{
+		"display: grid",
+		"align-content: center",
+		"gap: 14px",
+		"background: var(--bg)",
+		"color: var(--muted)",
+	} {
+		if !strings.Contains(veil, want) {
+			t.Errorf(".assistant-veil lost %q — the veil stacks spinner + sentence, centered and readable", want)
+		}
+	}
+
+	spin := cssBlock(t, css, ".assistant-veil::before {")
+	for _, want := range []string{
+		`content: ""`,
+		"border-radius: 50%",
+		"border: 2px solid var(--line)",
+		"border-top-color: var(--accent)",
+		"animation: veil-spin",
+	} {
+		if !strings.Contains(spin, want) {
+			t.Errorf(".assistant-veil::before lost %q — the calm spinner ring is the Task 12 loading state", want)
+		}
+	}
+	kf := braceBlock(t, css, "@keyframes veil-spin {")
+	if !strings.Contains(kf, "transform: rotate") {
+		t.Errorf("@keyframes veil-spin does not rotate — the spinner needs its turn: %q", strings.TrimSpace(kf))
+	}
+
+	// The reduced-motion collapse: the spinner's animation stops like every
+	// other motion (the universal rule covers it; the explicit rule next to
+	// the design keeps the intent visible and pinned).
+	rmAt := strings.Index(css, "@media (prefers-reduced-motion: reduce)")
+	if rmAt < 0 {
+		t.Fatalf("app.css has no @media (prefers-reduced-motion: reduce) block")
+	}
+	if !strings.Contains(css[rmAt:], ".assistant-veil::before { animation: none; }") {
+		t.Errorf("the prefers-reduced-motion block does not collapse the veil spinner — the loading motion must stop for reduced-motion users")
+	}
+
+	// Tokens only in the new/changed blocks.
+	for name, block := range map[string]string{
+		".assistant-veil":         veil,
+		".assistant-veil::before": spin,
+		"@keyframes veil-spin":    kf,
+	} {
+		if strings.Contains(block, "#") {
+			t.Errorf("%s uses a raw hex color — the Task 12 veil stays on the token ramp", name)
+		}
+	}
+}
+
+// TestAssistantDockPolish pins the dock half: the gear's title tooltip
+// alongside (never replacing) its aria contract, the pill/gear alignment +
+// graphite press feedback on both chips, and the phone touch-target match.
+// No contract string moves.
+func TestAssistantDockPolish(t *testing.T) {
+	js := readWebFile(t, "js/views/assistant.js")
+
+	if !strings.Contains(js, "function renderGear() {") {
+		t.Fatalf("js/views/assistant.js lost renderGear() (the pin anchor for the gear contract)")
+	}
+	gear := jsSlice(t, js, "function renderGear() {", "dock.appendChild(gear)")
+
+	// The title tooltip rides ALONGSIDE the aria-label: the accessible name
+	// stays the pinned sentence; the tooltip makes the affordance
+	// unmistakable for pointer users too.
+	if !strings.Contains(gear, `gear.title = "Sandbox settings";`) {
+		t.Errorf("renderGear has no title tooltip — the gear affordance must be unmistakable for pointer users too (Task 12)")
+	}
+	if !strings.Contains(gear, `gear.setAttribute("aria-label", "Open sandbox settings")`) {
+		t.Errorf("renderGear lost the aria-label contract — the tooltip must ride ALONGSIDE it, never replace it")
+	}
+
+	// The pill's min-height aligns it with the 38px gear chip on desktop;
+	// both chips answer a press with the graphite lift color (hover keeps
+	// the bright cobalt border).
+	css := mustReadCSS(t)
+	pill := cssBlock(t, css, ".homebase-pill {")
+	if !strings.Contains(pill, "min-height: 38px") {
+		t.Errorf(".homebase-pill has no min-height aligned with the 38px gear chip — the dock row must read as one aligned bar (Task 12)")
+	}
+	pillActive := cssBlock(t, css, ".homebase-pill:active {")
+	gearActive := cssBlock(t, css, ".homebase-gear:active {")
+	for name, block := range map[string]string{
+		".homebase-pill:active": pillActive,
+		".homebase-gear:active": gearActive,
+	} {
+		if !strings.Contains(block, "background: var(--sidebar-line)") {
+			t.Errorf("%s lost the graphite press feedback — the dock chips must answer a click (Task 12)", name)
+		}
+	}
+
+	// The 640px block matches the pill to the gear's 44px phone touch
+	// target (the pill's max-width already reserves this width).
+	m640 := braceBlock(t, css, "@media (max-width: 640px)")
+	pillPhone := cssBlock(t, m640, ".homebase-pill {")
+	if !strings.Contains(pillPhone, "min-height: 44px") {
+		t.Errorf("the 640px .homebase-pill has no min-height: 44px — the pill must match the gear's phone touch target (Task 12)")
+	}
+
+	// Tokens only in every new/changed block.
+	for name, block := range map[string]string{
+		".homebase-pill:active":  pillActive,
+		".homebase-gear:active":  gearActive,
+		".homebase-pill (640px)": pillPhone,
+	} {
+		if strings.Contains(block, "#") {
+			t.Errorf("%s uses a raw hex color — the Task 12 dock polish stays on the token ramp", name)
+		}
+	}
+}

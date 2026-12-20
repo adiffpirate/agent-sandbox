@@ -513,6 +513,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 .homebase-pill {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 8px 14px;
+  min-height: 38px; /* aligned with the gear chip (Task 12) */
   font: inherit; font-size: 13px; font-weight: 600;
   color: var(--sidebar-ink);
   background: var(--sidebar-bg);
@@ -531,6 +532,9 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   white-space: nowrap;
 }
 .homebase-pill:hover { border-color: var(--accent-bright); }
+/* Press feedback on the graphite chips: the dock's own answer to a click
+   (Task 12; collapses with every other motion under reduced-motion). */
+.homebase-pill:active { background: var(--sidebar-line); }
 .homebase-pill .wordmark-mark { font-size: 13px; }
 
 /* The settings gear (Task 5): a circular graphite chip mirroring the
@@ -551,6 +555,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
 .homebase-gear:hover { border-color: var(--accent-bright); }
+.homebase-gear:active { background: var(--sidebar-line); }
 /* The assistant iframe fills the stage; the frame itself is styled by the
    agent UI, never by us (no DOM crossing — air-gap rule). */
 .assistant-frame {
@@ -588,15 +593,33 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 }
 /* The loading veil covers the frame until its first load event (removed
    by assistant.js then); above the frame (1), below everything
-   shell-owned. */
+   shell-owned. Task 12: the calm loading state — a quiet spinner ring
+   stacked above the status sentence (the sentence itself stays the
+   verbatim pinned copy; the --muted-on--bg pair is WCAG-AA pinned in
+   color_contract_test in both ramps). */
 .assistant-veil {
   position: absolute; inset: 0;
   z-index: 2;
   display: grid; place-items: center;
+  align-content: center;
+  gap: 14px;
   background: var(--bg);
   color: var(--muted);
   font-size: 14px;
 }
+/* The spinner is a CSS pseudo-element: zero DOM, zero a11y surface (the
+   role=status sentence is the announcement). The ring is the hairline
+   token with the accent arc; it collapses under prefers-reduced-motion
+   at the foot of the file. */
+.assistant-veil::before {
+  content: "";
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  animation: veil-spin 0.9s linear infinite;
+}
+@keyframes veil-spin { to { transform: rotate(1turn); } }
 /* The honest non-iframe states (missing / stopped / no port): one
    centered card, no frame at all. */
 .assistant-state {
@@ -604,8 +627,32 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   display: grid; place-items: center;
   padding: 24px;
 }
-.assistant-state-card { width: 100%; max-width: 440px; }
-.assistant-state-card h1 { margin-bottom: 10px; }
+/* The state card is a centered status card, not a dashboard card (m5/
+   Task 12): comfortable measure + padding, centered composition. The
+   compound selector outranks the generic .card rule (same specificity,
+   later source order) that would otherwise flatten its padding. */
+.card.assistant-state-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 32px 28px;
+  text-align: center;
+}
+/* The subtle status glyph tile (m5): muted ink on the tile token,
+   centered above the heading. Decorative (aria-hidden in the view). */
+.assistant-state-icon {
+  margin: 0 auto 16px;
+  color: var(--muted);
+}
+.assistant-state-card h1 { margin-bottom: 8px; }
+/* The sandbox-name line (m5): quiet subtitle naming WHICH sandbox the
+   card means; long names wrap instead of forcing overflow. */
+.assistant-state-name {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 14px;
+  overflow-wrap: anywhere;
+}
 .assistant-state-card .assistant-state-reason { color: var(--muted); margin-bottom: 16px; }
 .assistant-state-card .btn { display: inline-flex; }
 /* While the drawer is open it covers the dock anyway (sidebar 50 > dock
@@ -1747,6 +1794,9 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   /* The dock's gear reaches the 44px touch target on phones (the pill's
      max-width already reserves this width). */
   .homebase-gear { width: 44px; height: 44px; }
+  /* The pill matches the gear's 44px touch target so the dock reads as
+     one aligned bar on phones (Task 12). */
+  .homebase-pill { min-height: 44px; }
   .nav-link { padding: 8px 10px; min-height: 44px; }
   .back-link { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
   .chip-x { min-width: 32px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; }
@@ -1773,4 +1823,8 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
      next to the design it belongs to; the universal rule above already
      covers it). */
   .command-palette { animation: none !important; }
+  /* The veil spinner collapses like every other motion (Task 12): the
+     static hairline ring + the status sentence remain as the calm
+     fallback presentation. */
+  .assistant-veil::before { animation: none; }
 }

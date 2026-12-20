@@ -220,6 +220,12 @@ func TestHomebaseAssistant(t *testing.T) {
 	// Opt into the agent's exact origin for the assistant window, then click
 	// the running card's Open assistant.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
+	// Task 12 (veil): record the loading veil WHILE it is mounted — the
+	// frame's load event removes it and the fake agent answers fast, so a
+	// post-load read would always miss it. A MutationObserver on #view
+	// catches the first .assistant-veil the route mounts and snapshots its
+	// role + status sentence (the pinned copy contract).
+	tab.call(`(function(){window.__veilSeen='';var view=document.getElementById('view');var snap=function(){var v=document.querySelector('.assistant-veil');if(v&&!window.__veilSeen){window.__veilSeen=(v.getAttribute('role')||'')+'|'+norm(v.textContent);return true;}return false;};if(!snap()){var obs=new MutationObserver(function(){if(snap())obs.disconnect();});obs.observe(view,{childList:true,subtree:true});}return 'OK';})()`, "h-veil-observer")
 	tab.call(`jsClick('a.btn-open')`, "h-open-assistant")
 	tab.waitExpr(`location.hash === '#/s/`+alphaID+`/assistant'`, "assistant hash", 20*time.Second)
 
@@ -367,6 +373,11 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`String(document.querySelectorAll('.assistant-veil').length)`); got != "0" {
 		t.Fatalf("loading veil still mounted (%s), want it removed after the frame loaded", got)
 	}
+	// Task 12: the veil that WAS mounted carried its pinned contract (the
+	// observer snapshotted it before the load event removed it).
+	if got := tab.jsStr(`window.__veilSeen || ''`); got != "status|Loading assistant\u2026" {
+		t.Fatalf("loading veil snapshot = %q, want status|Loading assistant\u2026 (role=status + the pinned sentence)", got)
+	}
 	// The upstream Set-Cookie never reached the browser: neither the panel's
 	// cookie jar view nor its DOM carries the leaked cookie, its value, or
 	// the agent password (which only ever lives host-side and in the proxy's
@@ -402,9 +413,10 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "h-expando-panel")
 	// Dock DOM order: the pill AND the gear sit in .assistant-dock BEFORE the
 	// frame stage (the iframe's Tab trap strands anything appended after it),
-	// pill before gear, and the gear carries its dialog ARIA contract.
-	dockOrder := tab.jsStr(`(function(){var d=document.querySelector('.assistant-dock');var p=document.getElementById('homebase-pill');var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');if(!d||!p||!g||!f)return 'MISSING';var follows=function(a,b){return !!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING);};return [d.contains(p)?'dock-has-pill':'dock-no-pill',d.contains(g)?'dock-has-gear':'dock-no-gear',follows(p,g)?'pill-before-gear':'gear-before-pill',follows(d,f)?'dock-before-frame':'frame-before-dock',String(g.getAttribute('aria-expanded')),String(g.getAttribute('aria-haspopup')),String(g.getAttribute('aria-controls')),String(g.getAttribute('aria-label'))].join('|');})()`)
-	if want := "dock-has-pill|dock-has-gear|pill-before-gear|dock-before-frame|false|dialog|sandbox-settings-panel|Open sandbox settings"; dockOrder != want {
+	// pill before gear, and the gear carries its dialog ARIA contract plus
+	// the Task 12 title tooltip alongside the aria-label.
+	dockOrder := tab.jsStr(`(function(){var d=document.querySelector('.assistant-dock');var p=document.getElementById('homebase-pill');var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');if(!d||!p||!g||!f)return 'MISSING';var follows=function(a,b){return !!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING);};return [d.contains(p)?'dock-has-pill':'dock-no-pill',d.contains(g)?'dock-has-gear':'dock-no-gear',follows(p,g)?'pill-before-gear':'gear-before-pill',follows(d,f)?'dock-before-frame':'frame-before-dock',String(g.getAttribute('aria-expanded')),String(g.getAttribute('aria-haspopup')),String(g.getAttribute('aria-controls')),String(g.getAttribute('aria-label')),String(g.getAttribute('title'))].join('|');})()`)
+	if want := "dock-has-pill|dock-has-gear|pill-before-gear|dock-before-frame|false|dialog|sandbox-settings-panel|Open sandbox settings|Sandbox settings"; dockOrder != want {
 		t.Fatalf("assistant dock = %q, want %q", dockOrder, want)
 	}
 
@@ -654,6 +666,12 @@ func TestHomebaseAssistant(t *testing.T) {
 	if stoppedBack != "#/s/"+betaID+"|Back to sandbox" {
 		t.Fatalf("stopped assistant back link = %q, want #/s/%s|Back to sandbox", stoppedBack, betaID)
 	}
+	// m5 (Task 12): the stopped card NAMES the sandbox (the autohidden shell
+	// has no sidebar — an operator with two boxes must know WHICH box is
+	// stopped) and carries the status glyph from the inline sprite.
+	if got := tab.jsStr(`(function(){var c=document.querySelector('.assistant-state-card');if(!c)return 'NOCARD';var n=c.querySelector('.assistant-state-name');var i=c.querySelector('.assistant-state-icon svg');return [n?norm(n.textContent):'NONAME',i?'has-icon':'NOICON'].join('|');})()`); got != "beta|has-icon" {
+		t.Fatalf("stopped assistant card = %q, want beta|has-icon (the card names the sandbox + the status glyph)", got)
+	}
 	if got := tab.jsStr(`String(document.getElementById('assistant-frame')===null)`); got != "true" {
 		t.Fatal("the stopped assistant route mounted an iframe")
 	}
@@ -787,6 +805,12 @@ func TestHomebaseAssistant(t *testing.T) {
 	// Missing sandbox: the honest card with the link back to the dashboard.
 	tab.call(`(function(){location.hash='#/s/does-not-exist/assistant';return 'OK';})()`, "h-missing-assistant")
 	tab.wantText("That sandbox was not found.", "h-missing-copy")
+	// m5 (Task 12): a MISSING sandbox does not resolve — the card shows no
+	// name line (nothing to name) and keeps the honest sentence; the
+	// warning glyph still rides.
+	if got := tab.jsStr(`(function(){var c=document.querySelector('.assistant-state-card');if(!c)return 'NOCARD';return [String(c.querySelectorAll('.assistant-state-name').length),c.querySelector('.assistant-state-icon svg')?'has-icon':'NOICON'].join('|');})()`); got != "0|has-icon" {
+		t.Fatalf("missing assistant card = %q, want 0|has-icon (no name line, glyph present)", got)
+	}
 	missingBack := tab.jsStr(`(function(){var a=matchEl(all('a'),'Back to sandboxes',false);if(!a)return 'NOLINK';return a.getAttribute('href')+'|'+norm(a.textContent);})()`)
 	if missingBack != "#/|Back to sandboxes" {
 		t.Fatalf("missing assistant back link = %q, want #/|Back to sandboxes", missingBack)
