@@ -756,6 +756,24 @@ a.chip:hover { border-color: var(--muted); }
 }
 .status-dot.is-live { background: var(--status-live); }
 .status-dot.is-stopped { border: 1.5px solid var(--status-stopped); background: transparent; }
+/* Checklist state chip (Task 10, audit m7): the dot rides inside a hairline
+   pill WITH a clear word, so "what's set up yet" reads at a glance instead
+   of as decoration. The dot inside grows and carries a quiet ring — a real
+   target, not a 9px ornament — and the done state keeps the green token. */
+.state-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  font-size: 12px; font-weight: 600;
+  color: var(--muted);
+}
+.state-chip.is-done { color: var(--status-live); }
+.state-chip .status-dot {
+  width: 10px; height: 10px;
+  box-shadow: 0 0 0 3px rgba(127, 127, 127, 0.15);
+}
 
 /* ------------------------------- log tail ------------------------------ */
 /* The legitimate --font-mono homes: raw server output (this block) and the
@@ -1326,6 +1344,19 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 .img-row:hover { background: rgba(127, 127, 127, 0.08); }
 .img-name { flex: 1; }
 .img-size { color: var(--muted); font-size: 12px; }
+/* Image rows inside a bounded list (Task 10, audit m14): one table — hairline
+   separators between rows and single-line truncation of long registry names
+   instead of two-line wraps. */
+.img-list .img-row + .img-row {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.img-list .img-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .wiz-nav {
   display: flex; justify-content: space-between; align-items: center;
   gap: 8px; margin-top: 18px;
@@ -1374,6 +1405,17 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 }
 .sb-status.is-running { color: var(--status-live); }
 .sb-open { margin-left: auto; }
+/* The stopped page's primary action (Task 10, audit M2): Start rides the
+   hero band's right edge exactly like Open assistant does while running. */
+.sb-start { margin-left: auto; }
+/* The Address card's URL (Task 10, audit m8): the card's CONTENT, not a
+   muted footnote — ink, and it wraps token-safe so a long host/port never
+   forces the page into horizontal scroll. */
+.addr-url {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 /* Management cards: icon tile + title/desc + actions, grouped by intent and
    reusing .card and the amber/red variants. */
@@ -1540,6 +1582,7 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   .sb-head { flex-wrap: wrap; }
   /* The one filled CTA goes full-width and thumb-friendly. */
   .sb-open { width: 100%; margin-left: 0; }
+  .sb-start { width: 100%; margin-left: 0; }
   .addon-row { flex-wrap: wrap; }
   .card-row { flex-wrap: wrap; }
 

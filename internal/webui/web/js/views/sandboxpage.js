@@ -60,7 +60,7 @@
 */
 
 import { apiFetch, getState, startJob, jobEventSource, ApiError } from "/js/api.js";
-import { el, svgIcon, clear, toast } from "/js/ui.js";
+import { el, svgIcon, clear, toast, closeAllModals } from "/js/ui.js";
 import { createSandboxModals } from "/js/views/sandboxmodals.js";
 
 const AGENT_WORDS = { opencode: "OpenCode", hermes: "Hermes" };
@@ -127,6 +127,12 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       clearTimeout(pollTimer);
       pollTimer = null;
     }
+    // Security-phase-a (Task 10): modals mount on <body>, OUTSIDE this
+    // view's mount — a route teardown (or a 401 swap) that only cleared the
+    // mount would leave a dialog floating over the next screen. The view's
+    // own cleanup owns the registry: close everything, without restoring
+    // focus into openers that are being replaced.
+    closeAllModals({ restoreFocus: false });
     for (const es of sources) es.close();
     sources.length = 0;
   }
@@ -437,6 +443,7 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
 
     const running = isRunning();
     const busy = !!activeJob(); // a job for THIS sandbox gates every action
+    const ready = !!detail; // every verb needs the detail DTO
     const name = (detail && detail.name) || (thinRow() || {}).name || "Sandbox";
     const port = detail ? detail.agentWebPort : (thinRow() || {}).agentWebPort;
 
@@ -484,6 +491,30 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       restart.title = "Restarts the assistant. Nothing is lost.";
       head.appendChild(restart);
     }
+    if (!running) {
+      // M2 (Task 10): a stopped sandbox's own page answers "how do I get it
+      // back?" — Start is the stopped header band's one filled accent (the
+      // running header keeps Restart + Open assistant). Mirrors the Restart
+      // handler: disabled while a job runs or the detail DTO has not landed,
+      // disabled while the request is in flight, the server's own refusal
+      // sentence in a toast, then a re-read that converges on the job.
+      const start = el("button", "btn btn-primary sb-start", "Start");
+      start.type = "button";
+      start.disabled = busy || !ready;
+      start.addEventListener("click", async () => {
+        start.disabled = true;
+        try {
+          await startJob(base + "/start");
+          if (!alive) return;
+          refresh(); // state.jobs carries the job: the strip takes over
+        } catch (err) {
+          toast(err instanceof ApiError ? err.message : "Could not reach the server.");
+          refresh();
+        }
+      });
+      start.title = "Starts the sandbox.";
+      head.appendChild(start);
+    }
     if (!embedded && running && port) {
       // Same-tab navigation (Task 3.2): a hash anchor into the assistant
       // route, not an external URL — the hash router renders
@@ -521,7 +552,6 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     const cards = el("div", "mgmt");
     const danger = el("div", "mgmt mgmt-danger");
     const st = settings();
-    const ready = !!detail; // every verb needs the detail DTO
 
     // 1 · Internet access — human mode words, sites as chips.
     const siteChips = st.network_mode === "sites" && (st.domains || []).length
@@ -559,6 +589,9 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       desc: port ? agentUrl(port) : "",
       extra: addrLine,
     });
+    // m8 (Task 10): the URL is the card's CONTENT, not a muted footnote —
+    // ink, and it wraps token-safe so a long host/port never forces scroll.
+    if (port) addressCard.descNode.classList.add("addr-url");
     const copyAddress = actionButton("Copy", async () => {
       copyAddress.disabled = true;
       const ok = await copyText(port ? agentUrl(port) : "");

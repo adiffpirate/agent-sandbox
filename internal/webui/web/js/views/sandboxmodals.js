@@ -139,7 +139,7 @@ export function createSandboxModals(page) {
 
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const save = button("Save", "btn-outline");
+    const save = button("Save", "btn-primary");
     save.addEventListener("click", () => {
       if (draft.networkMode === "sites" && draft.domains.length === 0) {
         line.textContent = "Add at least one site, or pick a different internet option.";
@@ -210,7 +210,7 @@ export function createSandboxModals(page) {
 
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const save = button("Save", "btn-outline");
+    const save = button("Save", "btn-primary");
     save.addEventListener("click", () => {
       if (!modelProbe) {
         line.textContent = "Still reading the model list. Try again in a moment.";
@@ -395,7 +395,7 @@ export function createSandboxModals(page) {
 
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const save = button("Save", "btn-outline");
+    const save = button("Save", "btn-primary");
     save.addEventListener("click", () => {
       if (draft.enabled && !catalog) {
         line.textContent = "Still reading the server's image list. Try again in a moment.";
@@ -473,8 +473,9 @@ export function createSandboxModals(page) {
     let handle = null;
 
     // The toggle row: a labelled checkbox (the harness's fieldNode matches
-    // label.field + .field-label, same anatomy as every other field).
-    const lanRow = el("label", "field");
+    // label.field + .field-label, same anatomy as every other field) sitting
+    // INLINE with its label (m3, Task 8's .field-check row).
+    const lanRow = el("label", "field field-check");
     const lanBox = document.createElement("input");
     lanBox.type = "checkbox";
     lanBox.checked = lan;
@@ -575,59 +576,81 @@ export function createSandboxModals(page) {
 
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const save = button("Save", "btn-outline");
+    const save = button("Save", "btn-primary");
     save.addEventListener("click", () => {
       save.disabled = true;
       page.patch({ forwards: draft, forwardsLAN: lan }, handle, line, save);
     });
     handle = openModal({
       title: "Port forwarding",
-      body: [note, bindNote, lanRow, lanWarn, restartNote, bodyBox, line],
+      // Logical control order (Task 10): what the toggle does, the toggle
+      // row, its warning, the conditional restart note, the port field +
+      // chips, the refusal line — and the --host bind jargon LAST, as the
+      // reference footnote it is (both notes verbatim).
+      body: [note, lanRow, lanWarn, restartNote, bodyBox, line, bindNote],
       actions: [cancel, save],
     });
     redraw();
   }
 
-  /* ---- Card 3c: Global instructions (fixed part read-only + editable text) ----
-     One file, two surfaces: the FIXED part (the standing notice plus the
-     injected forward-mapping section) is server-rendered per sandbox at every
-     boot and shown here read-only — the operator must not be able to edit
-     away the injected content. The textarea holds ONLY the operator's
-     editable part, appended verbatim under a fixed heading; blank = the
-     standard notice alone. "Reset to default" clears the editable part
-     (draft-only, like every verb). The restart note follows the changed-only
-     rule against the SAVED editable text. The client cap mirrors the route's
-     (server stays authoritative); DOM through el()/textContent only. */
+  /* ---- Card 3c: Global instructions (editable FIRST, fixed part collapsed) ----
+     One file, two surfaces. M1 (Task 10) fixes the inverted hierarchy: the
+     operator's own text is the modal's FIRST surface (a full-width styled
+     textarea), the server-rendered FIXED part (standing notice + injected
+     mapping section) collapses into a closed <details> BELOW it — a
+     reference the operator can open, not a wall that owns the top slot —
+     and a status line says which surface the agent uses right now. The
+     textarea holds ONLY the operator's editable part, appended verbatim
+     under a fixed heading; blank = the standard notice alone. "Reset to
+     default" clears the editable part (draft-only, like every verb) and
+     sits quiet at the row's left; Save is the filled commit. The restart
+     note follows the changed-only rule against the SAVED editable text. The
+     client cap mirrors the route's (server stays authoritative); DOM
+     through el()/textContent only. */
   function instructions() {
     const saved = page.settings().instructions || "";
     let draft = saved;
     let handle = null;
     const note = el("p", "panel-note",
       "The agent receives the fixed part below at every boot, followed by your text. Your text is appended verbatim; leave it blank for the standard notice alone.");
+    // M1.4 (Task 10): the saved state lives on the card behind the modal —
+    // inside it the operator could not tell blank-from-default from
+    // blank-from-cleared. This line says what the agent uses RIGHT NOW.
+    const status = el("p", "panel-note");
     const restartNote = el("p", "panel-note",
       "This restarts the sandbox to apply the change.");
     const line = errorLine();
 
-    const fixedField = el("div", "field");
-    fixedField.appendChild(el("span", "field-label", "What the agent always receives (fixed)"));
-    const fixed = el("pre", "notice-fixed");
-    fixed.textContent = "Reading the fixed notice…";
-    fixedField.appendChild(fixed);
-
+    // The editable part: the modal's first surface.
     const field = el("label", "field");
     field.appendChild(el("span", "field-label", "Your instructions"));
     const input = document.createElement("textarea");
-    input.rows = 8;
+    input.rows = 7;
     input.autocomplete = "off";
     input.value = saved;
     input.placeholder = "Blank = the standard notice alone.";
     field.appendChild(input);
 
+    // The FIXED part: server-rendered per sandbox (it carries this box's
+    // mapping), read-only, CLOSED by default — the collapsible frame says
+    // "this always installs; you cannot edit it" for free.
+    const details = el("details", "notice-details");
+    details.appendChild(el("summary", null, "What the agent always receives (fixed)"));
+    const fixed = el("pre", "notice-fixed");
+    fixed.textContent = "Reading the fixed notice…";
+    details.appendChild(fixed);
+
     function tooLong() {
       return draft.length > maxInstructions;
     }
+    function syncStatus() {
+      status.textContent = draft === ""
+        ? "Right now the agent receives the standard notice."
+        : "Right now the agent receives your custom instructions.";
+    }
     function syncNote() {
       restartNote.hidden = !(page.isRunning() && draft !== saved);
+      syncStatus();
     }
     input.addEventListener("input", () => {
       draft = input.value;
@@ -640,8 +663,7 @@ export function createSandboxModals(page) {
       syncNote();
     });
 
-    // The fixed part is server-rendered per sandbox (it carries this box's
-    // mapping); a failed fetch withholds the display, never the editor.
+    // A failed fetch withholds the display, never the editor.
     const failFixed = () => {
       if (!handle || !handle.node.isConnected) return;
       fixed.textContent = "The fixed notice could not be read.";
@@ -653,14 +675,14 @@ export function createSandboxModals(page) {
 
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const reset = button("Reset to default", "btn-outline");
+    const reset = button("Reset to default", "btn-quiet");
     reset.addEventListener("click", () => {
       draft = "";
       input.value = "";
       line.hidden = true;
       syncNote();
     });
-    const save = button("Save", "btn-outline");
+    const save = button("Save", "btn-primary");
     save.addEventListener("click", () => {
       if (tooLong()) {
         line.textContent = "Global instructions are limited to " + maxInstructions + " characters.";
@@ -672,9 +694,18 @@ export function createSandboxModals(page) {
     });
     handle = openModal({
       title: "Global instructions",
-      body: [note, restartNote, fixedField, field, line],
-      actions: [cancel, reset, save],
+      wide: true,
+      // Editor first, then its error/restart feedback, then the collapsed
+      // fixed-notice reference last.
+      body: [note, status, field, line, restartNote, details],
+      // M3 (Task 10): the draft-clearing verb sits quiet at the row's left
+      // (CSS pushes .btn-quiet left), Cancel stays outline, Save is filled.
+      actions: [reset, cancel, save],
     });
+    // The editor is the modal's first surface — focus belongs THERE, not on
+    // the first action button (the draft-clearing verb), which is what
+    // openModal's first-control rule would otherwise land on.
+    input.focus();
     syncNote();
   }
 
@@ -684,7 +715,7 @@ export function createSandboxModals(page) {
     let handle = null;
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const act = button("Stop", "btn-outline");
+    const act = button("Stop", "btn-primary");
     act.addEventListener("click", () => page.runAction(act, "/stop", {}, handle, line));
     handle = openModal({
       title: "Stop sandbox",
@@ -751,7 +782,7 @@ export function createSandboxModals(page) {
 
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const act = button("Restore", "btn-outline");
+    const act = button("Restore", "btn-primary");
     act.disabled = true; // nothing chosen yet (and never while live)
     act.addEventListener("click", () =>
       page.runAction(act, "/restore-home", { file: draft.file }, handle, line));
@@ -873,7 +904,7 @@ export function createSandboxModals(page) {
       repeatField.input.value = value;
       line.hidden = true;
     });
-    const act = button("Set", "btn-outline");
+    const act = button("Set", "btn-primary");
     act.addEventListener("click", () => {
       const problem = passwordProblem(newField.input.value, repeatField.input.value);
       if (problem) {

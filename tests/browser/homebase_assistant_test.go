@@ -684,6 +684,12 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');var n=s.querySelector('.sb-name');var st=s.querySelector('.sb-status');return [n?norm(n.textContent):'NONAME',st?norm(st.textContent):'NOSTATUS',String(document.getElementById('assistant-frame')===null)].join('|');})()`); got != "beta|Stopped|true" {
 		t.Fatalf("stopped panel = %q, want beta|Stopped|true (no iframe anywhere)", got)
 	}
+	// M2 (Task 10): the embedded panel renders the SAME header band, so the
+	// stopped box's panel carries its Start door too — enabled once the
+	// detail DTO lands, never clicked (a VM-free scenario posts no lifecycle
+	// verb). The enable is asynchronous (the first paint has no detail yet),
+	// so WAIT for the ready state rather than racing the view's refresh.
+	tab.waitExpr(`(function(){var s=document.getElementById('sandbox-settings-panel');var b=s&&s.querySelector('.sb-head button.sb-start');return !!(b&&b.className.indexOf('btn-primary')!==-1&&!b.disabled&&norm(b.textContent)==='Start');})()`, "stopped panel Start enabled", 20*time.Second)
 	tab.settle(1500 * time.Millisecond)
 	tab.shot("h13-stopped-panel")
 
@@ -717,6 +723,39 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.call(`(function(){var a=matchEl(all('a'),'Back to sandbox',false);if(!a)return 'NOLINK';a.click();return 'OK';})()`, "h-stopped-back")
 	tab.waitExpr(`location.hash === '#/s/`+betaID+`'`, "beta sandbox page", 20*time.Second)
 	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill');})()`, "normal shell after stopped back", 20*time.Second)
+
+	// M2 (Task 10): the stopped sandbox page answers "how do I get it back?"
+	// with a Start in the header band — enabled once the detail DTO lands.
+	// NEVER clicked here: a VM-free scenario posts no lifecycle verb. The
+	// enable is asynchronous, so WAIT for it rather than race the refresh.
+	tab.waitExpr(`(function(){var b=document.querySelector('.sb-head button.sb-start');return !!(b&&b.className.indexOf('btn-primary')!==-1&&!b.disabled&&norm(b.textContent)==='Start');})()`, "stopped page Start enabled", 20*time.Second)
+
+	// M1 (Task 10): the Global instructions modal on a VM-free box — the
+	// editable textarea is the modal's FIRST surface, the server-rendered
+	// fixed notice collapses CLOSED below it behind the pinned summary, the
+	// dialog is wide, Save is the filled commit and Reset-to-default the
+	// quiet draft-clearing verb.
+	tab.cardAction("Global instructions", "Manage", "h-beta-instructions-open")
+	tab.wantText("The agent receives the fixed part below at every boot, followed by your text.", "h-beta-instructions-note")
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var ta=m.querySelector('textarea');var d=m.querySelector('details.notice-details');if(!ta||!d)return 'NODETAILS';return (ta.compareDocumentPosition(d)&Node.DOCUMENT_POSITION_FOLLOWING)?'ORDER-OK':'ORDER-BAD';})()`); got != "ORDER-OK" {
+		t.Fatalf("instructions modal DOM order = %q, want the textarea before the collapsed fixed notice (M1)", got)
+	}
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var d=m.querySelector('details.notice-details');var s=d&&d.querySelector('summary');var acts=Array.from(m.querySelectorAll('.modal-actions button'));var save=matchEl(acts,'Save',false);var reset=matchEl(acts,'Reset to default',false);return [String(d.open),s?norm(s.textContent):'NOSUMMARY',save?save.className:'NOSAVE',reset?reset.className:'NORESET',String(m.className.indexOf('modal-wide')!==-1)].join('|');})()`); got != "false|What the agent always receives (fixed)|btn btn-primary|btn btn-quiet|true" {
+		t.Fatalf("instructions modal structure = %q, want closed details + pinned summary + primary Save + quiet Reset + wide", got)
+	}
+	tab.modalClick("Cancel", "h-beta-instructions-cancel")
+
+	// Security-phase-a (Task 10): a modal opened over the sandbox page must
+	// NOT survive route teardown — the view's cleanup closes the modal
+	// registry (closeAllModals({restoreFocus:false})), so no dialog floats
+	// over the dashboard after the navigation.
+	tab.cardAction("Global instructions", "Manage", "h-beta-instructions-reopen")
+	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "instructions modal open for teardown", 10*time.Second)
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-beta-teardown-nav")
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "modal gone after route change", 10*time.Second)
+	if got := tab.jsStr(`String(document.getElementById('app').hasAttribute('inert'))`); got != "false" {
+		t.Fatalf("#app stayed inert after the modal-teardown navigation (%q)", got)
+	}
 
 	// Missing sandbox: the honest card with the link back to the dashboard.
 	tab.call(`(function(){location.hash='#/s/does-not-exist/assistant';return 'OK';})()`, "h-missing-assistant")

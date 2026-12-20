@@ -7,9 +7,12 @@
    digest §This server (ground truth: this-server.html): System image · The
    model · Docker images · Household passphrase · Health & diagnostics ·
    About & updates — each the same icon-card anatomy as the sandbox page
-   (36px tile + title/desc + outline actions), never orange (this page has
-   no primary filled action; the digest's "orange once per screen" means the
-   dashboard's Open). Plan E adds one card to that inventory, Web browse,
+   (36px tile + title/desc + outline actions). Task 10 re-weights the
+   hierarchy: affirmative commits are the filled accent (Check for updates
+   on the card, Save/Change/Install inside the dialogs) while the card doors
+   and dismissals stay outline — the digest's "orange once per screen"
+   rhythm survives because only one filled verb rides the card stack.
+   Plan E adds one card to that inventory, Web browse,
    right after Docker images: read-only, no verbs (the pipe boots and stops
    with the sandbox add-on toggles, never from this page).
 
@@ -402,18 +405,26 @@ export function renderServer(ctx) {
   }
 
   /* ----------------------------- the cards ----------------------------- */
-  function mgmtCard({ icon, title, desc, descClass = "", dot = null, chips = null, extra = null, actions = [] }) {
+  function mgmtCard({ icon, title, desc, descClass = "", dot = null, word = "", chips = null, extra = null, actions = [] }) {
     const card = el("section", "card mgmt-card");
     const tile = el("span", "icon-tile");
     tile.appendChild(svgIcon(icon));
     card.appendChild(tile);
     const body = el("div", "card-row-body");
-    // The checklist dot rides next to the title, not trailing the action
+    // The checklist signal rides next to the title, not trailing the action
     // buttons — a lone circle after a button reads as a loading spinner, and
-    // next to the title it clearly marks THIS card's configured/not-yet state.
+    // next to the title it clearly marks THIS card's configured/not-yet
+    // state. Task 10 (m7): the dot alone read as decoration, so it rides
+    // inside a state chip WITH a clear word — the chip is the signal, the
+    // dot only carries the hue.
     const titleRow = el("div", "card-title-row");
     titleRow.appendChild(el("span", "card-title", title));
-    if (dot) titleRow.appendChild(el("span", "status-dot " + dot));
+    if (dot) {
+      const chip = el("span", "state-chip" + (dot === "is-live" ? " is-done" : ""));
+      chip.appendChild(el("span", "status-dot " + dot));
+      if (word) chip.appendChild(el("span", null, word));
+      titleRow.appendChild(chip);
+    }
     body.appendChild(titleRow);
     const descNode = el("span", "card-desc" + (descClass ? " " + descClass : ""), desc);
     // An empty desc (e.g. the absent-golden branch, whose whole message lives
@@ -471,6 +482,7 @@ export function renderServer(ctx) {
       desc: built ? parts.join(" \u00b7 ")
         : goldenState.present ? "System image present \u2014 its build record could not be read." : "",
       dot: doneDot(!!goldenState.present),
+      word: goldenState.present ? "Ready" : "Not built",
       extra,
       actions: [actionButton("Rebuild", () => rebuildDialog(), serverJobRunning())],
     }).card;
@@ -503,6 +515,7 @@ export function renderServer(ctx) {
       title: "The model",
       desc: set ? host + ":" + port : "No model endpoint set yet.",
       dot: doneDot(set),
+      word: set ? "Ready" : "Not set",
       chips,
       extra,
       actions: [
@@ -541,6 +554,7 @@ export function renderServer(ctx) {
       title: "Docker images",
       desc,
       dot: catalog ? doneDot(ok) : null,
+      word: catalog ? (ok ? "Ready" : "Not ready") : "",
       actions: [actionButton("Manage", () => dockerDialog(), false)],
     }).card;
   }
@@ -573,6 +587,7 @@ export function renderServer(ctx) {
       title: "Web browse",
       desc,
       dot: webState ? doneDot(running) : null,
+      word: webState ? (running ? "Running" : "Idle") : "",
       extra,
     }).card;
   }
@@ -589,6 +604,7 @@ export function renderServer(ctx) {
       title: "Household passphrase",
       desc: "The one password for this page",
       dot: doneDot(true), // this page is behind it: it is always set here
+      word: "Set",
       extra,
       actions: [actionButton("Change", () => passphraseDialog(), false)],
     }).card;
@@ -635,6 +651,7 @@ export function renderServer(ctx) {
       desc,
       descClass: green ? "is-ok" : "is-bad",
       dot: doneDot(green),
+      word: green ? "Healthy" : "Needs attention",
       extra,
       actions: [actionButton("Details", () => detailsDialog(), false)],
     }).card;
@@ -673,7 +690,10 @@ export function renderServer(ctx) {
     extra.appendChild(line);
 
     const actions = [];
-    const check = button("Check for updates", "btn-outline");
+    // M3 (Task 10): Check for updates is the update flow's affirmative
+    // verb — filled. (Install update on the card stays a door into its
+    // amber confirm; the confirm's commit is the filled verb there.)
+    const check = button("Check for updates", "btn-primary");
     check.disabled = dev || serverJobRunning();
     check.addEventListener("click", async () => {
       check.disabled = true;
@@ -727,7 +747,7 @@ export function renderServer(ctx) {
     let dialog = null;
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => dialog.close());
-    const go = button("Install update", "btn-outline");
+    const go = button("Install update", "btn-primary");
     go.addEventListener("click", () =>
       runJob(dialog, "/api/server/update", { action: "install" }, line, [go]));
     dialog = openModal({ title: "Install the update", variant: "card-amber", body, actions: [cancel, go] });
@@ -846,7 +866,7 @@ export function renderServer(ctx) {
     let dialog = null;
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => dialog.close());
-    const save = button("Save", "btn-outline");
+    const save = button("Save", "btn-primary");
     // The POST replaces the key wholesale (saveModel), and the panel cannot
     // read a set key back to hand it over untouched — so leaving the field
     // empty means "no key". That is worth one deliberate confirmation
@@ -906,7 +926,7 @@ export function renderServer(ctx) {
     let dialog = null;
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => dialog.close());
-    const save = button("Change", "btn-outline");
+    const save = button("Change", "btn-primary");
     async function change() {
       if (save.disabled) return; // an Enter keypress can only join a finished save
       line.hidden = true;
@@ -1029,13 +1049,29 @@ export function renderServer(ctx) {
     } else {
       body.push(el("p", "card-desc",
         "disk " + mb(diag.diskFreeMB) + " free \u00b7 RAM " + mb(diag.memAvailableMB) + " free \u00b7 app " + (diag.version || "unknown")));
-      for (const row of rows.all) {
+      // m6 (Task 10): failures FIRST — they are the only rows that matter —
+      // and red stays reserved for them; advisory failures are muted facts
+      // (optional: only the Docker add-on needs docker).
+      for (const row of rows.failing) {
         const entry = el("div", "detail-row");
         entry.appendChild(el("span", "detail-name", row.name));
-        entry.appendChild(el("span", "detail-state " + (row.ok ? "is-ok" : "is-bad"),
-          row.ok ? "ok" : (row.advisory ? "not found (optional)" : "missing")));
-        if (!row.ok) entry.appendChild(el("span", "detail-help", row.help));
+        entry.appendChild(el("span", "detail-state is-bad", "missing"));
+        entry.appendChild(el("span", "detail-help", row.help));
         body.push(entry);
+      }
+      for (const row of rows.advisory) {
+        const entry = el("div", "detail-row");
+        entry.appendChild(el("span", "detail-name", row.name));
+        entry.appendChild(el("span", "detail-state", "not found (optional)"));
+        if (row.help) entry.appendChild(el("span", "detail-help", row.help));
+        body.push(entry);
+      }
+      // Passing prerequisites as a compact chip cloud instead of an 18-row
+      // wall: one glance says "everything else is ready".
+      const passing = rows.all.filter((row) => row.ok);
+      if (passing.length) {
+        body.push(el("p", "panel-note", "Ready:"));
+        body.push(chipBox(passing.map((row) => row.name)));
       }
       body.push(el("p", "panel-note",
         "Optional rows are advice: only the Docker add-on needs docker. Everything else is needed to build the system image and run a sandbox."));
@@ -1043,7 +1079,7 @@ export function renderServer(ctx) {
     let dialog = null;
     const close = button("Close", "btn-outline");
     close.addEventListener("click", () => dialog.close());
-    dialog = openModal({ title: "Health & diagnostics", body, actions: [close] });
+    dialog = openModal({ title: "Health & diagnostics", body, actions: [close], wide: true });
   }
 
   /* ------------------------------- render ------------------------------ */

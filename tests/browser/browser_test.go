@@ -2048,6 +2048,14 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got != strings.Join(wantCards, "|") {
 		t.Fatalf("server card census = %q, want %q", got, strings.Join(wantCards, "|"))
 	}
+	// m7 (Task 10): the checklist state stops being a lone 9px dot — every
+	// dotted card carries a state chip (dot + clear word) in its title row.
+	// The probes land asynchronously, so wait for the full chip set: six of
+	// the seven cards carry a dot here (About & updates never does).
+	tab.waitExpr(`all('.mgmt .state-chip').length===6`, "server state chips", 30*time.Second)
+	if got := tab.jsStr(`(function(){var rows=all('.mgmt .card-title-row');var bad=rows.filter(function(r){var d=r.querySelector('.status-dot');var c=r.querySelector('.state-chip');return (d?1:0)!==(c?1:0);});return bad.length;})()`); got != "0" {
+		t.Fatalf("server state chips: %s title rows carry a dot or a chip but not both", got)
+	}
 	tab.shot("e02-card-census")
 
 	// System image built state (only when a real golden was seeded): the
