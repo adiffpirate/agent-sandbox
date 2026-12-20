@@ -40,9 +40,9 @@ import (
 //     overlay at a time), refuses to stack over another modal/overlay on
 //     the trigger path too, and keeps clicks inside the dialog from
 //     blurring the search.
-//   - views/assistant.js: the pill is rendered BEFORE the frame stage, so
-//     Tab reaches it before entering the iframe (a focused iframe traps
-//     Tab inside its own document).
+//   - views/assistant.js: the dock (pill + gear) is rendered BEFORE the
+//     frame stage, so Tab reaches it before entering the iframe (a focused
+//     iframe traps Tab inside its own document).
 func TestKeyboardInertFocusHardening(t *testing.T) {
 	shell := readWebFile(t, "js/shell.js")
 	cmd := readWebFile(t, "js/command.js")
@@ -334,24 +334,25 @@ func TestKeyboardInertFocusHardening(t *testing.T) {
 		}
 	}
 
-	/* ------------------------ assistant.js: pill -------------------------- */
+	/* ------------------------ assistant.js: dock -------------------------- */
 
-	// renderAll puts the pill in the DOM BEFORE the frame stage: document
-	// order is tab order, and a focused iframe traps Tab inside its own
-	// document — anything after the frame would be keyboard-stranded.
+	// renderAll puts the dock (pill + gear) in the DOM BEFORE the frame
+	// stage: document order is tab order, and a focused iframe traps Tab
+	// inside its own document — anything after the frame would be
+	// keyboard-stranded.
 	if !strings.Contains(asb, "function renderAll() {") {
-		t.Errorf("js/views/assistant.js lost renderAll() (the pin anchor for the pill order)")
+		t.Errorf("js/views/assistant.js lost renderAll() (the pin anchor for the dock order)")
 	} else {
 		all := jsSlice(t, asb, "function renderAll() {", "\n  }")
-		iPill := strings.Index(all, "renderPill();")
+		iDock := strings.Index(all, "renderDock();")
 		iFrame := strings.Index(all, "view.appendChild(frameStage(")
-		if iPill < 0 || iFrame < 0 {
-			t.Errorf("js/views/assistant.js renderAll lost the pill render or the frame-stage append")
-		} else if iPill > iFrame {
-			t.Errorf("js/views/assistant.js renderAll appends the frame stage BEFORE the pill — the iframe traps Tab inside its own document, so the pill must precede it in DOM order to stay keyboard-reachable")
+		if iDock < 0 || iFrame < 0 {
+			t.Errorf("js/views/assistant.js renderAll lost the dock render or the frame-stage append")
+		} else if iDock > iFrame {
+			t.Errorf("js/views/assistant.js renderAll appends the frame stage BEFORE the dock — the iframe traps Tab inside its own document, so the dock must precede it in DOM order to stay keyboard-reachable")
 		}
 		if !strings.Contains(all, "traps Tab inside its own document") {
-			t.Errorf("js/views/assistant.js renderAll lost the comment explaining the iframe Tab trap (why the pill precedes the frame stage)")
+			t.Errorf("js/views/assistant.js renderAll lost the comment explaining the iframe Tab trap (why the dock precedes the frame stage)")
 		}
 	}
 }
@@ -380,8 +381,9 @@ func mediaBlock(t *testing.T, css, opener string) string {
 // the reduced-motion collapse stays verbatim; the phone drawer is
 // min(320px, 86vw); only the trigger's kbd chip hides on phones (the
 // palette's Esc chip shares the .command-kbd class and must stay visible);
-// the pill reserves the safe-area insets and can never overflow the
-// viewport; the assistant stage fills 100dvh; and the long-name surfaces
+// the dock reserves the safe-area insets, the pill's max-width reserves the
+// gear's width, and the settings panel goes near-fullscreen on phones; the
+// assistant stage fills 100dvh; and the long-name surfaces
 // (dashboard card, sandbox hero) wrap instead of forcing horizontal scroll.
 // No new color tokens, no raw hex in the new rules.
 func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
@@ -402,12 +404,17 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	}
 
 	// The graphite-scoped ring: same ring geometry, recolored on the
-	// surfaces where the light ramp's ring fails contrast.
+	// surfaces where the light ramp's ring fails contrast. The dock's chips
+	// (the pill AND the Task 5 gear) both ride it — they are graphite in
+	// every theme.
 	if !strings.Contains(css, ".sidebar :focus-visible") {
 		t.Errorf("app.css has no scoped .sidebar :focus-visible ring — graphite chrome needs the bright cobalt ring (the light ramp's ring is 2.62:1 on graphite, under 3:1)")
 	}
-	if !strings.Contains(css, ".homebase-pill:focus-visible { outline-color: var(--accent-bright); }") {
-		t.Errorf("app.css lost the .homebase-pill:focus-visible bright ring rule")
+	if !strings.Contains(css, ".homebase-pill:focus-visible,") {
+		t.Errorf("app.css lost the .homebase-pill bright ring rule")
+	}
+	if !strings.Contains(css, ".homebase-gear:focus-visible { outline-color: var(--accent-bright); }") {
+		t.Errorf("app.css lost the .homebase-gear:focus-visible bright ring rule — the gear is graphite chrome like the pill")
 	}
 
 	// Reduced motion: the universal collapse + the explicit palette disable
@@ -439,27 +446,65 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 		t.Errorf("the 899px block hides ALL .command-kbd chips — an unscoped rule kills the palette's visible Escape hint on phones; scope it to .command-trigger .command-kbd")
 	}
 
-	// The pill: safe-area aware AND overflow-proof on a 390px phone.
-	pill := cssBlock(t, css, ".homebase-pill {")
+	// The dock (Task 5): safe-area aware fixed anchor for the pill + gear;
+	// the chips inside carry no position of their own anymore.
+	dock := cssBlock(t, css, ".assistant-dock {")
 	for _, want := range []string{
+		"position: fixed",
 		"env(safe-area-inset-top",
 		"env(safe-area-inset-left",
+		"display: flex",
+	} {
+		if !strings.Contains(dock, want) {
+			t.Errorf(".assistant-dock is missing %q — the dock owns the floating position and the safe-area insets", want)
+		}
+	}
+
+	// The pill: overflow-proof on a 390px phone, and its max-width reserves
+	// the gear's width (44px) plus the dock gap so the dock can never push
+	// past the viewport. The safe areas live on the dock now.
+	pill := cssBlock(t, css, ".homebase-pill {")
+	for _, want := range []string{
 		"overflow: hidden",
 		"white-space: nowrap",
 	} {
 		if !strings.Contains(pill, want) {
-			t.Errorf(".homebase-pill is missing %q — the pill must respect safe areas and never overflow the viewport", want)
+			t.Errorf(".homebase-pill is missing %q — the pill must never overflow the viewport", want)
+		}
+	}
+	for _, gone := range []string{"position:", "top:", "left:", "z-index:"} {
+		if strings.Contains(pill, gone) {
+			t.Errorf(".homebase-pill still carries %q — the dock owns the floating position/z-index since Task 5", gone)
 		}
 	}
 	if !strings.Contains(pill, "max-width") {
 		t.Errorf(".homebase-pill has no max-width — a long name or large font scaling could push the chip past the viewport")
 	} else {
 		maxW := cssToken(t, pill, "max-width")
-		for _, want := range []string{"100vw", "env(safe-area-inset-left", "env(safe-area-inset-right"} {
+		for _, want := range []string{"100vw", "env(safe-area-inset-left", "env(safe-area-inset-right", "44px"} {
 			if !strings.Contains(maxW, want) {
-				t.Errorf(".homebase-pill max-width (%q) does not reserve the viewport width minus %q", maxW, want)
+				t.Errorf(".homebase-pill max-width (%q) does not reserve the viewport width minus %q (the gear's width must be reserved)", maxW, want)
 			}
 		}
+	}
+
+	// The gear: a flex:none chip (the dock gap math must stay exact) shaped
+	// as a circle.
+	gear := cssBlock(t, css, ".homebase-gear {")
+	for _, want := range []string{"flex: none", "border-radius: 50%"} {
+		if !strings.Contains(gear, want) {
+			t.Errorf(".homebase-gear is missing %q", want)
+		}
+	}
+
+	// The phone block carries the settings panel's near-fullscreen rule and
+	// the gear's 44px touch target (the existing icon-btn pattern).
+	m640 := mediaBlock(t, css, "@media (max-width: 640px)")
+	if !strings.Contains(m640, ".sandbox-panel-sheet {") {
+		t.Errorf("the 640px block has no .sandbox-panel-sheet rule — the settings panel must go near-fullscreen on phones like the wizard sheet")
+	}
+	if !strings.Contains(m640, ".homebase-gear {") {
+		t.Errorf("the 640px block has no .homebase-gear rule — the gear must reach the 44px touch target on phones")
 	}
 
 	// The assistant stage fills the dynamic viewport height.
@@ -490,11 +535,16 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	// The new rules stay on the token ramp: no raw hex in any of them (the
 	// scoped ring reuses the existing --accent-bright; no new tokens).
 	for name, block := range map[string]string{
-		".homebase-pill": pill,
-		".card-dash":     cssBlock(t, css, ".card-dash {"),
-		".dash-name":     cssBlock(t, css, ".dash-name {"),
-		".sb-head":       cssBlock(t, css, ".sb-head {"),
-		".sb-name":       cssBlock(t, css, ".sb-name {"),
+		".assistant-dock":      dock,
+		".homebase-pill":       pill,
+		".homebase-gear":       gear,
+		".sandbox-panel-sheet": cssBlock(t, css, ".sandbox-panel-sheet {"),
+		".sandbox-panel-bar":   cssBlock(t, css, ".sandbox-panel-bar {"),
+		".sandbox-panel-body":  cssBlock(t, css, ".sandbox-panel-body {"),
+		".card-dash":           cssBlock(t, css, ".card-dash {"),
+		".dash-name":           cssBlock(t, css, ".dash-name {"),
+		".sb-head":             cssBlock(t, css, ".sb-head {"),
+		".sb-name":             cssBlock(t, css, ".sb-name {"),
 	} {
 		if strings.Contains(block, "#") {
 			t.Errorf("%s uses a raw hex color — the Task 3.5 polish rules stay on the token ramp (no new color tokens)", name)

@@ -17,21 +17,31 @@
    - Honest non-iframe states: a sandbox that is missing, stopped, or has
      no agent web port yet gets a centered Homebase card with the reason
      and a way back — never a broken iframe.
-   - The floating Homebase pill: the only door to navigation while the
-     topbar is hidden. It toggles the shell's ONE drawer — shell.js owns
-     the state, the backdrop, focus, Escape, and the aria-expanded sync on
-     every [aria-controls="sidebar"] node (the pill included).
+   - The floating dock (Task 5): the Homebase pill — the only door to
+     navigation while the topbar is hidden — plus, when this route's sandbox
+     resolves, the gear that opens the FULL sandbox settings panel over the
+     assistant. The pill toggles the shell's ONE drawer — shell.js owns the
+     state, the backdrop, focus, Escape, and the aria-expanded sync on every
+     [aria-controls="sidebar"] node (the pill included). The gear closes the
+     drawer and opens the panel owned by js/views/sandboxpanel.js (the
+     shared sandbox page renderer in embedded mode, inside an openOverlay
+     sheet); this view only opens it and closes it on teardown or when its
+     sandbox goes missing.
    - Reconciliation: the router's ctx.setState dispatches "asb:state" on
      every live-state refresh; this view re-resolves its sandbox and
      re-renders ONLY when the classification changed — a still-running
      frame is never reloaded underneath the user, and a sandbox that
-     disappears or stops swaps in the matching card. No polling here.
+     disappears or stops swaps in the matching card. An open settings panel
+     is left alone by classification changes (the dock/stage re-render
+     behind it); it closes only when its sandbox becomes MISSING, and then
+     BEFORE the re-render, with no focus restore. No polling here.
 
    Cleanup contract (plan decision 2): renderAssistant is SYNC and returns
    its cleanup directly; the router runs it before the next view. Cleanup
-   is idempotent: it removes the state listener, closes the drawer (focus
-   returns to the pill while it still exists), stops the frame
-   (about:blank, then the node), and removes the pill.
+   is idempotent: it closes the settings panel (no focus restore — the
+   route is going away), removes the state listener, closes the drawer
+   (focus returns to the pill while it still exists), stops the frame
+   (about:blank, then the node), and removes the dock.
 
    XSS house rule: el()/textContent/attribute setters only — the sandbox
    name (a server string) enters the frame title through a property
@@ -39,7 +49,8 @@
    back link.
 */
 
-import { el, clear } from "/js/ui.js";
+import { el, clear, svgIcon } from "/js/ui.js";
+import { openSandboxSettingsPanel } from "/js/views/sandboxpanel.js";
 import { closeDrawer, toggleDrawer } from "/js/shell.js";
 
 /* The exact iframe sandbox token list (plan §1.8): the agent UI may run
@@ -74,7 +85,10 @@ export function renderAssistant(ctx, params) {
   let kind = null; // the last rendered classification (reconcile compares)
   let frame = null; // the framed agent node (null in state-card mode)
   let veil = null; // its loading veil (null once loaded or not framed)
-  let pill = null; // the floating Homebase button (always present here)
+  let dock = null; // the floating dock (pill + conditional gear)
+  let pill = null; // the floating Homebase button (always present in the dock)
+  let gear = null; // the settings gear (null when the sandbox is missing)
+  let panel = null; // the open sandbox settings panel handle (or null)
   let onLoad = null; // the frame's load listener (removed on teardown)
 
   function resolveSandbox() {
@@ -192,8 +206,8 @@ export function renderAssistant(ctx, params) {
   }
 
   /* The floating Homebase pill — rendered in BOTH modes (the topbar is
-     hidden, so even the state cards need this door to navigation).
-     aria-expanded is shell.js's to sync (it walks every
+     hidden, so even the state cards need this door to navigation), inside
+     the dock. aria-expanded is shell.js's to sync (it walks every
      [aria-controls="sidebar"] node); this view only toggles. */
   function renderPill() {
     pill = el("button", "homebase-pill");
@@ -207,20 +221,61 @@ export function renderAssistant(ctx, params) {
     pill.appendChild(mark);
     pill.appendChild(document.createTextNode("Homebase"));
     pill.addEventListener("click", () => toggleDrawer());
-    view.appendChild(pill);
+    dock.appendChild(pill);
+  }
+
+  /* The settings gear (Task 5): opens the FULL sandbox settings panel over
+     the assistant route (js/views/sandboxpanel.js owns the dialog; the
+     panel syncs this gear's aria-expanded). Rendered ONLY when this
+     route's sandbox resolves — a missing sandbox has no settings to open. */
+  function renderGear() {
+    gear = el("button", "homebase-gear");
+    gear.id = "sandbox-settings-button";
+    gear.type = "button";
+    gear.setAttribute("aria-label", "Open sandbox settings");
+    gear.setAttribute("aria-haspopup", "dialog");
+    gear.setAttribute("aria-controls", "sandbox-settings-panel");
+    gear.setAttribute("aria-expanded", "false");
+    // The dock re-renders on live-state changes while the panel can stay
+    // open (a panel verb stopped/restarted the sandbox — Review Focus #3):
+    // a rebuilt gear must announce the panel that is already open, or the
+    // honest aria-expanded contract would silently drift until the next
+    // close.
+    if (panel && panel.isOpen()) gear.setAttribute("aria-expanded", "true");
+    gear.appendChild(svgIcon("gear"));
+    gear.addEventListener("click", () => {
+      // One overlay at a time: the drawer never rides the panel. The opener
+      // is the fallback focus target — the panel resolves the CURRENT gear
+      // at close (the dock re-renders on live state).
+      closeDrawer();
+      panel = openSandboxSettingsPanel(ctx, params.id, { opener: gear });
+    });
+    dock.appendChild(gear);
+  }
+
+  /* The floating dock: the pill plus the conditional gear, rendered in
+     BOTH modes and appended BEFORE the stage in renderAll (the iframe
+     Tab-trap ordering, pinned in a11y_polish_test.go). */
+  function renderDock() {
+    dock = el("div", "assistant-dock");
+    renderPill();
+    if (resolveSandbox()) {
+      renderGear();
+    }
+    view.appendChild(dock);
   }
 
   function renderAll() {
     clear(view);
     stopFrame(); // a re-render never leaves a stale frame's streams behind
     kind = currentKind();
-    // Tab order follows DOM order, and the pill must precede the frame:
+    // Tab order follows DOM order, and the dock must precede the frame:
     // a focused iframe traps Tab inside its own document, so anything
     // appended after the frame stage would be keyboard-stranded behind
-    // it. The pill keeps its floating position via z-index (46), so the
+    // it. The dock keeps its floating position via z-index (46), so the
     // DOM order costs nothing visually; the state cards and cleanup are
     // unchanged.
-    renderPill(); // always present in assistant mode
+    renderDock(); // always present in assistant mode
     if (kind === "frame") {
       view.appendChild(frameStage(resolveSandbox()));
     } else {
@@ -232,10 +287,18 @@ export function renderAssistant(ctx, params) {
      "asb:state" whenever a refresh lands): re-resolve the sandbox and
      re-render ONLY when the classification changed — a still-running
      frame is never reloaded on a mere re-render. If the sandbox
-     disappears or stops, the matching card replaces the frame. */
+     disappears or stops, the matching card replaces the frame. An open
+     settings panel is left alone by classification changes (the dock and
+     stage re-render behind it); it closes ONLY when its sandbox becomes
+     MISSING — and then BEFORE renderAll, with no focus restore, because
+     the gear it would return focus to is about to be replaced. */
   function reconcile() {
     if (!alive) return;
     if (currentKind() === kind) return;
+    if (!resolveSandbox() && panel) {
+      panel.close(false);
+      panel = null;
+    }
     renderAll();
   }
 
@@ -243,14 +306,23 @@ export function renderAssistant(ctx, params) {
     if (!alive) return; // idempotent by contract
     alive = false;
     window.removeEventListener("asb:state", reconcile);
-    // Close the drawer FIRST, while the pill it returns focus to still
-    // exists (shell.js moves focus back to the opener on close).
+    // Close the settings panel FIRST, before the dock it lives in goes:
+    // its close runs the page cleanup exactly once, drops #app inert, and
+    // suppresses the focus restore (the route is going away anyway).
+    if (panel) {
+      panel.close(false);
+      panel = null;
+    }
+    // Close the drawer while the pill it returns focus to still exists
+    // (shell.js moves focus back to the opener on close).
     closeDrawer();
     stopFrame();
-    if (pill) {
-      pill.remove();
-      pill = null;
+    if (dock) {
+      dock.remove();
+      dock = null;
     }
+    pill = null;
+    gear = null;
     frame = null;
     veil = null;
     onLoad = null;

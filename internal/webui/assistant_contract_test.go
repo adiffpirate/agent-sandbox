@@ -2,11 +2,12 @@ package webui
 
 // Assistant route contract (Task 3.2, plan §1.8): the #/s/<id>/assistant
 // sub-route, the same-tab "Open assistant" anchors, the iframe stage view
-// (js/views/assistant.js), and the autohide-shell CSS. These are STATIC pins
-// over the embedded sources — they fail at commit time when the route, the
-// links, the frame's security tokens, or the stage z-order drift. Runtime
-// behaviour (drawer over the frame, the pill, the state cards) is pinned in
-// tests/browser once Task 4.2's fake-agent scenario lands.
+// (js/views/assistant.js), the Task 5 floating dock + sandbox settings
+// panel (js/views/sandboxpanel.js), and the autohide-shell CSS. These are
+// STATIC pins over the embedded sources — they fail at commit time when the
+// route, the links, the frame's security tokens, the dock, or the stage
+// z-order drift. Runtime behaviour (drawer over the frame, the pill, the
+// state cards, the panel) is pinned in tests/browser.
 
 import (
 	"strconv"
@@ -275,33 +276,246 @@ func TestAssistantViewContract(t *testing.T) {
 	}
 }
 
-// TestAssistantStageCSS pins the stage geometry and the z-order checklist:
-// assistant frame < veil < drawer backdrop < Homebase pill < drawer sidebar.
-// The backdrop MUST outrank the frame (a click can never reach the agent
-// while the drawer is open) and the pill hides while the drawer covers it.
+// TestSandboxSettingsPanelContract pins the floating sandbox settings panel
+// (Task 5): js/views/sandboxpanel.js opens the FULL sandbox page (the shared
+// renderer in embedded mode) in an openOverlay sheet over the assistant
+// route. Contract points: the module-level one-panel-at-a-time guard, the
+// sheet's bar/body anatomy (title + close + the page mount), #app inert
+// while open (removed in onDismiss, which openOverlay runs BEFORE its focus
+// restore), the gear's aria-expanded sync, the close-time gear resolution
+// (the dock re-renders on live state, so the opener captured at open may be
+// stale), and the handle's idempotent close/isOpen. No module cycle (the
+// panel must not import the route dispatcher or the assistant view) and no
+// DOM-injection or external-URL surfaces.
+func TestSandboxSettingsPanelContract(t *testing.T) {
+	panel := readWebFile(t, "js/views/sandboxpanel.js")
+
+	// Module interface + the one-panel-at-a-time guard: a second open while
+	// open is a no-op returning the existing handle.
+	for _, want := range []string{
+		"export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {}) {",
+		"if (active) return active;",
+		"close(restoreFocus = true)",
+		"isOpen()",
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("js/views/sandboxpanel.js lost the panel contract %q", want)
+		}
+	}
+
+	// The sheet rides openOverlay with the pinned label/class and resolves
+	// the focus target at close time (the CURRENT gear, never a stale pill).
+	for _, want := range []string{
+		`import { el, svgIcon, openOverlay } from "/js/ui.js";`,
+		`import { renderSandboxPage } from "/js/views/sandboxpage.js";`,
+		`label: "Sandbox settings"`,
+		`className: "sandbox-panel-sheet"`,
+		"onDismiss,",
+		"restoreFocusTo:",
+		`sheet.id = "sandbox-settings-panel"`,
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("js/views/sandboxpanel.js lost the openOverlay contract %q", want)
+		}
+	}
+
+	// The bar/body anatomy: title, close button (icon + aria-label), and the
+	// page mount rendered in EMBEDDED mode (the panel has its own close and
+	// the assistant is already the route behind it).
+	for _, want := range []string{
+		`el("div", "sandbox-panel-bar")`,
+		`el("h2", "sandbox-panel-title", "Sandbox settings")`,
+		`el("button", "icon-btn sandbox-panel-close")`,
+		`setAttribute("aria-label", "Close sandbox settings")`,
+		`svgIcon("x")`,
+		`el("div", "sandbox-panel-body")`,
+		`renderSandboxPage(ctx, id, body, { embedded: true })`,
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("js/views/sandboxpanel.js lost the sheet anatomy %q", want)
+		}
+	}
+
+	// #app inert while open, gear aria-expanded synced, and the inert comes
+	// OFF inside onDismiss (openOverlay runs it BEFORE its focus restore, so
+	// focus() back on the gear is not swallowed by the inert subtree).
+	for _, want := range []string{
+		`document.getElementById("app")`,
+		`app.setAttribute("inert", "")`,
+		`app.removeAttribute("inert")`,
+		`document.getElementById("sandbox-settings-button")`,
+		`setAttribute("aria-expanded", "true")`,
+		`setAttribute("aria-expanded", "false")`,
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("js/views/sandboxpanel.js lost the inert/aria contract %q", want)
+		}
+	}
+
+	// The optional onOpenChange callback runs on both edges when supplied.
+	if !strings.Contains(panel, "onOpenChange") {
+		t.Errorf("js/views/sandboxpanel.js never calls the optional onOpenChange callback")
+	}
+
+	// No module cycle: the panel imports the shared renderer, never the route
+	// dispatcher or the assistant view (both would cycle through the dock).
+	for _, banned := range []string{
+		`from "/js/views/sandbox.js"`, `from "/js/views/assistant.js"`,
+	} {
+		if strings.Contains(panel, banned) {
+			t.Errorf("js/views/sandboxpanel.js must not import %q (module cycle)", banned)
+		}
+	}
+	// XSS house rule + air-gap: no DOM-injection surfaces, no external URLs.
+	for _, banned := range []string{
+		"innerHTML", "insertAdjacentHTML", "outerHTML", "document.write",
+		"http://", "https://",
+	} {
+		if strings.Contains(panel, banned) {
+			t.Errorf("js/views/sandboxpanel.js contains %q — banned (el()/textContent only, zero third-party assets)", banned)
+		}
+	}
+}
+
+// TestAssistantDockContract pins the Task 5 dock: renderAll builds the dock
+// (pill + conditional gear) BEFORE the frame stage (the iframe's Tab trap —
+// a11y_polish pins the order too), the gear appears only when the route's
+// sandbox resolves, its click closes the drawer and opens the settings panel
+// with itself as the opener, and both reconcile (sandbox missing) and
+// cleanup close the panel with restoreFocus=false BEFORE re-render/teardown.
+func TestAssistantDockContract(t *testing.T) {
+	js := readWebFile(t, "js/views/assistant.js")
+
+	// The imports: svgIcon for the gear glyph, the panel module for the
+	// dialog. The assistant view must NOT import the route dispatcher
+	// (sandbox.js) — the cycle would run through the panel.
+	if !strings.Contains(js, `import { el, clear, svgIcon } from "/js/ui.js";`) {
+		t.Errorf("js/views/assistant.js lost the svgIcon import from /js/ui.js")
+	}
+	if !strings.Contains(js, `import { openSandboxSettingsPanel } from "/js/views/sandboxpanel.js";`) {
+		t.Errorf("js/views/assistant.js does not import openSandboxSettingsPanel from /js/views/sandboxpanel.js")
+	}
+	if strings.Contains(js, `from "/js/views/sandbox.js"`) {
+		t.Errorf("js/views/assistant.js must not import js/views/sandbox.js (module cycle through the panel)")
+	}
+
+	// The gear: id, class, aria contract, glyph.
+	for _, want := range []string{
+		`el("button", "homebase-gear")`,
+		`gear.id = "sandbox-settings-button"`,
+		`gear.type = "button"`,
+		`gear.setAttribute("aria-label", "Open sandbox settings")`,
+		`gear.setAttribute("aria-haspopup", "dialog")`,
+		`gear.setAttribute("aria-controls", "sandbox-settings-panel")`,
+		`gear.setAttribute("aria-expanded", "false")`,
+		`gear.appendChild(svgIcon("gear"))`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("js/views/assistant.js lost the gear contract %q", want)
+		}
+	}
+
+	// The gear click: close the drawer FIRST (one overlay at a time), then
+	// open the panel with the gear itself as the opener (the panel resolves
+	// the CURRENT gear at close; the opener is the fallback).
+	if !strings.Contains(js, "function renderGear() {") {
+		t.Fatalf("js/views/assistant.js lost renderGear() (the pin anchor for the click order)")
+	}
+	click := jsSlice(t, js, `gear.addEventListener("click"`, "dock.appendChild(gear)")
+	iClose := strings.Index(click, "closeDrawer();")
+	iOpen := strings.Index(click, "openSandboxSettingsPanel(ctx, params.id, { opener: gear })")
+	if iClose < 0 || iOpen < 0 {
+		t.Errorf("js/views/assistant.js gear click lost closeDrawer() or openSandboxSettingsPanel(ctx, params.id, { opener: gear })")
+	} else if iClose > iOpen {
+		t.Errorf("js/views/assistant.js gear click opens the panel BEFORE closing the drawer — one overlay at a time")
+	}
+
+	// The gear is conditional on the sandbox resolving: a missing sandbox has
+	// no settings to open.
+	if !strings.Contains(js, `if (resolveSandbox()) {`) {
+		t.Errorf("js/views/assistant.js does not gate the gear on resolveSandbox() — a missing sandbox must not offer settings")
+	}
+
+	// renderAll builds the dock before the stage (a11y_polish pins the
+	// ordering against the frame append too).
+	if !strings.Contains(js, "renderDock();") {
+		t.Errorf("js/views/assistant.js renderAll lost the renderDock() call")
+	}
+
+	// reconcile: a sandbox that becomes MISSING closes the open panel with
+	// restoreFocus=false BEFORE renderAll (the gear it would focus is about
+	// to be replaced). Other classification changes re-render behind the
+	// open panel untouched.
+	if !strings.Contains(js, "function reconcile() {") {
+		t.Fatalf("js/views/assistant.js lost reconcile() (the pin anchor for the missing-sandbox close)")
+	}
+	rec := jsSlice(t, js, "function reconcile() {", "\n  }")
+	iMissing := strings.Index(rec, "if (!resolveSandbox()")
+	iPClose := strings.Index(rec, "panel.close(false);")
+	iRender := strings.Index(rec, "renderAll();")
+	if iMissing < 0 || iPClose < 0 || iRender < 0 {
+		t.Errorf("js/views/assistant.js reconcile lost the missing-sandbox panel close or the renderAll call")
+	} else if !(iMissing < iPClose && iPClose < iRender) {
+		t.Errorf("js/views/assistant.js reconcile must close the open panel (restoreFocus=false) on missing BEFORE renderAll (offsets %d/%d/%d)", iMissing, iPClose, iRender)
+	}
+
+	// cleanup: the panel closes FIRST (restoreFocus=false — the route is
+	// going away), before the drawer close and the dock removal.
+	if !strings.Contains(js, "function cleanup() {") {
+		t.Fatalf("js/views/assistant.js lost cleanup() (the pin anchor for the teardown order)")
+	}
+	cu := jsSlice(t, js, "function cleanup() {", "\n  }")
+	iPanel := strings.Index(cu, "panel.close(false);")
+	iDrawer := strings.Index(cu, "closeDrawer();")
+	iDock := strings.Index(cu, "dock.remove();")
+	if iPanel < 0 || iDrawer < 0 || iDock < 0 {
+		t.Errorf("js/views/assistant.js cleanup lost the panel close, the drawer close, or the dock removal")
+	} else if !(iPanel < iDrawer && iDrawer < iDock) {
+		t.Errorf("js/views/assistant.js cleanup must close the panel FIRST, then the drawer, then remove the dock (offsets %d/%d/%d)", iPanel, iDrawer, iDock)
+	}
+
+	// The gear glyph rides the index sprite (svgIcon resolves #icon-…):
+	// without the symbol the dock chip renders as an empty box.
+	html := readWebFile(t, "index.html")
+	for _, sym := range []string{`id="icon-gear"`, `id="icon-x"`} {
+		if n := strings.Count(html, sym); n != 1 {
+			t.Errorf("index.html: sprite symbol %s occurs %d times, want exactly 1 — the gear/close chips render empty without it", sym, n)
+		}
+	}
+}
+
+// TestAssistantStageCSS pins the stage geometry and the z-order checklist
+// (Task 5): assistant frame (1) < loading veil (2) < drawer backdrop (45) <
+// floating dock (46) < drawer sidebar (50) < overlay (60) < modal backdrop
+// (65) < command palette (70). The backdrop MUST outrank the frame (a click
+// can never reach the agent while the drawer is open), the modal backdrop
+// must outrank the settings panel's overlay (a modal opened from the panel
+// covers it), and the dock hides while the drawer covers it.
 func TestAssistantStageCSS(t *testing.T) {
 	css := mustReadCSS(t)
 
-	// The stage/veil/state blocks exist.
+	// The stage/veil/state/dock blocks exist.
 	for _, opener := range []string{
 		".assistant-stage {",
 		".assistant-veil {",
 		".assistant-state {",
+		".assistant-dock {",
 	} {
 		cssBlock(t, css, opener) // t.Fatalf if the block is missing
 	}
 
-	// While the drawer is open, the pill hides (the sidebar covers it
+	// While the drawer is open, the dock hides (the sidebar covers it
 	// anyway; nothing may peek out or stay clickable through the backdrop).
-	pillRule := cssBlock(t, css, `.app-shell[data-shell="assistant"].drawer-open .homebase-pill {`)
+	dockRule := cssBlock(t, css, `.app-shell[data-shell="assistant"].drawer-open .assistant-dock {`)
 	for _, want := range []string{"visibility: hidden", "pointer-events: none"} {
-		if !strings.Contains(pillRule, want) {
-			t.Errorf("the drawer-open pill rule does not contain %q — the pill must hide while the drawer is open", want)
+		if !strings.Contains(dockRule, want) {
+			t.Errorf("the drawer-open dock rule does not contain %q — the dock must hide while the drawer is open", want)
 		}
 	}
 
-	// The z-order checklist: frame (1) < veil (2) < backdrop (45) < pill
-	// (46) < sidebar (50).
+	// The z-order checklist: frame (1) < veil (2) < drawer backdrop (45) <
+	// dock (46) < sidebar (50) < overlay (60) < modal backdrop (65) <
+	// palette (70).
 	zIndex := func(opener string) int {
 		block := cssBlock(t, css, opener)
 		v := cssToken(t, block, "z-index")
@@ -314,11 +528,15 @@ func TestAssistantStageCSS(t *testing.T) {
 	frame := zIndex(`.assistant-stage .assistant-frame {`)
 	veil := zIndex(".assistant-veil {")
 	backdrop := zIndex(".drawer-backdrop {")
-	pill := zIndex(".homebase-pill {")
+	dock := zIndex(".assistant-dock {")
 	sidebar := zIndex(".sidebar {")
-	if !(frame < veil && veil < backdrop && backdrop < pill && pill < sidebar) {
-		t.Errorf("z-order checklist broken: frame=%d veil=%d backdrop=%d pill=%d sidebar=%d — want frame < veil < backdrop < pill < sidebar",
-			frame, veil, backdrop, pill, sidebar)
+	overlay := zIndex(".overlay-backdrop {")
+	modal := zIndex(".modal-backdrop {")
+	palette := zIndex(".palette-backdrop {")
+	if !(frame < veil && veil < backdrop && backdrop < dock && dock < sidebar &&
+		sidebar < overlay && overlay < modal && modal < palette) {
+		t.Errorf("z-order checklist broken: frame=%d veil=%d backdrop=%d dock=%d sidebar=%d overlay=%d modal=%d palette=%d — want frame < veil < backdrop < dock < sidebar < overlay < modal < palette",
+			frame, veil, backdrop, dock, sidebar, overlay, modal, palette)
 	}
 
 	// The existing autohide rules stay: topbar and footer hidden, main a

@@ -84,6 +84,7 @@ func TestAppAssetsServeWithTheirTypes(t *testing.T) {
 		"/js/views/dashboard.js":     "text/javascript",
 		"/js/views/sandbox.js":       "text/javascript",
 		"/js/views/sandboxpage.js":   "text/javascript",
+		"/js/views/sandboxpanel.js":  "text/javascript",
 		"/js/views/assistant.js":     "text/javascript",
 		"/js/views/sandboxmodals.js": "text/javascript",
 		"/js/views/files.js":         "text/javascript",

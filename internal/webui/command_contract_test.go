@@ -304,9 +304,10 @@ func TestCommandPaletteStyles(t *testing.T) {
 		}
 	}
 
-	// Backdrop: fixed, full-viewport, above the create overlay (60) and the
-	// drawer sidebar (50), and display:none when hidden (the display:flex
-	// rule would otherwise beat the UA [hidden] style).
+	// Backdrop: fixed, full-viewport, above the modal backdrop (65), the
+	// create/settings overlay (60) and the drawer sidebar (50), and
+	// display:none when hidden (the display:flex rule would otherwise beat
+	// the UA [hidden] style).
 	backdrop := cssBlock(t, css, ".palette-backdrop {")
 	for _, want := range []string{"position: fixed", "inset: 0", "display: flex"} {
 		if !strings.Contains(backdrop, want) {
@@ -322,10 +323,11 @@ func TestCommandPaletteStyles(t *testing.T) {
 		return n
 	}
 	paletteZ := zInt(".palette-backdrop {")
+	modalZ := zInt(".modal-backdrop {")
 	overlayZ := zInt(".overlay-backdrop {")
 	sidebarZ := zInt(".sidebar {")
-	if !(paletteZ > overlayZ && paletteZ > sidebarZ) {
-		t.Errorf("z-order: the palette backdrop (%d) must sit above the create overlay (%d) and the drawer sidebar (%d)", paletteZ, overlayZ, sidebarZ)
+	if !(paletteZ > modalZ && modalZ > overlayZ && overlayZ > sidebarZ) {
+		t.Errorf("z-order: the palette backdrop (%d) must sit above the modal backdrop (%d), the overlay (%d) and the drawer sidebar (%d)", paletteZ, modalZ, overlayZ, sidebarZ)
 	}
 	hiddenBlock := cssBlock(t, css, ".palette-backdrop[hidden] {")
 	if !strings.Contains(hiddenBlock, "display: none") {
