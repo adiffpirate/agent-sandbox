@@ -14,7 +14,10 @@
    Payload (POST /api/sandboxes — createSandboxRequest, sandbox_routes.go):
    every choice is sent explicitly. folder is left out on purpose: empty folder
    means the server's own per-sandbox default (<stateDir>/projects/<id>); the
-   mockups expose no folder control, so the wizard does not either. Context IS
+   mockups expose no folder control, so the wizard does not either. (Task 11:
+   the ○/● glyph string became five state dots — .wiz-dot is-active/is-done —
+   and a refused step now marks the offending field, .has-error +
+   aria-invalid, beside the red line.) Context IS
    sent now: the Sizing step's "Context window" field carries a number, or 0
    when left blank — 0 means "detect the model's real window from the model
    server, else 256000" (resolveContextSize, the old hardcoded 124000 is gone).
@@ -177,10 +180,35 @@ export function renderWizard(ctx, root, hooks = {}) {
     errorNode.hidden = false;
   }
 
+  /* Task 11 (audit m2): a refused step touches the FIELD, not only the red
+     line — the offending control carries .has-error + aria-invalid while the
+     error is up, and typing again clears both. errorField is the current
+     step's primary field; each step builder registers its own. */
+  let errorField = null;
+
+  function markFieldError() {
+    if (!errorField) return;
+    errorField.classList.add("has-error");
+    errorField.setAttribute("aria-invalid", "true");
+  }
+
+  function clearFieldError() {
+    if (!errorField) return;
+    errorField.classList.remove("has-error");
+    errorField.removeAttribute("aria-invalid");
+  }
+
+  /* The progress row: five state dots (m2 readability — the old ●/○ glyph
+     string read as decoration). Decorative repetition of the h1's step
+     sentence, so the row is hidden from assistive tech: the title already
+     announces "Step N of 5". */
   function dotsLine() {
-    const marks = [];
-    for (let i = 0; i < 5; i++) marks.push(i === step ? "●" : "○");
-    return el("div", "wiz-dots", marks.join(" "));
+    const row = el("div", "wiz-dots");
+    row.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 5; i++) {
+      row.appendChild(el("span", "wiz-dot" + (i === step ? " is-active" : i < step ? " is-done" : "")));
+    }
+    return row;
   }
 
   /* --------------------------- step 1: Name --------------------------- */
@@ -193,7 +221,8 @@ export function renderWizard(ctx, root, hooks = {}) {
     input.type = "text";
     input.value = draft.name;
     input.autocomplete = "off";
-    input.addEventListener("input", () => { draft.name = input.value; });
+    errorField = input; // m2: the name field is this step's error target
+    input.addEventListener("input", () => { draft.name = input.value; clearFieldError(); });
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") { event.preventDefault(); nextButton.click(); }
     });
@@ -240,6 +269,13 @@ export function renderWizard(ctx, root, hooks = {}) {
     }));
     if (draft.networkMode === "sites") {
       panel.appendChild(sitesEditor(() => draft.domains, () => renderStep()));
+      // m2: the site input is this step's error target (the "add at least
+      // one site" refusal lands on its border, not only on the line).
+      const siteInput = panel.querySelector(".wiz-sites input");
+      if (siteInput) {
+        errorField = siteInput;
+        siteInput.addEventListener("input", clearFieldError);
+      }
     }
   }
 
@@ -266,12 +302,14 @@ export function renderWizard(ctx, root, hooks = {}) {
       if (!draft.model) {
         draft.model = modelProbe.models.includes("code") ? "code" : modelProbe.models[0];
       }
-      panel.appendChild(selectField(
+      const modelField = selectField(
         "Model",
         modelProbe.models.map((name) => ({ value: name, label: name })),
         draft.model,
-        (value) => { draft.model = value; },
-      ));
+        (value) => { draft.model = value; clearFieldError(); },
+      );
+      panel.appendChild(modelField);
+      errorField = modelField.querySelector("select"); // m2 error target
     } else {
       if (!draft.model) draft.model = "code"; // the server's own default
       const field = el("label", "field");
@@ -280,7 +318,8 @@ export function renderWizard(ctx, root, hooks = {}) {
       input.type = "text";
       input.value = draft.model;
       input.autocomplete = "off";
-      input.addEventListener("input", () => { draft.model = input.value; });
+      errorField = input; // m2 error target
+      input.addEventListener("input", () => { draft.model = input.value; clearFieldError(); });
       field.appendChild(input);
       panel.appendChild(field);
       panel.appendChild(el("p", "panel-note",
@@ -478,7 +517,8 @@ export function renderWizard(ctx, root, hooks = {}) {
   function tryAdvance() {
     if (creating) return; // one create POST at a time
     const problem = validateStep();
-    if (problem) { setError(problem); return; }
+    if (problem) { setError(problem); markFieldError(); return; }
+    clearFieldError();
     if (step < 4) {
       step += 1;
       renderStep();
@@ -490,6 +530,7 @@ export function renderWizard(ctx, root, hooks = {}) {
   function renderStep() {
     if (!alive || phase !== "wizard") return;
     clear(panel);
+    errorField = null; // each step builder registers its own error target
     panel.appendChild(el("h1", "panel-title", "Step " + (step + 1) + " of 5 \u2014 " + TITLES[step]));
     panel.appendChild(dotsLine());
 

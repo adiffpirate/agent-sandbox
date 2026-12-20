@@ -371,7 +371,9 @@ export function renderFiles(ctx, params) {
       download.href = base + "/content" + pathQuery(joinRel(segments, entry.name));
       download.setAttribute("download", ""); // plain anchor: the GET carries the cookie
       acts.appendChild(download);
-      const del = el("button", "btn btn-outline btn-sm", "Delete");
+      // m9: the destructive verb wears the danger outline — Download's
+      // plain outline and Delete's red outline must never read identical.
+      const del = el("button", "btn btn-danger-outline btn-sm", "Delete");
       del.type = "button";
       del.addEventListener("click", () => confirmDelete(entry));
       acts.appendChild(del);

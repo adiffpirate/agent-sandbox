@@ -120,15 +120,18 @@ export function renderLogs(ctx, params) {
     back.setAttribute("aria-label", "Back to the sandbox page");
     head.appendChild(back);
     head.appendChild(el("h1", "sb-name", "Activity & logs"));
-    const refresh = el("button", "btn btn-outline sb-side", "Refresh");
-    refresh.type = "button";
-    refresh.addEventListener("click", load);
-    head.appendChild(refresh);
-    view.appendChild(head);
-
+    // m10: the sibling Files link rides the header band's right cluster
+    // (with Refresh) instead of floating on its own row above the tabs.
+    const side = el("div", "sb-side sb-side-group");
     const filesLink = el("a", "btn btn-outline", "Files");
     filesLink.href = "#/s/" + encId + "/files";
-    view.appendChild(filesLink);
+    side.appendChild(filesLink);
+    const refresh = el("button", "btn btn-outline", "Refresh");
+    refresh.type = "button";
+    refresh.addEventListener("click", load);
+    side.appendChild(refresh);
+    head.appendChild(side);
+    view.appendChild(head);
 
     if (errorLine) {
       // Honest line + back affordance (the sandbox-page pattern).

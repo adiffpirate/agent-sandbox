@@ -2004,6 +2004,24 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.wantText("Step 1 of 5 — Name", "e-overlay-step1")
 	tab.settle(1500 * time.Millisecond) // let the entrance rise/fade finish so the shot isn't mid-fade
 	tab.shot("e05-overlay-open")
+	// m2 (Task 11): the name refusal must touch the FIELD, not only the red
+	// line — the offending input carries .has-error + aria-invalid while the
+	// error is up, and typing a valid name clears both. Fill-only: nothing
+	// here is submitted, the wizard is dismissed below.
+	tab.setField("Sandbox name", "Bad Name!!")
+	tab.clickText("button", "Next", "e-overlay-name-refused")
+	tab.wantTextTimeout("Use letters, digits, spaces or hyphens, and a letter or digit at each end.", "e-overlay-name-line", 10*time.Second)
+	const nameFieldExpr = `(function(){var i=document.querySelector('.overlay-sheet input[type="text"]');if(!i)return 'NOINPUT';return (i.classList.contains('has-error')?'err':'clean')+'|'+String(i.getAttribute('aria-invalid'));})()`
+	if got := tab.jsStr(nameFieldExpr); got != "err|true" {
+		tab.shot("FAILED-e-overlay-name-error")
+		t.Fatalf("the refused name did not mark the field (%s), want err|true (m2)", got)
+	}
+	tab.shot("e05b-overlay-name-error")
+	tab.setField("Sandbox name", "overlay-probe")
+	if got := tab.jsStr(nameFieldExpr); got != "clean|null" {
+		tab.shot("FAILED-e-overlay-name-cleared")
+		t.Fatalf("typing a valid name did not clear the field error (%s), want clean|null (m2)", got)
+	}
 	tab.clickText("button", "Cancel", "e-overlay-cancel")
 	if tab.overlayOpen() {
 		t.Fatal("the create overlay did not close on Cancel at step 1")

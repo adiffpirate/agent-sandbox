@@ -798,13 +798,15 @@ a.chip:hover { border-color: var(--muted); }
    Dark terminal block, kept out of the warm chrome on purpose. */
 .log-block {
   background: var(--log-bg); color: var(--log-ink);
-  font-family: var(--font-mono); font-size: 12px;
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.5;
   border-radius: 12px; padding: 14px;
   white-space: pre-wrap; word-break: break-word;
 }
 
 /* ------------------------------- progress ------------------------------ */
-.progress { height: 8px; border-radius: var(--radius-pill); background: var(--progress-track); overflow: hidden; }
+/* 10px (Task 11 feedback pass): the bar reads as a bar, not a hairline —
+   the fill keeps the accent token and its width transition. */
+.progress { height: 10px; border-radius: var(--radius-pill); background: var(--progress-track); overflow: hidden; }
 .progress-fill { height: 100%; border-radius: var(--radius-pill); background: var(--accent); transition: width var(--dur) var(--ease); }
 
 /* -------------------------------- modal -------------------------------- */
@@ -974,7 +976,7 @@ a.chip:hover { border-color: var(--muted); }
 }
 .palette-search {
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 14px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--line);
 }
 .palette-search-icon { color: var(--muted); flex: none; width: 16px; height: 16px; }
@@ -995,35 +997,48 @@ a.chip:hover { border-color: var(--muted); }
 }
 .palette-search .palette-input:focus { outline: none; }
 .palette-search .palette-input::placeholder { color: var(--muted); }
-.palette-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
-.palette-group { padding: 4px 0; }
+/* Scannability rhythm (Task 11, m9): roomier list, group labels and option
+   rows with a breath between them — the old 9px/6px chrome read as a wall
+   of text. The active option keeps the pinned AA accent pair, with weight
+   on top; hover needs no separate wash because the pointer moves the
+   active option itself (mouseenter → setActive). */
+.palette-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
+.palette-group { padding: 6px 0; }
 .palette-group-label {
-  padding: 8px 10px 4px;
+  padding: 8px 12px 6px;
   font-size: 11px; font-weight: 600;
   letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--muted);
 }
 .palette-option {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 9px 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-btn);
   font-size: 14px;
   color: var(--ink);
   cursor: pointer;
 }
+.palette-option + .palette-option { margin-top: 2px; }
 /* The active option rides the pinned accent pair (WCAG AA in both ramps,
    color_contract_test). */
-.palette-option.is-active { background: var(--accent); color: var(--accent-ink); }
-.palette-empty { margin: 0; padding: 18px 12px; color: var(--muted); font-size: 14px; }
+.palette-option.is-active { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.palette-empty { margin: 0; padding: 28px 12px; color: var(--muted); font-size: 14px; text-align: center; }
 
 /* -------------------------------- toast -------------------------------- */
+/* The transient line (Task 11 feedback pass): explicit ink, real leading and
+   a bounded measure — a long refusal sentence used to stretch edge-to-edge;
+   the elevated shadow matches the design's "real lift for elevated surfaces"
+   rule (modal / toast / overlay / drawer). Tokens only: the ink-on-surface
+   pair clears WCAG AA on both ramps. */
 .toast {
   position: fixed; left: 20px; bottom: 20px; z-index: 50;
   background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: var(--radius-btn);
-  padding: 12px 14px; font-size: 13px;
-  box-shadow: var(--shadow-md);
+  padding: 12px 14px; font-size: 13px; line-height: 1.45;
+  color: var(--ink);
+  max-width: min(420px, calc(100vw - 40px));
+  box-shadow: var(--shadow-lg);
 }
 
 /* ------------------------- scaffold / sign-in --------------------------- */
@@ -1072,7 +1087,9 @@ a.chip:hover { border-color: var(--muted); }
 .notice-details[open] summary { border-bottom: 1px solid var(--line); }
 .notice-details .notice-fixed { border: 0; border-radius: 0; background: transparent; }
 .field { display: block; margin: 14px 0; }
-.field-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+/* 13px (Task 11): the old 12px read as footnote type — labels and the help
+   lines under them belong to the form's hierarchy, not to its margins. */
+.field-label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
 /* Inline checkbox/radio row: control and label share one line (audit m3).
    The anatomy stays label.field + .field-label — that is what the browser
    harness's fieldNode matches on — so only this row adds the flex
@@ -1080,14 +1097,22 @@ a.chip:hover { border-color: var(--muted); }
 .field-check { display: flex; align-items: center; gap: 10px; }
 .field-check input { flex: none; margin: 0; }
 .field-check .field-label { margin: 0; }
-input[type="password"], input[type="text"], select {
+/* The number input (the wizard's Context window) joins the shared form
+   rule — it used to render as a bare UA box beside fully-styled selects. */
+input[type="password"], input[type="text"], input[type="number"], select {
   font: inherit; width: 100%;
   padding: 10px 12px;
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--line); border-radius: var(--radius-btn);
   transition: border-color var(--dur) var(--ease);
 }
-input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); }
+input[type="password"]:focus, input[type="text"]:focus, input[type="number"]:focus, select:focus { border-color: var(--accent); }
+/* Error coupling (Task 11, audit m2): the refused control's border goes to
+   the danger token. The :focus companions outrank the accent focus border
+   above (equal specificity, later in the cascade), so the highlight
+   survives while the operator is still typing the fix. */
+input.has-error, select.has-error, textarea.has-error,
+input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border-color: var(--danger); }
 /* Textarea: the same form rule as the inputs (it had none — the
    Global-instructions editor rendered as a bare UA box), with the accent
    focus border and a muted placeholder. */
@@ -1105,11 +1130,11 @@ textarea::placeholder { color: var(--muted); }
 /* Subtle hover acknowledgement on form controls (focus ring stays global). */
 input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 .actions { display: flex; gap: 8px; margin-top: 6px; }
-.error-line { color: var(--danger); font-size: 13px; margin-top: 10px; }
+.error-line { color: var(--danger); font-size: 13px; line-height: 1.5; margin-top: 10px; }
 
 /* Honest result lines (first-run save/test feedback): green = it answered,
    red = the server's refusal sentence, muted = neutral status. */
-.result-line { font-size: 13px; margin-top: 10px; }
+.result-line { font-size: 13px; line-height: 1.5; margin-top: 10px; }
 .result-line.is-ok { color: var(--status-live); }
 .result-line.is-bad { color: var(--danger); }
 .result-line.is-muted { color: var(--muted); }
@@ -1303,7 +1328,25 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 /* Five-step create wizard. Tiles are labelled native radios; the selected
    tile carries a heavier accent border. Tokens only. */
 .panel-wide { max-width: 560px; }
-.wiz-dots { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+/* Progress row (Task 11, audit m2): five STATE dots instead of a glyph
+   string — the current step wears the accent token with a quiet ring, the
+   completed steps sit muted, the upcoming ones stay hollow. Decorative:
+   the h1's "Step N of 5" sentence is what assistive tech reads. */
+.wiz-dots {
+  display: flex; justify-content: center; align-items: center; gap: 10px;
+  margin-bottom: 14px;
+}
+.wiz-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  border: 1px solid var(--line); background: transparent;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.wiz-dot.is-done { background: var(--muted); border-color: var(--muted); }
+.wiz-dot.is-active {
+  width: 10px; height: 10px;
+  background: var(--accent); border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(127, 127, 127, 0.15);
+}
 .wiz-tiles { display: flex; gap: 10px; margin: 14px 0; }
 .wiz-tiles-col { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
 .wiz-tile {
@@ -1313,7 +1356,15 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
 .wiz-tile:hover { border-color: var(--muted); }
-.wiz-tile.is-selected { border: 2px solid var(--accent); padding: 11px; background: var(--surface); }
+/* Selected tile (Task 11): accent border PLUS an accent-derived wash —
+   the old var(--surface) background was invisible against the sheet, so
+   "which one did I pick?" leaned entirely on a 2px line. color-mix keeps
+   the ramp: no new token, no raw hex, tuned per theme by the accent it
+   mixes from. */
+.wiz-tile.is-selected {
+  border: 2px solid var(--accent); padding: 11px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-raised));
+}
 .wiz-tile input { margin: 0 6px 0 0; }
 .tile-title { font-weight: 600; }
 .tile-desc { color: var(--muted); font-size: 13px; margin-top: 4px; }
@@ -1476,7 +1527,7 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 }
 .crumb-btn:hover { color: var(--ink); }
 .crumb-current { color: var(--ink); }
-.files-toolbar { display: flex; gap: 10px; align-items: center; margin: 14px 0; }
+.files-toolbar { display: flex; gap: 10px; align-items: center; margin: 16px 0 14px; }
 .file-row {
   display: flex; align-items: center; gap: 12px;
   padding: 12px 6px; border-bottom: 1px solid var(--line);
@@ -1493,32 +1544,57 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   cursor: pointer; text-align: left; word-break: break-all;
 }
 .name-btn:hover { text-decoration: underline; }
-.file-size { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.file-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
+/* Row columns (Task 11, m9): size right-aligns into its own column and the
+   timestamp keeps tabular figures, so a folder of rows scans as a table
+   instead of ragged grey fragments. */
+.file-size { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 56px; text-align: right; }
+.file-time { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .file-actions { display: flex; gap: 6px; margin-left: auto; }
 .btn-sm { padding: 6px 12px; font-size: 12px; }
 /* Upload progress: honest percent, one line at a time. */
 .file-progress { font-size: 12px; color: var(--muted); margin: 6px 0; }
 
 /* --------------------- logs sub-page -------------------- */
-/* Tabs ride the outline treatment; the active tab is a neutral filled chip,
-   not an accent. */
+/* Tabs (Task 11, m10): quiet hairline chips at rest; the ACTIVE tab is a
+   raised surface with an accent underline — never the page's heaviest dark
+   slab. Both states ride tokens, so the treatment holds light AND dark
+   (the old ink-on-bg pill inverted into a light slab in dark). */
 .log-tabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 4px; }
 .log-tab {
-  border: var(--outline-width) solid var(--outline-border); background: transparent;
-  color: var(--outline-ink); border-radius: var(--radius-btn);
+  border: 1px solid var(--line); background: transparent;
+  color: var(--muted); border-radius: var(--radius-btn);
   padding: 6px 14px; font-size: 12px; cursor: pointer;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease),
+              border-color var(--dur) var(--ease);
 }
-.log-tab:hover { background: var(--surface-raised); }
-.log-tab.is-active { background: var(--ink); border-color: var(--ink); color: var(--bg); }
-/* Raw server name above the block: support parity, quietly muted. */
-.log-caption { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+.log-tab:hover { background: var(--surface-raised); color: var(--ink); }
+.log-tab.is-active {
+  background: var(--surface-raised);
+  color: var(--ink);
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+  font-weight: 600;
+}
+/* Raw server name above the block (support parity): a mono chip with a
+   hairline frame — a labeled fact, not a bare grey word floating over the
+   console. */
+.log-caption {
+  display: inline-block;
+  font-family: var(--font-mono); font-size: 11.5px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  padding: 2px 10px;
+  margin: 8px 0 6px;
+}
 /* The tail block reuses .log-block (mono, dark); it scrolls internally so the
    page stays scannable. */
 .log-block.logs-tail { max-height: 460px; overflow-y: auto; margin-top: 4px; }
-/* Right-aligned head affordances on sub-page headers (sibling link, Refresh). */
+/* Right-aligned head affordances on sub-page headers (sibling link, Refresh).
+   The logs page's right cluster groups its two controls (.sb-side-group). */
 .sb-side { margin-left: auto; }
+.sb-side-group { display: flex; gap: 8px; }
 
 /* --------------------- settings page ----------------- */
 /* The page header line (the sidebar footer already carries the quiet
@@ -1602,20 +1678,25 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   .sb-start { width: 100%; margin-left: 0; }
   .addon-row { flex-wrap: wrap; }
   .card-row { flex-wrap: wrap; }
+  /* Files rows (Task 11, m9): the name takes its own full-width line on a
+     phone — squeezed into a flex row beside size/time/actions, a long
+     guest-authored name shredded to one word per line. */
+  .file-row { flex-wrap: wrap; }
+  .file-name, .name-btn { flex: 1 1 100%; }
 
   .wiz-tiles { flex-direction: column; }
   .wiz-inline { flex-direction: column; align-items: stretch; }
   .wiz-nav { flex-wrap: wrap; }
 
   .overlay-backdrop { padding: 10px; }
-  /* Near-fullscreen on a phone (spec §Responsive): the sheet takes the width
-     and most of the height, so the wizard feels like it owns the screen
-     instead of a small floating card. It is a flex column so the wizard's
-     actions (.wiz-nav, its last child) pin to the bottom — a short step leaves
-     the buttons thumb-reachable rather than stranded mid-sheet. */
+  /* Full-width on a phone (spec §Responsive). Task 11 (audit m4): the sheet
+     takes the HEIGHT IT NEEDS — the old min-height pinned step 1 to
+     near-fullscreen and stranded ~500px of void between the name field and
+     the actions. It stays a flex column so the wizard's actions (.wiz-nav,
+     its last child) pin to the sheet's bottom whenever there IS free space,
+     keeping the buttons thumb-reachable on taller steps. */
   .overlay-sheet {
     max-width: none;
-    min-height: calc(100vh - 96px);
     max-height: calc(100vh - 20px);
     padding: 20px 18px;
     display: flex;
