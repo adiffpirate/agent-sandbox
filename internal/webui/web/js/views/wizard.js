@@ -442,9 +442,11 @@ export function renderWizard(ctx, root, hooks = {}) {
     body.appendChild(el("div", "tile-desc",
       "Lets the assistant use Docker inside the sandbox. Images you pick from the server are made available without internet."));
     row.appendChild(body);
-    const pill = el("button", "pill", (draft.docker ? "On" : "Off") + " \u25be");
+    const pill = el("button", "pill", draft.docker ? "On" : "Off");
     pill.type = "button";
-    pill.setAttribute("aria-expanded", String(draft.docker));
+    // Final-gate M3: one pill anatomy for both add-on toggles — the image
+    // picker simply appears below when Docker is On, no dropdown caret.
+    pill.setAttribute("aria-pressed", String(draft.docker));
     pill.addEventListener("click", () => {
       draft.docker = !draft.docker;
       if (!draft.docker) draft.images = []; // an off add-on never carries images (validateAddons refuses that)

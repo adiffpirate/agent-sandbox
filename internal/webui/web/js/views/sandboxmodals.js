@@ -249,16 +249,23 @@ export function createSandboxModals(page) {
     if (draft.context > 0) ctxInput.value = String(draft.context);
     ctxInput.addEventListener("input", () => {
       draft.context = ctxInput.value === "" ? 0 : (parseInt(ctxInput.value, 10) || 0);
+      syncCtxMirror();
     });
     ctxField.appendChild(ctxInput);
     const ctxHelp = el("p", "panel-note", "The model's context window, in tokens.");
-    // Interim MIN-4: the wizard's blank-means-detect meaning mirrored as
-    // ADJACENT copy — the wizard's own clauses ("detect it from the model
-    // server", "256000 is used when detection fails") verbatim, reframed for
-    // this modal's true contract: an existing box always carries a resolved
-    // positive number (the blank refusal above), so blank never applies HERE.
-    const ctxMirror = el("p", "panel-note",
-      "A new sandbox can leave this blank to detect it from the model server; 256000 is used when detection fails. This box already has a number, so it must stay positive.");
+    // Interim MIN-4 + final-gate M1: the wizard's blank-means-detect meaning
+    // mirrored as ADJACENT copy, but the second sentence must match the
+    // FIELD: an existing box with a stored number says so; a blank field
+    // (legacy/imported box with 0) asks for a positive number instead of
+    // claiming one already exists.
+    const ctxMirror = el("p", "panel-note", "");
+    function syncCtxMirror() {
+      ctxMirror.textContent = "A new sandbox can leave this blank to detect it from the model server; 256000 is used when detection fails." +
+        (draft.context > 0
+          ? " This box already has a number, so it must stay positive."
+          : " Type a positive number of tokens here.");
+    }
+    syncCtxMirror();
     handle = openModal({
       title: "Assistant",
       body: [note, restartNote, bodyBox, ctxField, ctxHelp, ctxMirror, line],
@@ -753,7 +760,8 @@ export function createSandboxModals(page) {
   function stop() {
     const line = errorLine();
     let handle = null;
-    const cancel = button("Cancel", "btn-outline");
+    // Final-gate D1: inside the amber card only the commit wears amber.
+    const cancel = button("Cancel", "btn-outline btn-cancel-neutral");
     cancel.addEventListener("click", () => handle.close());
     const act = button("Stop", "btn-outline");
     act.addEventListener("click", () => page.runAction(act, "/stop", {}, handle, line));

@@ -280,11 +280,11 @@ func TestModalVerbWeights(t *testing.T) {
 	if n := strings.Count(mod, `button("Cancel"`); n != 10 {
 		t.Errorf("sandboxmodals.js has %d x button(\"Cancel\", …), want exactly 10 — the Cancel census is a contract (M-3)", n)
 	}
-	if n := strings.Count(mod, `button("Cancel", "btn-outline")`); n != 7 {
-		t.Errorf("sandboxmodals.js has %d x plain Cancel(btn-outline), want exactly 7 — the other three are the danger-card Cancels (M-3/M-5/D-2)", n)
+	if n := strings.Count(mod, `button("Cancel", "btn-outline")`); n != 6 {
+		t.Errorf("sandboxmodals.js has %d x plain Cancel(btn-outline), want exactly 6 — the other four are the fixed-paper Cancels (M-3/M-5/D-1)", n)
 	}
-	if n := strings.Count(mod, `button("Cancel", "btn-outline btn-cancel-neutral")`); n != 3 {
-		t.Errorf("sandboxmodals.js has %d x danger-card Cancel(btn-outline btn-cancel-neutral), want exactly 3 (Reset + Delete + Restore) — inside a red card only the commit verb is red (M-5/D-2)", n)
+	if n := strings.Count(mod, `button("Cancel", "btn-outline btn-cancel-neutral")`); n != 4 {
+		t.Errorf("sandboxmodals.js has %d x fixed-paper Cancel(btn-outline btn-cancel-neutral), want exactly 4 (Reset + Delete + Restore + Stop) — inside a fixed-paper card only the commit verb wears its colour (M-5/D-1)", n)
 	}
 	// No Cancel may regress to a commit weight (review M-3).
 	for _, banned := range []string{

@@ -821,6 +821,10 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    this fixed-light paper) so the two most dangerous dialogs have exactly one
    red action. */
 .card-red .btn-outline.btn-cancel-neutral { border-color: var(--red-paper-ink); color: var(--red-paper-ink); }
+/* Final-gate D1: the amber paper carries the same rule — the Stop dialog's
+   Cancel keeps the fixed neutral ink so the amber-outlined Stop commit is the
+   only amber action; the two buttons no longer read identically. */
+.card-amber .btn-outline.btn-cancel-neutral { border-color: var(--red-paper-ink); color: var(--red-paper-ink); }
 
 /* -------------------------------- buttons ------------------------------- */
 .btn {

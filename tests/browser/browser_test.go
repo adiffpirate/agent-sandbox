@@ -397,8 +397,8 @@ func TestCreateWizardLive(t *testing.T) {
 
 	tab.wantText("Step 5 of 5 — Add-ons", "b-step5")
 	tab.wantText("Nothing needed here? Leave everything off — you can add add-ons later from the sandbox page.", "b-step5-copy")
-	if got := tab.jsStr(`(function(){var p=document.querySelector('button.pill');return p?norm(p.textContent):'';})()`); got != "Off ▾" {
-		t.Fatalf("docker add-on pill = %q, want %q", got, "Off ▾")
+	if got := tab.jsStr(`(function(){var p=document.querySelector('button.pill');return p?norm(p.textContent)+'|'+String(p.getAttribute('aria-pressed')):'';})()`); got != "Off|false" {
+		t.Fatalf("docker add-on pill = %q, want %q", got, "Off|false")
 	}
 	tab.shot("b06-addons")
 

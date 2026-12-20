@@ -39,8 +39,8 @@ func TestFinalGateAddonsModalAndWizardToggles(t *testing.T) {
 			t.Errorf("sandboxmodals.js lost the add-on description %q (MIN-1)", want)
 		}
 	}
-	// The wizard's Web browse row follows the same pressed-toggle semantics;
-	// the Docker row keeps aria-expanded (it opens the image picker).
+	// Final-gate M3: ONE pill anatomy for both step-5 add-on toggles — plain
+	// On/Off pressed-state pills, no dropdown caret on either row.
 	webWiz := jsSlice(t, wiz, "const webRow = el(\"div\", \"addon-row\");", "panel.appendChild(webRow);")
 	if !strings.Contains(webWiz, `el("button", "pill", draft.web ? "On" : "Off")`) ||
 		!strings.Contains(webWiz, `webPill.setAttribute("aria-pressed", String(draft.web))`) {
@@ -49,9 +49,13 @@ func TestFinalGateAddonsModalAndWizardToggles(t *testing.T) {
 	if strings.Contains(webWiz, "\\u25be") || strings.Contains(webWiz, "aria-expanded") {
 		t.Errorf("wizard.js step-5 Web browse row still poses as a disclosure (B5)")
 	}
-	dockerWiz := jsSlice(t, wiz, "const pill = el(\"button\", \"pill\", (draft.docker", "row.appendChild(pill);")
-	if !strings.Contains(dockerWiz, `pill.setAttribute("aria-expanded", String(draft.docker))`) {
-		t.Errorf("wizard.js step-5 Docker row lost its disclosure contract (it expands the image picker)")
+	dockerWiz := jsSlice(t, wiz, "const pill = el(\"button\", \"pill\", draft.docker", "row.appendChild(pill);")
+	if !strings.Contains(dockerWiz, `const pill = el("button", "pill", draft.docker ? "On" : "Off");`) ||
+		!strings.Contains(dockerWiz, `pill.setAttribute("aria-pressed", String(draft.docker))`) {
+		t.Errorf("wizard.js step-5 Docker row is not a plain pressed-state toggle — the two adjacent add-on rows must share one pill anatomy (M3)")
+	}
+	if strings.Contains(dockerWiz, "\\u25be") || strings.Contains(dockerWiz, "aria-expanded") {
+		t.Errorf("wizard.js step-5 Docker row still renders a dropdown caret (M3)")
 	}
 }
 
@@ -140,5 +144,59 @@ func TestFinalGateCSSPolish(t *testing.T) {
 		if strings.Contains(blk, "#") {
 			t.Errorf("%s uses a raw hex color — the final-gate rules stay on the token ramp", name)
 		}
+	}
+}
+
+// TestFinalGateConfirmCancelNeutral pins final-gate D1: every fixed-paper
+// confirmation (Stop amber; Build/Rebuild red; Files delete red; Install
+// update amber) gives Cancel the neutral outline so only the commit verb
+// wears the paper's warning/danger colour; the amber paper carries the
+// same override as the red one.
+func TestFinalGateConfirmCancelNeutral(t *testing.T) {
+	css := mustReadCSS(t)
+	srv := readWebFile(t, "js/views/server.js")
+	files := readWebFile(t, "js/views/files.js")
+	mod := readWebFile(t, "js/views/sandboxmodals.js")
+
+	amberNeutral := cssBlock(t, css, ".card-amber .btn-outline.btn-cancel-neutral {")
+	if !strings.Contains(amberNeutral, "var(--red-paper-ink)") {
+		t.Errorf("the amber-card Cancel override is missing the fixed neutral ink — Stop's Cancel still wears the commit's amber outline (D1)")
+	}
+	if strings.Contains(amberNeutral, "#") {
+		t.Errorf(".card-amber neutral Cancel uses raw hex — stay on the token ramp")
+	}
+	// Stop (sandboxmodals) + Build/Rebuild + Install (server) + Delete file (files).
+	if !strings.Contains(jsSlice(t, mod, "function stop() {", "function reset() {"), `button("Cancel", "btn-outline btn-cancel-neutral")`) {
+		t.Errorf("sandboxmodals.js Stop dialog Cancel lost btn-cancel-neutral (D1)")
+	}
+	rebuild := jsSlice(t, srv, "function rebuildDialog() {", "function modelDialog() {")
+	if !strings.Contains(rebuild, `button("Cancel", "btn-outline btn-cancel-neutral")`) {
+		t.Errorf("server.js Build/Rebuild dialog Cancel lost btn-cancel-neutral (D1)")
+	}
+	install := jsSlice(t, srv, "function installDialog(upd) {", "function passphraseDialog() {")
+	if !strings.Contains(install, `button("Cancel", "btn-outline btn-cancel-neutral")`) {
+		t.Errorf("server.js Install-update dialog Cancel lost btn-cancel-neutral (D1)")
+	}
+	del := jsSlice(t, files, "function confirmDelete(entry) {", "function render() {")
+	if !strings.Contains(del, `"btn btn-outline btn-cancel-neutral", "Cancel"`) {
+		t.Errorf("files.js Delete-file dialog Cancel lost btn-cancel-neutral (D1)")
+	}
+}
+
+// TestFinalGateContextMirrorAndWebStates pins final-gate M1 + M2: the
+// Assistant modal's context helper branches on whether the field actually
+// holds a number, and the Web browse card renders Docker's raw "exited" as
+// the plain word "stopped".
+func TestFinalGateContextMirrorAndWebStates(t *testing.T) {
+	mod := readWebFile(t, "js/views/sandboxmodals.js")
+	srv := readWebFile(t, "js/views/server.js")
+	if !strings.Contains(mod, `: " Type a positive number of tokens here."`) {
+		t.Errorf("Assistant modal context helper has no blank-field branch — it claims the box already has a number while the field is blank (M1)")
+	}
+	if !strings.Contains(mod, "syncCtxMirror()") || !strings.Contains(mod, "draft.context > 0") {
+		t.Errorf("Assistant modal context helper is not synced to the draft's context value (M1)")
+	}
+	if !strings.Contains(srv, `const plainState = svc.state === "exited" ? "stopped" : (svc.state || "?");`) {
+		t.Errorf("Web browse card renders raw Docker state names — 'exited' must read as 'stopped' (M2)")
 	}
 }

@@ -597,7 +597,11 @@ export function renderServer(ctx) {
         for (const svc of webState.services || []) {
           const row = el("div", "detail-row");
           row.appendChild(el("span", "detail-name", svc.name || "?"));
-          row.appendChild(el("span", "detail-state" + (svc.state === "running" ? " is-ok" : ""), svc.state || "?"));
+          // Final-gate M2: Docker's raw "exited" reads as jargon on a
+          // household card — the plain word is "stopped"; other states stay
+          // as the daemon reports them honestly.
+          const plainState = svc.state === "exited" ? "stopped" : (svc.state || "?");
+          row.appendChild(el("span", "detail-state" + (svc.state === "running" ? " is-ok" : ""), plainState));
           extra.appendChild(row);
         }
         running = (webState.services || []).some((svc) => svc.state === "running");
@@ -774,7 +778,8 @@ export function renderServer(ctx) {
       line,
     ];
     let dialog = null;
-    const cancel = button("Cancel", "btn-outline");
+    // Final-gate D1: inside the amber card only the commit verb wears amber.
+    const cancel = button("Cancel", "btn-outline btn-cancel-neutral");
     cancel.addEventListener("click", () => dialog.close());
     const go = button("Install update", "btn-primary");
     go.addEventListener("click", () =>
@@ -816,7 +821,8 @@ export function renderServer(ctx) {
     for (const entry of [pins.opencode, pins.hermes, pins.webui]) advanced.appendChild(entry.node);
 
     let dialog = null;
-    const cancel = button("Cancel", "btn-outline");
+    // Final-gate D1: inside the red card only the commit verb wears red.
+    const cancel = button("Cancel", "btn-outline btn-cancel-neutral");
     cancel.addEventListener("click", () => dialog.close());
     // RES-2: the dialog wears the door's word. The card's label is
     // conditional on the image's presence (interim D-1: "Build" beside

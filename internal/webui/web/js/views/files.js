@@ -202,7 +202,8 @@ export function renderFiles(ctx, params) {
       body: line,
       actions: [
         (() => {
-          const cancel = el("button", "btn btn-outline", "Cancel");
+          // Final-gate D1: inside the red card only the commit verb wears red.
+          const cancel = el("button", "btn btn-outline btn-cancel-neutral", "Cancel");
           cancel.type = "button";
           cancel.addEventListener("click", () => modal.close());
           return cancel;
