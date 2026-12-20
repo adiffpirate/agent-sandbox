@@ -358,6 +358,18 @@ func TestDesignSystemFoundationCSS(t *testing.T) {
 	if !strings.Contains(fieldGap, "margin: 0") {
 		t.Errorf(".modal .modal-body > .field lost margin: 0 — stacked fields double-space against the 12px body rhythm")
 	}
+	// The rhythm must SURVIVE that zeroing: a field that follows anything
+	// takes the same 12px top gap. Equal specificity to the zeroing above,
+	// so source order is the cascade — the sequencing rule must stay AFTER
+	// the blanket zeroing, or stacked modal fields collapse to 0px (the
+	// re-review's regression). A bare `margin: 0` returning fails here.
+	seqRule := cssBlock(t, css, ".modal .modal-body > * + .field {")
+	if !strings.Contains(seqRule, "margin-top: 12px") {
+		t.Errorf(".modal .modal-body > * + .field lost margin-top: 12px — stacked modal fields collapse against the field zeroing rule")
+	}
+	if strings.Index(css, ".modal .modal-body > * + .field {") < strings.Index(css, ".modal .modal-body > .field {") {
+		t.Errorf(".modal .modal-body > * + .field must come AFTER .modal .modal-body > .field — equal specificity means source order is the cascade")
+	}
 
 	// Inline checkbox/radio row: control and label on one line, the
 	// label.field + .field-label anatomy intact for the browser harness.
@@ -386,6 +398,16 @@ func TestDesignSystemFoundationCSS(t *testing.T) {
 	}
 	if px := cssPx(t, cssToken(t, notice, "font-size")); px < 13 {
 		t.Errorf(".notice-fixed font-size = %vpx, want >= 13", px)
+	}
+	// The rgba idioms are LOCKED, not exempted: the notice's border tint is
+	// the pre-existing idiom, the img-row hover wash matches the file's
+	// existing rgba pattern (the brief allows rgba chrome, never raw hex).
+	if !strings.Contains(notice, "border: 1px solid rgba(127, 127, 127, 0.25)") {
+		t.Errorf(".notice-fixed border tint drifted from the pre-existing rgba(127, 127, 127, 0.25) idiom")
+	}
+	imgRowHover := cssBlock(t, css, ".img-row:hover {")
+	if !strings.Contains(imgRowHover, "background: rgba(127, 127, 127, 0.08)") {
+		t.Errorf(".img-row:hover wash drifted from the pinned rgba(127, 127, 127, 0.08) idiom")
 	}
 	lh, err := strconv.ParseFloat(cssToken(t, notice, "line-height"), 64)
 	if err != nil || lh < 1.5 {
@@ -467,6 +489,7 @@ func TestDesignSystemFoundationCSS(t *testing.T) {
 		".modal .modal-body > * + *":        bodyRule,
 		".modal .modal-body > .field":       fieldGap,
 		".modal .modal-body > .detail-row + .detail-row": rowGap,
+		".modal .modal-body > * + .field":   seqRule,
 		".modal-actions":                    actions,
 		".modal-actions .btn-quiet":         quietPush,
 		".field-check":                      fc,
@@ -483,6 +506,8 @@ func TestDesignSystemFoundationCSS(t *testing.T) {
 		".detail-name":                      cssBlock(t, css, ".detail-name {"),
 		".detail-help":                      cssBlock(t, css, ".detail-help {"),
 		".card":                             cssBlock(t, css, ".card {"),
+		".card-desc":                        cssBlock(t, css, ".card-desc {"),
+		".detail-row":                       cssBlock(t, css, ".detail-row {"),
 		".mgmt":                             cssBlock(t, css, ".mgmt {"),
 		".mgmt-danger":                      cssBlock(t, css, ".mgmt-danger {"),
 		".mgmt-card":                        mgmtCard,
