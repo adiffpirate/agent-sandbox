@@ -10,6 +10,7 @@ package webui
 // state cards, the panel) is pinned in tests/browser.
 
 import (
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -77,6 +78,21 @@ func TestAssistantRouteWiring(t *testing.T) {
 	if di > li {
 		t.Errorf("js/views/sandbox.js: the assistant dispatch must run BEFORE the logs/files dispatch, not after")
 	}
+
+	// The delegation to the shared renderer (Task 6 pin): the FULL page
+	// mounts it with embedded:false into #view — the panel
+	// (js/views/sandboxpanel.js) is the ONLY other mount, with embedded:true.
+	// A drifted argument set here or there desyncs the back arrow / Open
+	// assistant affordances between page and panel.
+	if !strings.Contains(sb, `return renderSandboxPage(ctx, params.id, view, { embedded: false });`) {
+		t.Errorf("js/views/sandbox.js does not delegate to renderSandboxPage(ctx, params.id, view, { embedded: false }) — the full page must mount the shared renderer unembedded")
+	}
+	if n := strings.Count(sb, "renderSandboxPage("); n != 1 {
+		t.Errorf("js/views/sandbox.js calls renderSandboxPage( %d times, want exactly 1 (the single full-page delegation — the panel owns the embedded mount)", n)
+	}
+	if !strings.Contains(sb, `import { renderSandboxPage } from "/js/views/sandboxpage.js";`) {
+		t.Errorf("js/views/sandbox.js does not import renderSandboxPage from /js/views/sandboxpage.js")
+	}
 }
 
 // TestSandboxPageRendererExtraction pins the shared renderer contract: the
@@ -125,6 +141,13 @@ func TestSandboxPageRendererExtraction(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("js/views/sandboxpage.js lost card title %q", want)
 		}
+	}
+	// Embedded mode omits EXACTLY the two affordances (Task 6 pin): the
+	// back arrow and the Open assistant anchor — the two guards pinned
+	// above. A third `if (!embedded` branch would hide yet another control
+	// in the panel without a design decision; review event.
+	if n := strings.Count(page, "if (!embedded"); n != 2 {
+		t.Errorf("js/views/sandboxpage.js has %d `if (!embedded` guards, want exactly 2 (the back arrow + the Open assistant anchor) — embedded mode omits ONLY those two", n)
 	}
 }
 
@@ -352,9 +375,41 @@ func TestSandboxSettingsPanelContract(t *testing.T) {
 		}
 	}
 
-	// The optional onOpenChange callback runs on both edges when supplied.
-	if !strings.Contains(panel, "onOpenChange") {
-		t.Errorf("js/views/sandboxpanel.js never calls the optional onOpenChange callback")
+	// The optional onOpenChange callback (Task 6 pin — strengthened beyond
+	// substring presence): the TRUE edge fires only AFTER the sheet is fully
+	// built, the guard is set, and focus is inside; the FALSE edge fires only
+	// inside onDismiss AFTER the inert removal and the gear sync, and only
+	// when the TRUE edge fired (the synchronous-throw path closes before the
+	// announcement — a false-without-true would lie to the caller).
+	dismiss := jsSlice(t, panel, "function onDismiss() {", "\n  }")
+	iInert := strings.Index(dismiss, `app.removeAttribute("inert")`)
+	iFalse := strings.Index(dismiss, "onOpenChange(false)")
+	if iInert < 0 || iFalse < 0 || iInert > iFalse {
+		t.Errorf("js/views/sandboxpanel.js onDismiss must fire onOpenChange(false) AFTER removing #app inert (offsets %d/%d)", iInert, iFalse)
+	}
+	if !strings.Contains(dismiss, `if (openAnnounced && typeof onOpenChange === "function") onOpenChange(false);`) {
+		t.Errorf("js/views/sandboxpanel.js onDismiss must gate the FALSE edge on the TRUE edge having fired (openAnnounced)")
+	}
+	tail := jsSlice(t, panel, "active = handle;", "\n}")
+	iAnnounce := strings.Index(tail, "openAnnounced = true;")
+	iTrue := strings.Index(tail, "onOpenChange(true)")
+	if iAnnounce < 0 || iTrue < 0 || iAnnounce > iTrue {
+		t.Errorf("js/views/sandboxpanel.js must set openAnnounced BEFORE firing onOpenChange(true) (offsets %d/%d)", iAnnounce, iTrue)
+	}
+
+	// Synchronous-throw hardening (Task 5 review minor): the renderer call
+	// sits INSIDE a try; the catch closes the overlay (openOverlay runs
+	// onDismiss exactly once — the sheet leaves the DOM; active/inert are
+	// released, both still unset on that path) and rethrows. Without this a
+	// renderer that throws mid-build would leave a floating half-built
+	// panel with a live keydown listener and no cleanup path.
+	trySlice := jsSlice(t, panel, "try {", "} catch (err) {")
+	if !strings.Contains(trySlice, "cleanupPage = renderSandboxPage(ctx, id, body, { embedded: true });") {
+		t.Errorf("js/views/sandboxpanel.js: the renderSandboxPage call must sit INSIDE the try (a throw elsewhere would skip the cleanup)")
+	}
+	catchSlice := jsSlice(t, panel, "} catch (err) {", "\n  }")
+	if !strings.Contains(catchSlice, "overlay.close(false);") || !strings.Contains(catchSlice, "throw err;") {
+		t.Errorf("js/views/sandboxpanel.js catch block must close the overlay (restoreFocus=false) and rethrow — found %q", catchSlice)
 	}
 
 	// Focus lands INSIDE the sheet on open (the create wizard's pattern):
@@ -565,6 +620,22 @@ func TestAssistantStageCSS(t *testing.T) {
 	for _, want := range []string{"padding: 0", "height: 100vh", "height: 100dvh", "overflow: hidden"} {
 		if !strings.Contains(mainBlock, want) {
 			t.Errorf("the assistant main rule lost %q — the stage must fill the viewport without scroll", want)
+		}
+	}
+}
+
+// TestAssistantModulesEndWithNewline pins the Task 5 review minor: the two
+// assistant-route view modules end with a trailing newline (POSIX text-file
+// hygiene — git/diff tools flag a final line without one). The fix landed
+// together with this pin; a future edit that strips it fails here.
+func TestAssistantModulesEndWithNewline(t *testing.T) {
+	for _, name := range []string{"js/views/assistant.js", "js/views/sandboxpanel.js"} {
+		data, err := os.ReadFile("web/" + name)
+		if err != nil {
+			t.Fatalf("read web/%s: %v", name, err)
+		}
+		if len(data) == 0 || data[len(data)-1] != '\n' {
+			t.Errorf("web/%s does not end with a trailing newline", name)
 		}
 	}
 }

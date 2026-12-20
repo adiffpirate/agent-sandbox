@@ -46,6 +46,7 @@ export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {})
 
   const app = document.getElementById("app");
   let cleanupPage = null; // the shared renderer's sync cleanup
+  let openAnnounced = false; // the onOpenChange(true) edge has fired
 
   /* The gear focus can land on: the CURRENT #sandbox-settings-button (the
      dock re-renders on live state, so the opener node may be gone), falling
@@ -69,7 +70,11 @@ export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {})
     const gear = currentGear();
     if (gear) gear.setAttribute("aria-expanded", "false");
     active = null;
-    if (typeof onOpenChange === "function") onOpenChange(false);
+    // The FALSE edge fires only when the TRUE edge fired: the
+    // synchronous-throw path below closes the overlay before the panel was
+    // ever announced, and a false-without-true would lie to the caller.
+    if (openAnnounced && typeof onOpenChange === "function") onOpenChange(false);
+    openAnnounced = false;
   }
 
   const overlay = openOverlay({
@@ -119,7 +124,22 @@ export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {})
   // The FULL page in embedded mode: identical cards, job strips, and modals
   // as #/s/<id>, minus the back arrow and the Open assistant button. The
   // renderer's first paint is synchronous; its refresh() follows.
-  cleanupPage = renderSandboxPage(ctx, id, body, { embedded: true });
+  //
+  // Synchronous-throw hardening (Task 5 review): the sheet is already on
+  // the DOM with its keydown listener by the time the renderer runs. If
+  // renderSandboxPage throws, the overlay would float over the assistant
+  // with a half-built body and no cleanup path — so close it first (close
+  // runs onDismiss exactly once: it releases active/inert — both still
+  // unset on this path, so those releases are no-ops — the gear says
+  // "false" as it always was, and the sheet leaves the DOM), then let the
+  // error surface to the caller. The panel guard (active) was never set,
+  // so a retry opens a fresh panel.
+  try {
+    cleanupPage = renderSandboxPage(ctx, id, body, { embedded: true });
+  } catch (err) {
+    overlay.close(false);
+    throw err;
+  }
 
   /* #app inert AFTER openOverlay captured the opener: focus() into an inert
      subtree is swallowed, and a focused control inside one is no longer
@@ -139,6 +159,10 @@ export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {})
   else sheet.focus();
 
   active = handle;
+  // The TRUE edge fires only after the sheet is fully built, the
+  // guard is set, and focus is inside — a caller reacting to it may
+  // assume every one of those is true.
+  openAnnounced = true;
   if (typeof onOpenChange === "function") onOpenChange(true);
   return handle;
 }

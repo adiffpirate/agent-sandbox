@@ -53,9 +53,9 @@ func TestShellBrandAndNavigation(t *testing.T) {
 		"◆",                     // the inline brand mark (no external asset)
 		`>Homebase</a>`,         // wordmark text, accessible brand name
 		`aria-label="Primary"`,  // the sidebar nav is labelled
-		`>Sandboxes</a>`,            // nav destination 1
-		`>System Settings</a>`,      // nav destination 2
-		`>New sandbox</button>`,     // the one primary action
+		`>Sandboxes</a>`,        // nav destination 1
+		`>System Settings</a>`,  // nav destination 2
+		`>New sandbox</button>`, // the one primary action
 		`aria-live="polite"`,    // the status digest announces honestly
 	} {
 		if !strings.Contains(html, want) {
@@ -244,6 +244,53 @@ func TestSidebarSandboxListModule(t *testing.T) {
 	}
 	if strings.Contains(app, "setSidebarContext") {
 		t.Errorf("js/app.js still references setSidebarContext — the call sites moved to setSidebarSandboxes")
+	}
+
+	// The call sites (Task 6 pin): the list is fed at exactly the chrome
+	// update points — TWO feeds (the ctx.setState live-refresh path, which
+	// keeps the current route's row highlighted via currentSandboxId, and
+	// renderRoute's authed branch) and THREE clears (the guest/signed-out
+	// route branch, the 401 swap, and the unreachable screen). A sixth call
+	// site or a dropped clear is a drift, so the count is pinned exactly.
+	if n := strings.Count(app, "setSidebarSandboxes("); n != 5 {
+		t.Errorf("js/app.js calls setSidebarSandboxes( %d times, want exactly 5 (ctx.setState feed, renderRoute authed feed, guest clear, 401 clear, unreachable clear)", n)
+	}
+	for _, want := range []string{
+		"setSidebarSandboxes(state && state.sandboxes, currentSandboxId)",
+		"setSidebarSandboxes(session.sandboxes, currentSandboxId)",
+	} {
+		if !strings.Contains(app, want) {
+			t.Errorf("js/app.js lost the sidebar-list feed %q", want)
+		}
+	}
+	if n := strings.Count(app, "setSidebarSandboxes([], null)"); n != 3 {
+		t.Errorf("js/app.js clears setSidebarSandboxes([], null) %d times, want exactly 3 (guest route branch, 401 swap, unreachable screen)", n)
+	}
+	// Order pins inside the two owners of the clear/fed state:
+	// - ctx.setState feeds the list BEFORE it rings the asb:state bell (the
+	//   assistant reconcile must never read a stale sidebar row).
+	setState := jsSlice(t, app, "setState(state) {", "\n  },")
+	iFeed := strings.Index(setState, "setSidebarSandboxes(state && state.sandboxes, currentSandboxId)")
+	iBell := strings.Index(setState, `new CustomEvent("asb:state"`)
+	if iFeed < 0 || iBell < 0 || iFeed > iBell {
+		t.Errorf("js/app.js ctx.setState must feed setSidebarSandboxes BEFORE dispatching asb:state (offsets %d/%d)", iFeed, iBell)
+	}
+	// - renderRoute's authed branch feeds the list after ctx.state = session
+	//   and before the view mounts.
+	authed := jsSlice(t, app, "ctx.state = session;", "\n    return;")
+	iState := strings.Index(authed, "ctx.state = session;")
+	iSb := strings.Index(authed, "setSidebarSandboxes(session.sandboxes, currentSandboxId)")
+	iMount := strings.Index(authed, "mountResult(route.view(ctx, params));")
+	if iSb < 0 || iMount < 0 || !(iState < iSb && iSb < iMount) {
+		t.Errorf("js/app.js renderRoute must feed setSidebarSandboxes(session.sandboxes, currentSandboxId) between ctx.state = session and the view mount (offsets %d/%d/%d)", iState, iSb, iMount)
+	}
+	// - the 401 swap clears the list right after it forgets the sandbox id
+	//   (a signed-out visitor has no rows; a stale row is a fake affordance).
+	unauth := jsSlice(t, app, `window.addEventListener("asb:unauthorized"`, "if (view && !view.querySelector")
+	iForgetId := strings.Index(unauth, "currentSandboxId = null;")
+	iClear := strings.Index(unauth, "setSidebarSandboxes([], null)")
+	if iForgetId < 0 || iClear < 0 || iForgetId > iClear {
+		t.Errorf("js/app.js 401 swap must clear setSidebarSandboxes([], null) after currentSandboxId = null (offsets %d/%d)", iForgetId, iClear)
 	}
 }
 

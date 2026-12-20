@@ -20,12 +20,12 @@
 //     NO assistant entry for the stopped beta; #app goes inert
 //  3. real ArrowDown/ArrowUp walk the active option (aria-activedescendant,
 //     aria-selected and .is-active move together)
-//  4. real typing ("sett") filters to exactly Go to Settings; real Enter
-//     navigates #/server and closes the palette (no JS dialog)
-//  5. real Ctrl+K opens from the Settings page (focus released from any
-//     field first; no stray chord text); "zzzz" → the honest "No matches."
-//     with the empty status and no active descendant; real Escape closes
-//     and restores focus to the trigger; the backdrop click closes too
+//  4. real typing ("sett") filters to exactly Go to System Settings; real
+//     Enter navigates #/server and closes the palette (no JS dialog)
+//  5. real Ctrl+K opens from the System Settings page (focus released from
+//     any field first; no stray chord text); "zzzz" → the honest "No
+//     matches." with the empty status and no active descendant; real Escape
+//     closes and restores focus to the trigger; the backdrop click closes too
 //  6. the New sandbox action opens the EXISTING create overlay over the
 //     current page (one dialog at a time, focus into the wizard); a real
 //     Escape closes the wizard; the route never changed and the no-reload
@@ -156,7 +156,7 @@ func TestHomebasePalette(t *testing.T) {
 	}
 	// The grouped action list, verbatim and in order; the STOPPED beta has
 	// NO assistant entry (the buildActions truth gate).
-	if got := tab.jsStr(paletteOptionsExpr); got != "Go to Sandboxes|Go to Settings|New sandbox|Theme: auto|Open beta" {
+	if got := tab.jsStr(paletteOptionsExpr); got != "Go to Sandboxes|Go to System Settings|New sandbox|Theme: auto|Open beta" {
 		t.Fatalf("palette options = %q, want the full grouped list with Open beta and no assistant entry", got)
 	}
 	if got := tab.jsStr(`String(document.getElementById('command-palette').textContent.indexOf('Open assistant for beta')>=0)`); got != "false" {
@@ -188,22 +188,22 @@ func TestHomebasePalette(t *testing.T) {
 	if got := tab.jsStr(`document.getElementById('command-palette-input').value`); got != "sett" {
 		t.Fatalf("palette input value after typing = %q, want sett", got)
 	}
-	if got := tab.jsStr(paletteOptionsExpr); got != "Go to Settings" {
-		t.Fatalf("filtered options = %q, want exactly Go to Settings", got)
+	if got := tab.jsStr(paletteOptionsExpr); got != "Go to System Settings" {
+		t.Fatalf("filtered options = %q, want exactly Go to System Settings", got)
 	}
 	if got := tab.jsStr(paletteActiveExpr); got != "command-palette-option-0|true|true|1" {
-		t.Fatalf("active option after filtering = %q, want option-0 (= Go to Settings)", got)
+		t.Fatalf("active option after filtering = %q, want option-0 (= Go to System Settings)", got)
 	}
 	// Real Enter executes it: the palette closes and the route lands on
-	// Settings — no JS dialog, sentinel intact. (pressKey's keyDown/keyUp
-	// pair is deliberate: the Enter char event would activate the
-	// #command-trigger that closePalette just focused and REOPEN the
+	// System Settings — no JS dialog, sentinel intact. (pressKey's
+	// keyDown/keyUp pair is deliberate: the Enter char event would activate
+	// the #command-trigger that closePalette just focused and REOPEN the
 	// palette — a harness artifact a real browser never produces.)
 	tab.pressKey(kb.Enter)
 	tab.waitExpr(`location.hash === '#/server'`, "settings hash", 20*time.Second)
 	tab.wantTextTimeout("System image", "p-server-page", 30*time.Second)
-	if got := tab.jsStr(`norm(document.querySelector('.srv-title') ? document.querySelector('.srv-title').textContent : '')`); got != "Settings" {
-		t.Fatalf("landed page h1 = %q, want Settings", got)
+	if got := tab.jsStr(`norm(document.querySelector('.srv-title') ? document.querySelector('.srv-title').textContent : '')`); got != "System Settings" {
+		t.Fatalf("landed page h1 = %q, want System Settings", got)
 	}
 	if got := tab.jsStr(paletteClosedExpr); got != "bd-hidden|false|false" {
 		t.Fatalf("palette after Enter = %q, want bd-hidden|false|false", got)

@@ -202,13 +202,13 @@ func TestFirstRunSetup(t *testing.T) {
 
 	// afterSetup lands on #/server — the checklist. Cards render top-down.
 	tab.wantTextTimeout("System image", "a-land-checklist", 30*time.Second)
-	if got := tab.jsStr(`norm(document.querySelector('.srv-title') ? document.querySelector('.srv-title').textContent : '')`); got != "Settings" {
-		t.Fatalf("first-run did not land on the Settings page (h1: %q)", got)
+	if got := tab.jsStr(`norm(document.querySelector('.srv-title') ? document.querySelector('.srv-title').textContent : '')`); got != "System Settings" {
+		t.Fatalf("first-run did not land on the System Settings page (h1: %q)", got)
 	}
 	// The shell continuity pin: after the setup the visitor is AUTHED — the
 	// auth-aware chrome is back (nav + primary action visible), the palette
-	// trigger lives in the topbar again, and the Settings nav link carries
-	// the active marker for #/server.
+	// trigger lives in the topbar again, and the System Settings nav link
+	// carries the active marker for #/server.
 	if got := tab.jsStr(navVisibilityExpr()); got != "visible/visible" {
 		t.Fatalf("after setup the authed chrome did not return (sidebar-nav/new-sandbox: %s)", got)
 	}
@@ -216,7 +216,7 @@ func TestFirstRunSetup(t *testing.T) {
 		t.Fatalf("the command trigger did not return after the setup (%s)", got)
 	}
 	if got := tab.jsStr(activeNavExpr("#/server")); got != "active|page" {
-		t.Fatalf("Settings nav after setup = %q, want active|page", got)
+		t.Fatalf("System Settings nav after setup = %q, want active|page", got)
 	}
 	// System image card: the honest absent-golden state (nothing was seeded).
 	tab.wantText("No system image yet — a sandbox cannot start until one is built. A build takes 15–25 minutes.", "a-golden-honest")
@@ -1578,12 +1578,12 @@ func TestServerPageFlows(t *testing.T) {
 	}
 	tab.wantText("No sandboxes yet.", "d-dashboard")
 	tab.shot("d01-dashboard")
-	tab.clickText("a", "Settings", "d-nav-server")
+	tab.clickText("a", "System Settings", "d-nav-server")
 	tab.wantTextTimeout("System image", "d-server-page", 30*time.Second)
-	// The active-nav marker points at Settings (the shell's wayfinding,
-	// shell.js setActiveNav); the Sandboxes link is not active.
+	// The active-nav marker points at System Settings (the shell's
+	// wayfinding, shell.js setActiveNav); the Sandboxes link is not active.
 	if got := tab.jsStr(activeNavExpr("#/server")); got != "active|page" {
-		t.Fatalf("Settings nav active marker = %q, want active|page", got)
+		t.Fatalf("System Settings nav active marker = %q, want active|page", got)
 	}
 	if got := tab.jsStr(activeNavExpr("#/")); got != "inactive|null" {
 		t.Fatalf("Sandboxes nav active marker = %q, want inactive|null", got)
@@ -1879,6 +1879,12 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(navVisibilityExpr()); got != "hidden/hidden" {
 		t.Fatalf("auth-aware chrome did not hide nav + New sandbox for a guest (sidebar-nav/new-sandbox: %s)", got)
 	}
+	// The sidebar sandbox list is PRESENT in the DOM but guest-hidden (the
+	// auth-aware CSS rule): a signed-out visitor has no sandboxes to
+	// navigate to, so the list must not render.
+	if got := tab.jsStr(`(function(){var l=document.getElementById('sidebar-sandboxes');if(!l)return 'NOLIST';return (getComputedStyle(l).display==='none')?'hidden':'shown';})()`); got != "hidden" {
+		t.Fatalf("guest sidebar sandbox list = %q, want hidden (the CSS guest rule)", got)
+	}
 	// The KEPT half of guest chrome: wordmark + theme toggle visible, and
 	// the footer honesty sentence present — hiding the auth-aware chrome
 	// must not leave a branded void.
@@ -1894,7 +1900,7 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	// env is unset and stay ABSENT when it is set — the same gate the
 	// Built-line check further down uses. Asserting it unconditionally would
 	// wrongly demand a hint on a server that does have an image.
-	const goldenHint = "The server has no system image yet — build one in Settings first."
+	const goldenHint = "The server has no system image yet — build one in System Settings first."
 	if os.Getenv("ASB_GOLDEN_FROM") == "" {
 		tab.wantText(goldenHint, "e-empty-dashboard-golden-hint")
 	} else {
@@ -1919,6 +1925,13 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	// 3.1) — not merely present, but where the shell puts them.
 	if got := tab.jsStr(`(function(){var a=document.querySelector('a.nav-link[href="#/"]');var b=document.querySelector('a.nav-link[href="#/server"]');var n=document.getElementById('new-sandbox');return [(a&&a.closest('#sidebar-nav')?'sidebar':'elsewhere'),(b&&b.closest('#sidebar-nav')?'sidebar':'elsewhere'),(n&&n.closest('#topbar')?'topbar':'elsewhere')].join('|');})()`); got != "sidebar|sidebar|topbar" {
 		t.Fatalf("shell placement = %q, want sidebar|sidebar|topbar (nav links in #sidebar-nav, New sandbox in #topbar)", got)
+	}
+	// The sidebar sandbox list (Phase A): with ZERO sandboxes the list is
+	// present-but-HIDDEN and EMPTY — shell.js owns the hidden flip, and a
+	// visible empty list (or a stale row) would be a fake affordance on the
+	// one dashboard that has nothing to navigate to.
+	if got := tab.jsStr(`(function(){var l=document.getElementById('sidebar-sandboxes');if(!l)return 'NOLIST';return (l.hidden?'hidden':'shown')+'|'+String(l.children.length)+'|'+String(all('a.sidebar-sandbox-link').length);})()`); got != "hidden|0|0" {
+		t.Fatalf("zero-sandbox sidebar list = %q, want hidden|0|0 (present but hidden, no rows)", got)
 	}
 	// Auth-aware chrome, authed half: signed in, the nav and the primary
 	// action are VISIBLE (the census above proves they exist; this proves
@@ -1987,7 +2000,7 @@ func TestServerChromeAndDialogs(t *testing.T) {
 		t.Fatal("the create overlay did not close from the ghost-tile flow")
 	}
 
-	tab.clickText("a", "Settings", "e-nav-server")
+	tab.clickText("a", "System Settings", "e-nav-server")
 	tab.wantTextTimeout("System image", "e-server-page", 30*time.Second)
 
 	// Card census: exactly the seven management cards, in server.js
@@ -2136,7 +2149,7 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	// work (an inert sidebar swallows it), route to the new page, and close
 	// the drawer so no drawer chrome floats over it.
 	tab.call(`jsClick('#sidebar-toggle')`, "e-phone-drawer-reopen")
-	tab.clickText(`a.nav-link[href="#/server"]`, "Settings", "e-phone-drawer-nav")
+	tab.clickText(`a.nav-link[href="#/server"]`, "System Settings", "e-phone-drawer-nav")
 	tab.wantTextTimeout("System image", "e-phone-drawer-navigated", 30*time.Second)
 	if got := tab.jsStr(`document.getElementById('sidebar-toggle').getAttribute('aria-expanded')`); got != "false" {
 		t.Fatalf("nav-link navigation left the drawer open (aria-expanded: %s)", got)

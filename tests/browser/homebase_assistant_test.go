@@ -1,22 +1,43 @@
-// homebase_assistant_test.go — TestHomebaseAssistant (Task 4.2): the
-// VM-free end-to-end scenario for the Homebase assistant route. It seeds a
-// running (alpha) and a stopped (beta) sandbox through the pre-daemon hook,
-// fronts alpha's AgentVM with a recording fake agent, and drives the whole
-// #/s/<id>/assistant story through the real panel in a real browser:
+// homebase_assistant_test.go — TestHomebaseAssistant (Task 4.2 + Phase A
+// Task 6): the VM-free end-to-end scenario for the Homebase assistant route.
+// It seeds a running (alpha) and a stopped (beta) sandbox through the
+// pre-daemon hook, fronts alpha's AgentVM with a recording fake agent, and
+// drives the whole #/s/<id>/assistant story through the real panel in a real
+// browser:
 //
-//  1. fixture + fake agent + sign-in; dashboard shows alpha Running / beta Stopped
+//  1. fixture + fake agent + sign-in; dashboard shows alpha Running / beta
+//     Stopped; the sidebar sandbox list shows both rows (nav order, honest
+//     status dots, same-tab hrefs, no active row outside a sandbox route)
+//     and the beta row navigates to the honest stopped card
 //  2. same-tab hash nav from the dashboard's Open assistant (no reload, no new tab)
 //  3. shell autohide + the exact iframe contract (src/title/sandbox/referrerpolicy/full-bleed)
 //  4. the proxied agent round trip: injected Basic auth, stripped Cookie,
 //     no X-Forwarded-*/Proxy-Auth, same-origin POST proof, SSE, upstream
 //     framing bait neutralized, upstream Set-Cookie stripped from the panel
-//  5. the pill drawer WITHOUT unmounting the iframe (expando marker),
-//     Escape focus restore, backdrop close, nav-link close
-//  6. the sandbox page's Open assistant + exactly one new document hit
-//  7. honest stopped / missing assistant states (synthetic hash, no reload)
-//  8. the real daemon gate outside the iframe (401 cookie-less, 403 no-CSRF,
+//  5. the floating dock + the sandbox settings panel (Phase A): pill + gear
+//     before the frame in DOM order, the gear's dialog ARIA contract, the
+//     full card roster over the assistant (embedded mode: no back arrow, no
+//     Open assistant), the iframe expando marker surviving every open/close,
+//     #app inert, focus inside the sheet, the three close paths (X, real
+//     Escape, backdrop press) each restoring focus to the CURRENT gear, the
+//     nested Internet-access modal layering over the panel (one Escape per
+//     layer), the Files card's Open link navigating with clean teardown, and
+//     the exclusivity pins (palette refuses Ctrl+K over the panel; the
+//     drawer cannot open over it)
+//  6. the pill drawer WITHOUT unmounting the iframe (expando marker),
+//     Escape focus restore, backdrop close, nav-link close (the dock hides
+//     while the drawer is open)
+//  7. the sandbox page's Open assistant + exactly one new document hit;
+//     the sidebar marks the route's sandbox row active
+//  8. honest stopped / missing assistant states (synthetic hash, no reload):
+//     the stopped route still carries the gear + the active sidebar row, its
+//     panel shows the honest Stopped status, and the Files card reaches the
+//     stopped sandbox's files page with the panel fully torn down
+//  9. the phone viewport (390px): the panel goes near-fullscreen, stays
+//     inside the viewport, and scrolls internally
+//  10. the real daemon gate outside the iframe (401 cookie-less, 403 no-CSRF,
 //     200 with session + same-origin proof, sanitized 200 document)
-//  9. final strict air-gap + dialog tripwire
+//  11. final strict air-gap + dialog tripwire
 //
 // VM-free by construction: no golden image, no real VM, no sandbox verbs —
 // only seeded files and one fake sleep process (see assistant_helpers.go).
@@ -32,6 +53,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chromedp/chromedp/kb"
 )
 
 const (
@@ -48,6 +71,27 @@ const (
 	// top-level page (a reload would wipe it).
 	noReloadSentinel = "hb-no-reload"
 )
+
+// gearOpenExpr focuses the assistant dock's gear (a programmatic .click()
+// does not move focus, and the panel captures the opener for its fallback
+// restore) and clicks it. Every panel open in this scenario rides it.
+const gearOpenExpr = `(function(){var g=document.getElementById('sandbox-settings-button');if(!g)return 'NOGEAR';g.focus();g.click();return 'OK';})()`
+
+// panelClosedExpr reports the panel's closed-state contract in one string:
+// the sheet is gone, #app lost inert, focus sits on the CURRENT gear, the
+// gear says "false", and the framed document's expando marker is untouched.
+const panelClosedExpr = `(function(){var s=document.getElementById('sandbox-settings-panel');var ae=document.activeElement;var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');return [s?'PANEL-STILL-THERE':'gone',String(document.getElementById('app').hasAttribute('inert')),ae?(ae.id||ae.tagName):'NOACTIVE',g?String(g.getAttribute('aria-expanded')):'NOGEAR',f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`
+
+const panelClosedWant = "gone|false|sandbox-settings-button|false|marker-kept"
+
+// sidebarRowsExpr reports both seeded rows' active state + aria-current in
+// nav order (alpha first — state order is slot order): "active/page;idle/null"
+// style. The dashboard marks no row; any #/s/<id> subroute marks that
+// sandbox's row (shell.js setActiveNav + setSidebarSandboxes).
+func sidebarRowsExpr() string {
+	return `(function(){function st(id){var n=document.querySelector('a.sidebar-sandbox-link[data-sandbox-id="'+id+'"]');if(!n)return 'NOROW';return (n.classList.contains('is-active')?'active':'idle')+'/'+String(n.getAttribute('aria-current'));}return st('` +
+		alphaID + `')+';'+st('` + betaID + `');})()`
+}
 
 func TestHomebaseAssistant(t *testing.T) {
 	gate(t)
@@ -126,14 +170,35 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("beta dashboard card status = %q, want Stopped", got)
 	}
 	// The shell's context surfaces on the dashboard (shell.js setContextTitle
-	// / setSidebarContext, wired at app.js renderRoute): the topbar heading
-	// is "Sandboxes", and the sidebar "Current sandbox" slot is hidden and
-	// empty — there is no current sandbox outside a sandbox route.
+	// / setSidebarSandboxes, wired at app.js renderRoute): the topbar heading
+	// is "Sandboxes", and the sidebar sandbox list shows BOTH seeded rows —
+	// in nav order (state order is slot order: alpha first), each a same-tab
+	// hash link to that sandbox's assistant with its honest status dot, no
+	// target machinery, and NO active row (the dashboard sits inside no
+	// sandbox route).
 	tab.waitExpr(`(function(){var n=document.getElementById('context-title');return !!(n&&norm(n.textContent)==='Sandboxes');})()`, "dashboard context title", 20*time.Second)
-	if got := tab.jsStr(`(function(){var n=document.getElementById('sidebar-context');return n?(n.hidden&&n.children.length===0?'hidden-empty':'SHOWN'):'NOSLOT';})()`); got != "hidden-empty" {
-		t.Fatalf("dashboard sidebar context slot = %q, want hidden-empty", got)
+	tab.waitExpr(`(function(){var l=document.getElementById('sidebar-sandboxes');return !!(l&&!l.hidden&&all('a.sidebar-sandbox-link').length===2);})()`, "dashboard sidebar list", 20*time.Second)
+	if got := tab.jsStr(`(function(){return all('a.sidebar-sandbox-link').map(function(a){var d=a.querySelector('.status-dot');var n=a.querySelector('.sidebar-sandbox-name');return [norm(n?n.textContent:''),a.getAttribute('href'),String(a.getAttribute('target')),d?d.className:'NODOT',a.classList.contains('is-active')?'active':'idle',String(a.getAttribute('aria-current'))].join('|');}).join(';');})()`); got != "alpha|#/s/"+alphaID+"/assistant|null|status-dot is-live|idle|null;beta|#/s/"+betaID+"/assistant|null|status-dot is-stopped|idle|null" {
+		t.Fatalf("dashboard sidebar sandbox rows = %q, want alpha live row then beta stopped row (same-tab hrefs, no target, no active row)", got)
 	}
+	// Settle the staggered card-in entrance before the evidence shot, so it
+	// never catches the dashboard mid-fade (a rendering-bug look that is
+	// really animation timing).
+	tab.settle(1500 * time.Millisecond)
 	tab.shot("h01-dashboard")
+
+	// The beta row is a real door: clicking it from the dashboard lands on
+	// the honest STOPPED card in the same tab (no iframe — a stopped box
+	// makes no agent request, so the strict air-gap policy holds), then the
+	// synthetic hash walks back home for step 2.
+	tab.call(`(function(){var n=document.querySelector('a.sidebar-sandbox-link[data-sandbox-id="`+betaID+`"]');if(!n)return 'NOROW';n.click();return 'OK';})()`, "h-sidebar-beta")
+	tab.waitExpr(`location.hash === '#/s/`+betaID+`/assistant'`, "beta assistant hash from sidebar row", 20*time.Second)
+	tab.wantText("This sandbox is not running. Start it to open the assistant.", "h-sidebar-beta-stopped")
+	if got := tab.jsStr(`String(document.getElementById('assistant-frame')===null)`); got != "true" {
+		t.Fatal("the sidebar beta row mounted an assistant frame")
+	}
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-sidebar-back")
+	tab.waitExpr(`location.hash === '#/'`, "dashboard hash from sidebar row", 20*time.Second)
 
 	// ------------------------------ step 2 --------------------------------
 	// The no-reload sentinel + the top-level page target census, then the
@@ -330,6 +395,121 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.checkNoDialogs()
 
 	// ------------------------------ step 5 --------------------------------
+	// The floating dock + the sandbox settings panel (Phase A). The expando
+	// marker goes on the frame NOW: it must survive every panel open/close
+	// below AND the drawer walk in step 6 — the framed document is never
+	// unmounted by either.
+	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "h-expando-panel")
+	// Dock DOM order: the pill AND the gear sit in .assistant-dock BEFORE the
+	// frame stage (the iframe's Tab trap strands anything appended after it),
+	// pill before gear, and the gear carries its dialog ARIA contract.
+	dockOrder := tab.jsStr(`(function(){var d=document.querySelector('.assistant-dock');var p=document.getElementById('homebase-pill');var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');if(!d||!p||!g||!f)return 'MISSING';var follows=function(a,b){return !!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING);};return [d.contains(p)?'dock-has-pill':'dock-no-pill',d.contains(g)?'dock-has-gear':'dock-no-gear',follows(p,g)?'pill-before-gear':'gear-before-pill',follows(d,f)?'dock-before-frame':'frame-before-dock',String(g.getAttribute('aria-expanded')),String(g.getAttribute('aria-haspopup')),String(g.getAttribute('aria-controls')),String(g.getAttribute('aria-label'))].join('|');})()`)
+	if want := "dock-has-pill|dock-has-gear|pill-before-gear|dock-before-frame|false|dialog|sandbox-settings-panel|Open sandbox settings"; dockOrder != want {
+		t.Fatalf("assistant dock = %q, want %q", dockOrder, want)
+	}
+
+	// The gear opens the FULL sandbox settings panel over the assistant: the
+	// title bar + close control, the sandbox's name, the complete card roster
+	// (embedded mode — NO back arrow, NO Open assistant anchor), #app inert
+	// behind it, focus INSIDE the sheet, the gear announcing expanded — and
+	// the framed document untouched (marker kept).
+	tab.call(gearOpenExpr, "h-gear-open")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "settings panel open", 20*time.Second)
+	panelMeta := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');if(!s)return 'NOPANEL';var title=s.querySelector('.sandbox-panel-title');var close=s.querySelector('.sandbox-panel-close');var name=s.querySelector('.sb-name');var titles=all('#sandbox-settings-panel .card-title').map(function(t){return norm(t.textContent);}).join('|');var f=document.getElementById('assistant-frame');return [title?norm(title.textContent):'NOTITLE',close?'has-close':'no-close',String(close?close.getAttribute('aria-label'):''),name?norm(name.textContent):'NONAME',titles,String(s.querySelectorAll('.back-link').length),String(s.querySelectorAll('a.sb-open').length),String(document.getElementById('app').hasAttribute('inert')),String(s.contains(document.activeElement)),String(document.getElementById('sandbox-settings-button').getAttribute('aria-expanded')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`)
+	wantPanel := "Sandbox settings|has-close|Close sandbox settings|alpha|" +
+		"Internet access|Assistant|Address|Port forwarding|Global instructions|Password|Add-ons|Files \u00b7 Activity & logs|Stop sandbox|Reset to clean state|Delete sandbox|" +
+		"0|0|true|true|true|marker-kept"
+	if panelMeta != wantPanel {
+		t.Fatalf("settings panel = %q, want %q", panelMeta, wantPanel)
+	}
+	tab.settle(2 * time.Second)
+	tab.shot("h10-panel-open")
+
+	// Close via the X button: the sheet leaves the DOM, #app loses inert,
+	// focus lands back on the CURRENT gear, the gear says "false", and the
+	// framed document is untouched.
+	tab.call(`jsClick('.sandbox-panel-close')`, "h-panel-x")
+	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "panel closed via X", 10*time.Second)
+	if got := tab.jsStr(panelClosedExpr); got != panelClosedWant {
+		t.Fatalf("panel after the X close = %q, want %q", got, panelClosedWant)
+	}
+	tab.settle(1500 * time.Millisecond)
+	tab.shot("h11-panel-closed")
+
+	// Reopen, then a REAL Escape closes the panel (the overlay's capture
+	// handler owns the key — one press, one layer) with the same cleanup.
+	tab.call(gearOpenExpr, "h-gear-reopen-escape")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "panel reopened for Escape", 10*time.Second)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "panel closed via Escape", 10*time.Second)
+	if got := tab.jsStr(panelClosedExpr); got != panelClosedWant {
+		t.Fatalf("panel after the Escape close = %q, want %q", got, panelClosedWant)
+	}
+
+	// Reopen, then a press on the BACKDROP itself closes the panel (the
+	// overlay listens for mousedown on the backdrop node; clicks inside the
+	// sheet never leak into a close).
+	tab.call(gearOpenExpr, "h-gear-reopen-backdrop")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "panel reopened for backdrop", 10*time.Second)
+	tab.call(`(function(){var bd=document.querySelector('.overlay-backdrop');if(!bd)return 'NOBACKDROP';bd.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));return 'OK';})()`, "h-panel-backdrop-close")
+	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "panel closed via backdrop", 10*time.Second)
+	if got := tab.jsStr(panelClosedExpr); got != panelClosedWant {
+		t.Fatalf("panel after the backdrop close = %q, want %q", got, panelClosedWant)
+	}
+
+	// The nested modal: the Internet access card's Change opens its modal
+	// ABOVE the panel (the modal backdrop's z-index 65 outranks the overlay's
+	// 60 — elementFromPoint at the shared center belongs to the modal). One
+	// real Escape closes ONLY the modal (focus returns inside the panel); a
+	// second Escape closes the panel (focus back on the gear).
+	tab.call(gearOpenExpr, "h-gear-reopen-modal")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "panel reopened for the modal", 10*time.Second)
+	tab.cardAction("Internet access", "Change", "h-panel-internet-change")
+	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "internet modal open", 10*time.Second)
+	if got := tab.jsStr(`modalText().indexOf('Nothing is deleted when the internet option changes.')>=0?'modal-copy':'NOMODALCOPY'`); got != "modal-copy" {
+		t.Fatalf("internet modal body = %q, want the panel's own modal copy", got)
+	}
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');var bd=document.querySelector('.modal-backdrop');var ov=document.querySelector('.overlay-backdrop');if(!m||!bd||!ov)return 'MISSING';var r=ov.getBoundingClientRect();var hit=document.elementFromPoint(Math.round(r.left+r.width/2),Math.round(r.top+r.height/2));var zm=parseInt(getComputedStyle(bd).zIndex,10);var zo=parseInt(getComputedStyle(ov).zIndex,10);return [bd.contains(hit)?'modal-at-center':'panel-at-center',String(zm),String(zo),String(zm>zo)].join('|');})()`); got != "modal-at-center|65|60|true" {
+		t.Fatalf("modal layering over the panel = %q, want modal-at-center|65|60|true", got)
+	}
+	tab.settle(1500 * time.Millisecond)
+	tab.shot("h12-nested-modal")
+	// The modal's Escape closes ONLY the modal: the panel stays open and
+	// focus returns inside it (the modal's opener was the panel's focused
+	// control — a programmatic card click never moved focus).
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "modal closed via Escape", 10*time.Second)
+	if got := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');if(!s)return 'panel-gone';return 'panel-open|'+String(s.contains(document.activeElement));})()`); got != "panel-open|true" {
+		t.Fatalf("after the modal Escape = %q, want panel-open|true (one Escape closes one layer)", got)
+	}
+	// The second Escape closes the PANEL and returns focus to the gear.
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "panel closed via second Escape", 10*time.Second)
+	if got := tab.jsStr(panelClosedExpr); got != panelClosedWant {
+		t.Fatalf("panel after the second Escape = %q, want %q", got, panelClosedWant)
+	}
+
+	// Exclusivity: the palette refuses the Ctrl+K chord while the panel is
+	// open (command.js's modal/overlay gate), and the drawer cannot open
+	// over the panel — the pill sits inside #app's inert subtree and the
+	// overlay backdrop covers its point, so a real tap can never reach it.
+	tab.call(gearOpenExpr, "h-gear-reopen-excl")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "panel reopened for exclusivity", 10*time.Second)
+	tab.js(blurActiveExpr)
+	tab.pressKey("k", "ctrl")
+	if got := tab.jsStr(`String(document.getElementById('command-palette-backdrop').hasAttribute('hidden'))`); got != "true" {
+		t.Fatal("Ctrl+K opened the command palette while the settings panel was open")
+	}
+	if got := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');var app=document.getElementById('app');var r=p.getBoundingClientRect();var hit=document.elementFromPoint(Math.round(r.left+r.width/2),Math.round(r.top+r.height/2));return [(p.closest('[inert]')===app?'pill-inert':'pill-live'),(hit&&hit.closest('.overlay-backdrop')?'backdrop-covers-pill':'point-not-covered')].join('|');})()`); got != "pill-inert|backdrop-covers-pill" {
+		t.Fatalf("pill reachability while the panel is open = %q, want pill-inert|backdrop-covers-pill (the drawer cannot open over the panel)", got)
+	}
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "panel closed after exclusivity", 10*time.Second)
+	if got := tab.jsStr(panelClosedExpr); got != panelClosedWant {
+		t.Fatalf("panel after the exclusivity close = %q, want %q", got, panelClosedWant)
+	}
+
+	// ------------------------------ step 6 --------------------------------
 	// The drawer must NOT unmount the iframe: an expando marker on the frame
 	// node proves the same DOM node survives opening it.
 	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "h-expando")
@@ -346,6 +526,12 @@ func TestHomebaseAssistant(t *testing.T) {
 	drawerState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var main=document.querySelector('.app-main');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var f=document.getElementById('assistant-frame');var sbs=getComputedStyle(sb);return [app.classList.contains('drawer-open')?'app-open':'app-closed',sb.classList.contains('drawer-open')?'sb-open':'sb-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),sbs.visibility,bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),String(main.hasAttribute('inert')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`)
 	if want := "app-open|sb-open|false|null|visible|bd-visible|true|true|marker-kept"; drawerState != want {
 		t.Fatalf("drawer-open state = %q, want %q", drawerState, want)
+	}
+	// Exclusivity (Phase A): while the drawer covers the route, the floating
+	// dock hides — nothing peeks out from under the drawer edge and no tap
+	// can reach the pill or the gear through the backdrop.
+	if got := tab.jsStr(`(function(){var d=document.querySelector('.assistant-dock');if(!d)return 'NODOCK';var s=getComputedStyle(d);return s.visibility+'|'+s.pointerEvents;})()`); got != "hidden|none" {
+		t.Fatalf("assistant dock while the drawer is open = %q, want hidden|none", got)
 	}
 	if got := fake.docHits(); got != docBefore {
 		t.Fatalf("opening the drawer reloaded the iframe document (docHits %d -> %d)", docBefore, got)
@@ -385,7 +571,7 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.checkAirGap()
 	tab.shot("h05-shell-restored")
 
-	// ------------------------------ step 6 --------------------------------
+	// ------------------------------ step 7 --------------------------------
 	// The sandbox page's own Open assistant: same-tab hash nav, then exactly
 	// ONE new framed document load.
 	tab.waitExpr(`(function(){return !!all('a.dash-name').find(function(a){return norm(a.textContent).indexOf('alpha')===0;});})()`, "dashboard alpha card", 20*time.Second)
@@ -395,16 +581,14 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("no-reload sentinel lost entering the sandbox page (%q)", got)
 	}
 	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');var o=document.querySelector('a.sb-open');return !!(n&&norm(n.textContent)==='alpha'&&o);})()`, "sandbox page ready", 30*time.Second)
-	// The topbar heading is the sandbox's name, and the sidebar "Current
-	// sandbox" slot shows the label + the name as a link back to this page
-	// (shell.js setSidebarContext; the href is the hash route, not a
-	// daemon-reported URL).
+	// The topbar heading is the sandbox's name, and the sidebar sandbox list
+	// marks the ALPHA row active (any #/s/<id> subroute lights that
+	// sandbox's row — shell.js setActiveNav; the beta row stays idle).
 	if got := tab.jsStr(`(function(){var n=document.getElementById('context-title');return n?norm(n.textContent):'NOTITLE';})()`); got != "alpha" {
 		t.Fatalf("sandbox page context title = %q, want alpha", got)
 	}
-	ctxSlot := tab.jsStr(`(function(){var n=document.getElementById('sidebar-context');if(!n)return 'NOSLOT';if(n.hidden)return 'hidden';var label=n.querySelector('.sidebar-context-label');var link=n.querySelector('a.sidebar-context-link');return (label?norm(label.textContent):'NOLABEL')+'|'+(link?norm(link.textContent):'NOLINK')+'|'+(link?String(link.getAttribute('href')):'NOHREF');})()`)
-	if want := "Current sandbox|alpha|#/s/" + alphaID; ctxSlot != want {
-		t.Fatalf("sandbox page sidebar context slot = %q, want %q", ctxSlot, want)
+	if got := tab.jsStr(sidebarRowsExpr()); got != "active/page;idle/null" {
+		t.Fatalf("sandbox page sidebar rows = %q, want alpha active / beta idle", got)
 	}
 	sbOpenInfo := tab.jsStr(`(function(){var a=document.querySelector('a.sb-open');if(!a)return 'NOOPEN';return a.tagName+'|'+a.getAttribute('href')+'|'+String(a.getAttribute('target'))+'|'+norm(a.textContent);})()`)
 	if sbOpenInfo != "A|#/s/"+alphaID+"/assistant|null|Open assistant" {
@@ -445,6 +629,11 @@ func TestHomebaseAssistant(t *testing.T) {
 	}
 	tab.settle(2 * time.Second)
 	tab.shot("h07-assistant-from-sandbox")
+	// The sidebar marks the route's sandbox row active (the assistant
+	// sub-route counts: any #/s/<id>… lights that sandbox's row).
+	if got := tab.jsStr(sidebarRowsExpr()); got != "active/page;idle/null" {
+		t.Fatalf("alpha assistant sidebar rows = %q, want alpha active / beta idle", got)
+	}
 
 	// Pill -> drawer -> Sandboxes back home, then back to the strict policy.
 	tab.call(focusClickPillExpr, "h-pill-open-sb")
@@ -455,7 +644,7 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.clearAgentOrigin()
 	tab.checkAirGap()
 
-	// ------------------------------ step 7 --------------------------------
+	// ------------------------------ step 8 --------------------------------
 	// Stopped and missing assistant states — SYNTHETIC hash assignments (not
 	// tab.navigate, which would reload and kill the sentinel).
 	totalBefore := fake.total()
@@ -481,6 +670,49 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.settle(2 * time.Second)
 	tab.shot("h08-stopped-assistant")
 
+	// The stopped route's dock still carries the gear (the sandbox RESOLVES —
+	// only the frame is missing), the sidebar marks the BETA row active, and
+	// the panel opens showing the honest Stopped status — no iframe anywhere.
+	if got := tab.jsStr(sidebarRowsExpr()); got != "idle/null;active/page" {
+		t.Fatalf("stopped beta assistant sidebar rows = %q, want beta active / alpha idle", got)
+	}
+	if got := tab.jsStr(`(function(){var g=document.getElementById('sandbox-settings-button');return g?String(g.getAttribute('aria-expanded')):'NOGEAR';})()`); got != "false" {
+		t.Fatalf("gear on the stopped beta assistant route = %q, want present with aria-expanded=false", got)
+	}
+	tab.call(gearOpenExpr, "h-beta-gear-open")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "stopped panel open", 20*time.Second)
+	if got := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');var n=s.querySelector('.sb-name');var st=s.querySelector('.sb-status');return [n?norm(n.textContent):'NONAME',st?norm(st.textContent):'NOSTATUS',String(document.getElementById('assistant-frame')===null)].join('|');})()`); got != "beta|Stopped|true" {
+		t.Fatalf("stopped panel = %q, want beta|Stopped|true (no iframe anywhere)", got)
+	}
+	tab.settle(1500 * time.Millisecond)
+	tab.shot("h13-stopped-panel")
+
+	// The Files card's Open link navigates to the sandbox's FILES page — a
+	// read-only folder listing, no VM verb rides this click — and the route
+	// change tears the panel down cleanly (no sheet, no inert, no leftover
+	// dialog chrome anywhere).
+	tab.cardAction("Files \u00b7 Activity & logs", "Open", "h-panel-files-open")
+	tab.waitExpr(`location.hash === '#/s/`+betaID+`/files'`, "files hash from panel", 20*time.Second)
+	tab.waitExpr(`(function(){var app=document.getElementById('app');return app.getAttribute('data-shell')==='panel';})()`, "files page shell", 20*time.Second)
+	if got := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');return [s?'PANEL-STILL-THERE':'gone',String(document.getElementById('app').hasAttribute('inert')),String(document.querySelectorAll('.overlay-backdrop,.modal-backdrop').length)].join('|');})()`); got != "gone|false|0" {
+		t.Fatalf("panel cleanup after the Files navigation = %q, want gone|false|0", got)
+	}
+	tab.settle(1500 * time.Millisecond)
+	tab.shot("h14-files-from-panel")
+
+	// Back to the stopped assistant route (synthetic hash — the sentinel
+	// survives) and the panel REOPENS successfully: the route teardown
+	// released everything the panel owned.
+	tab.call(`(function(){location.hash='#/s/`+betaID+`/assistant';return 'OK';})()`, "h-beta-assistant-again")
+	tab.wantText("This sandbox is not running. Start it to open the assistant.", "h-stopped-copy-again")
+	tab.call(gearOpenExpr, "h-beta-gear-reopen")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "stopped panel reopened", 20*time.Second)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "stopped panel closed", 10*time.Second)
+	if got := tab.jsStr(`String(document.getElementById('app').hasAttribute('inert'))`); got != "false" {
+		t.Fatalf("#app stayed inert after the stopped panel closed (%q)", got)
+	}
+
 	// Back to the stopped sandbox's page: normal shell, no pill.
 	tab.call(`(function(){var a=matchEl(all('a'),'Back to sandbox',false);if(!a)return 'NOLINK';a.click();return 'OK';})()`, "h-stopped-back")
 	tab.waitExpr(`location.hash === '#/s/`+betaID+`'`, "beta sandbox page", 20*time.Second)
@@ -504,20 +736,78 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-back-dashboard")
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash 3", 20*time.Second)
 
-	// The topbar's contextual heading on the server route: "Settings". The
-	// sandbox-name and "Sandboxes" titles are pinned where those routes are
-	// visited (steps 1 and 6); this visit is read-only — every request it
-	// makes stays panel-origin, so the strict air-gap policy holds — and the
-	// synthetic hash assignment keeps the no-reload sentinel alive like step 7.
+	// The topbar's contextual heading on the server route: "System
+	// Settings". The sandbox-name and "Sandboxes" titles are pinned where
+	// those routes are visited (steps 1 and 7); this visit is read-only —
+	// every request it makes stays panel-origin, so the strict air-gap policy
+	// holds — and the synthetic hash assignment keeps the no-reload sentinel
+	// alive like step 8.
 	tab.call(`(function(){location.hash='#/server';return 'OK';})()`, "h-server-route")
-	tab.waitExpr(`(function(){var n=document.getElementById('context-title');return !!(n&&norm(n.textContent)==='Settings');})()`, "settings context title", 20*time.Second)
+	tab.waitExpr(`(function(){var n=document.getElementById('context-title');return !!(n&&norm(n.textContent)==='System Settings');})()`, "system settings context title", 20*time.Second)
 	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
 		t.Fatalf("no-reload sentinel lost entering the server route (%q)", got)
 	}
 	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-server-back")
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash from server", 20*time.Second)
 
-	// ------------------------------ step 8 --------------------------------
+	// ------------------------------ step 9 --------------------------------
+	// Phone fit (Phase A): at a 390px viewport the settings panel goes
+	// near-fullscreen over the assistant — the sheet stays inside the
+	// viewport, nothing overflows horizontally, and the BODY scrolls
+	// internally while the title bar pins. The agent origin rides ONLY this
+	// framed window (set before entry, cleared after leaving; the strict
+	// policy is re-checked below).
+	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
+	tab.call(`(function(){location.hash='#/s/`+alphaID+`/assistant';return 'OK';})()`, "h-phone-assistant")
+	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "phone assistant frame loaded", 30*time.Second)
+	tab.setViewport(390, 844)
+	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar-toggle')).display !== 'none'`, "phone drawer toggle visible", 10*time.Second)
+	tab.call(gearOpenExpr, "h-phone-gear-open")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "phone panel open", 20*time.Second)
+	fit := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');var r=s.getBoundingClientRect();var se=document.scrollingElement;return [String(Math.round(r.left)),String(Math.round(r.top)),String(Math.round(r.right)),String(Math.round(r.bottom)),String(window.innerWidth),String(window.innerHeight),String(se.scrollWidth)].join('|');})()`)
+	fitFields := strings.Split(fit, "|")
+	if len(fitFields) != 7 {
+		t.Fatalf("unexpected panel fit shape: %q", fit)
+	}
+	pLeft, _ := strconv.Atoi(fitFields[0])
+	pTop, _ := strconv.Atoi(fitFields[1])
+	pRight, _ := strconv.Atoi(fitFields[2])
+	pBottom, _ := strconv.Atoi(fitFields[3])
+	vW, _ := strconv.Atoi(fitFields[4])
+	vH, _ := strconv.Atoi(fitFields[5])
+	scrollW, _ := strconv.Atoi(fitFields[6])
+	if pLeft < 0 || pTop < 0 || pRight > vW+1 || pBottom > vH+1 {
+		t.Fatalf("phone panel rect (left %d, top %d)-(right %d, bottom %d) does not fit the %dx%d viewport", pLeft, pTop, pRight, pBottom, vW, vH)
+	}
+	if scrollW > vW {
+		t.Fatalf("phone viewport overflows horizontally: scrollWidth %d > innerWidth %d with the panel open", scrollW, vW)
+	}
+	// The body scrolls internally (the bar pins): overflow-y auto AND the
+	// scroll actually moves.
+	if got := tab.jsStr(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');var s=getComputedStyle(b);return [s.overflowY,String(b.scrollHeight>b.clientHeight)].join('|');})()`); got != "auto|true" {
+		t.Fatalf("phone panel body scroll contract = %q, want auto|true (the body scrolls internally)", got)
+	}
+	if got := tab.jsStr(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');b.scrollTop=60;var moved=b.scrollTop>0;b.scrollTop=0;return String(moved);})()`); got != "true" {
+		t.Fatal("the phone panel body did not scroll")
+	}
+	tab.settle(1500 * time.Millisecond)
+	tab.shot("h15-phone-panel")
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "phone panel closed", 10*time.Second)
+	tab.setViewport(1280, 800)
+	// Leave the framed window, settle any strays, then back to the strict
+	// panel-only policy.
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-phone-leave")
+	tab.waitExpr(`location.hash === '#/'`, "dashboard hash from phone assistant", 20*time.Second)
+	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
+		t.Fatalf("no-reload sentinel lost on the phone assistant window (%q)", got)
+	}
+	tab.settle(2 * time.Second)
+	tab.clearAgentOrigin()
+	tab.checkAirGap()
+	tab.checkNoDialogs()
+
+	// ------------------------------ step 10 -------------------------------
 	// The real daemon gate, driven from Go outside the iframe.
 	agentWeb := agentOrigin
 	docBeforeGate := fake.docHits()
@@ -631,12 +921,12 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("session GET docHits = %d, want %d (the cookie-less 401 must not dial, the session GET must)", got, docBeforeGate+1)
 	}
 
-	// ------------------------------ step 9 --------------------------------
+	// ------------------------------ step 11 -------------------------------
 	// Final strict air-gap (the agent origin was cleared when the last
 	// assistant route was left) and the dialog tripwire.
 	tab.checkAirGap()
 	tab.checkNoDialogs()
-	tab.shot("h10-final")
+	tab.shot("h16-final")
 }
 
 func abs(n int) int {
