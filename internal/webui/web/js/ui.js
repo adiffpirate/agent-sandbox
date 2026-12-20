@@ -80,19 +80,25 @@ function trapTab(event, container) {
    an array), action buttons right-aligned. variant is "" or an existing
    card-variant class (card-amber / card-red) so a confirm dialog is
    colour-coded like its card; the CSS pairs .modal with the variant tokens.
-   Close affordances: Esc, backdrop click, and the returned close() — and
-   focus lands on the first control at open and returns to the opener at
-   close (the brief's minimum viable trap). Returns { node, close }; close()
-   is idempotent, so a view may call it from an async handler after the
-   user Esc'd. XSS rule: the view passes nodes built with el()/textContent.
+   wide (Task 8) adds modal-wide (~720px measure) for dialogs that carry a
+   real editor or a long list. Close affordances: Esc, backdrop click, and
+   the returned close(restoreFocus = true) — and focus lands on the first
+   control at open and returns to the opener at close (the brief's minimum
+   viable trap); restoreFocus=false skips the opener restore for teardown
+   paths where the opener is going away. Every open handle is tracked in the
+   module Set so closeAllModals() can close them all (route teardown, 401):
+   close() is idempotent, so a view may call it from an async handler after
+   the user Esc'd, and closeAllModals may race a view's own close safely.
+   XSS rule: the view passes nodes built with el()/textContent.
 */
 
 let modalSeq = 0;
+const openModals = new Set();
 
-export function openModal({ title, body, actions = [], variant = "" } = {}) {
+export function openModal({ title, body, actions = [], variant = "", wide = false } = {}) {
   const previous = document.activeElement;
   const backdrop = el("div", "modal-backdrop");
-  const modal = el("div", "modal" + (variant ? " " + variant : ""));
+  const modal = el("div", "modal" + (wide ? " modal-wide" : "") + (variant ? " " + variant : ""));
   const titleId = "asb-modal-" + ++modalSeq;
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
@@ -131,11 +137,13 @@ export function openModal({ title, body, actions = [], variant = "" } = {}) {
   const handle = {
     node: modal,
     body: bodyBox,
-    close() {
+    close(restoreFocus = true) {
       if (closed) return;
       closed = true;
+      openModals.delete(handle);
       document.removeEventListener("keydown", onKeydown, true);
       backdrop.remove();
+      if (restoreFocus === false) return;
       if (previous && previous.isConnected && typeof previous.focus === "function") {
         previous.focus();
       }
@@ -146,11 +154,23 @@ export function openModal({ title, body, actions = [], variant = "" } = {}) {
   });
   document.addEventListener("keydown", onKeydown, true);
   document.body.appendChild(backdrop);
+  openModals.add(handle);
 
   const firstControl = modal.querySelector("button, input, select, a[href]");
   if (firstControl) firstControl.focus();
   else modal.focus();
   return handle;
+}
+
+/* closeAllModals closes every modal still open, through each handle's own
+   close (idempotent, so a view's async close racing this is harmless): the
+   snapshot copy keeps iteration safe while handles deregister themselves.
+   restoreFocus=false is the teardown call (route change, 401): the openers
+   are being replaced, so nothing may be focused back into them. */
+export function closeAllModals({ restoreFocus = true } = {}) {
+  for (const handle of Array.from(openModals)) {
+    handle.close(restoreFocus);
+  }
 }
 
 /* ------------------------------- overlay -------------------------------- */

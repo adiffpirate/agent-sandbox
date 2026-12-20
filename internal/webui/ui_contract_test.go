@@ -86,3 +86,67 @@ func TestDialogKeyboardHardening(t *testing.T) {
 		}
 	}
 }
+
+// Task 8 modal plumbing (plan Task 8): openModal gains a `wide` option (the
+// dialog element rides "modal modal-wide" plus its variant, the CSS pair
+// .modal.modal-wide at ~720px), every open handle is tracked in a module
+// Set, and the handle's close takes restoreFocus (default true keeps every
+// existing caller; false skips the opener restore for teardown paths).
+// closeAllModals({ restoreFocus = true } = {}) closes every tracked handle
+// through the handle's own idempotent close — the sandbox page cleanup uses
+// it on route teardown/401 so a modal opened over a page or panel can never
+// survive into the next screen (security-phase-a finding).
+func TestModalWideTrackingAndCloseAll(t *testing.T) {
+	ui := readWebFile(t, "js/ui.js")
+
+	// The signature carries the wide option.
+	if !strings.Contains(ui, `export function openModal({ title, body, actions = [], variant = "", wide = false } = {}) {`) {
+		t.Errorf("js/ui.js openModal lost the wide option in its signature")
+	}
+	// The dialog class: modal + modal-wide (when wide) + the variant — the
+	// variant stays last so .modal.card-amber / .modal.card-red keep pairing.
+	if !strings.Contains(ui, `el("div", "modal" + (wide ? " modal-wide" : "") + (variant ? " " + variant : ""))`) {
+		t.Errorf("js/ui.js openModal does not build the dialog class as modal + modal-wide + variant")
+	}
+	// The module-level registry of open handles.
+	if !strings.Contains(ui, "const openModals = new Set();") {
+		t.Errorf("js/ui.js has no module-level openModals Set — closeAllModals needs a registry of open handles")
+	}
+
+	modalStart := strings.Index(ui, "export function openModal(")
+	overlayStart := strings.Index(ui, "export function openOverlay(")
+	if modalStart < 0 || overlayStart < 0 || modalStart > overlayStart {
+		t.Fatalf("js/ui.js lost openModal/openOverlay ordering")
+	}
+	modalDy := ui[modalStart:overlayStart]
+	for _, want := range []string{
+		"close(restoreFocus = true) {", // the handle close takes the option
+		"if (closed) return;",          // close stays idempotent (Escape then close(), closeAllModals, …)
+		"openModals.add(handle);",
+		"openModals.delete(handle);",
+		"if (restoreFocus === false) return;",
+	} {
+		if !strings.Contains(modalDy, want) {
+			t.Errorf("js/ui.js openModal lost %q", want)
+		}
+	}
+	// The deregistration rides inside close, before the backdrop leaves the
+	// DOM: a handle must never stay tracked after it is gone.
+	iDelete := strings.Index(modalDy, "openModals.delete(handle);")
+	iRemove := strings.Index(modalDy, "backdrop.remove();")
+	if iDelete < 0 || iRemove < 0 || iDelete > iRemove {
+		t.Errorf("js/ui.js openModal must deregister the handle from openModals BEFORE backdrop.remove() (offsets %d/%d)", iDelete, iRemove)
+	}
+
+	// closeAllModals: exported, option-shaped, and closing every tracked
+	// handle through the handle's own close (each deregisters + detaches
+	// itself; the snapshot copy keeps iteration safe while handles leave).
+	if !strings.Contains(ui, "export function closeAllModals({ restoreFocus = true } = {}) {") {
+		t.Errorf("js/ui.js does not export closeAllModals({ restoreFocus = true } = {})")
+	} else {
+		all := jsSlice(t, ui, "export function closeAllModals({ restoreFocus = true } = {}) {", "\n}")
+		if !strings.Contains(all, "openModals") || !strings.Contains(all, "handle.close(restoreFocus);") {
+			t.Errorf("js/ui.js closeAllModals must close every tracked handle via handle.close(restoreFocus) — found %q", all)
+		}
+	}
+}

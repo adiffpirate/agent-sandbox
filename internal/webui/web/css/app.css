@@ -649,14 +649,14 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-  padding: 18px;
+  padding: 20px;
   box-shadow: var(--shadow-sm);
 }
 .card-title { font-weight: 600; font-size: 15px; }
 /* The checklist dot sits beside the title (not trailing the action buttons,
    where a lone circle reads as a spinner): title and dot on one baseline. */
 .card-title-row { display: flex; align-items: center; gap: 8px; }
-.card-desc { color: var(--muted); font-size: 13px; }
+.card-desc { color: var(--muted); font-size: 13px; line-height: 1.45; }
 
 /* Amber card variant — recoverable caution (Stop). */
 .card-amber {
@@ -707,6 +707,11 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 .btn-outline:hover:not(:disabled) { background: var(--surface-raised); }
 .btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
 .btn-danger-outline:hover:not(:disabled) { background: var(--red-bg); }
+/* Quiet text action (Reset to default and friends): the hierarchy floor —
+   no border, muted ink, same geometry as every .btn so it sits in a row
+   without disturbing it. The pointer acknowledges with ink on a wash. */
+.btn-quiet { color: var(--muted); background: transparent; border-color: transparent; }
+.btn-quiet:hover:not(:disabled) { color: var(--ink); background: var(--bg); }
 a.btn { text-decoration: none; display: inline-block; text-align: center; }
 
 .icon-btn {
@@ -769,13 +774,39 @@ a.chip:hover { border-color: var(--muted); }
   background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-  padding: 22px;
-  max-width: 420px; width: 100%;
+  padding: 24px;
+  max-width: 480px; width: 100%;
+  /* Tall dialogs (the health list, the docker manage rows) scroll inside
+     their frame instead of clipping past a short viewport: the heading and
+     the action row stay reachable. */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   box-shadow: var(--shadow-lg);
 }
-/* Heading rhythm: the dialog title breathes before the body. */
-.modal .card-title { margin: 0 0 12px; }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+/* Heading rhythm: the dialog title breathes before the body and outranks
+   the card titles — a dialog heading is the page's title while it is up. */
+.modal .card-title { margin: 0 0 12px; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+/* The wide confirm measure (Task 8): editors and long lists get room.
+   width: 100% plus the backdrop padding keep it bounded by the viewport. */
+.modal.modal-wide { max-width: 720px; }
+/* Body rhythm: one consistent breath between the body's direct children
+   (notes, fields, rows the view stacks). Children's own margins collapse
+   into it and hidden notes (display: none) cost nothing; the two-class
+   selector outranks the single-class .field/.panel-note/.error-line
+   margins without fighting their values outside modals. */
+.modal-body { min-width: 0; }
+.modal .modal-body > * + * { margin-top: 12px; }
+/* A contiguous hairline list (the health/prereq detail rows) reads as one
+   table: the block rhythm must not open gaps between its rows. */
+.modal .modal-body > .detail-row + .detail-row { margin-top: 0; }
+.modal-actions {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  justify-content: flex-end; margin-top: 16px;
+}
+/* The quiet verb separates from the commit pair (Reset-to-default left,
+   Cancel + Save right). */
+.modal-actions .btn-quiet { margin-right: auto; }
 
 /* ------------------------------- overlay -------------------------------- */
 /* The create wizard's home: a panel over the CURRENT page with a
@@ -947,21 +978,49 @@ a.chip:hover { border-color: var(--muted); }
   box-shadow: var(--shadow-md);
 }
 .panel-title { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
-.panel-note { color: var(--muted); font-size: 13px; }
+.panel-note { color: var(--muted); font-size: 13px; line-height: 1.5; max-width: 68ch; }
 
 /* The instructions modal's read-only fixed part: server-rendered file
    content the operator cannot edit (it carries the injected mapping
-   section). Recessed pre-wrap prose, deliberately NOT monospaced — the
-   --font-mono homes stay the log tail and the revealed password. */
+   section). Recessed pre-wrap PROSE in the UI face — deliberately NOT
+   monospaced (a <pre> UA default): the --font-mono homes stay the log
+   tail and the revealed password. */
 .notice-fixed {
   white-space: pre-wrap; word-break: break-word;
+  font-family: var(--font-ui);
+  font-size: 13.5px; line-height: 1.55;
   background: var(--surface); color: var(--ink);
   border: 1px solid rgba(127, 127, 127, 0.25); border-radius: var(--radius-btn);
-  padding: 12px; font-size: 13px;
-  max-height: 260px; overflow: auto;
+  padding: 14px; margin: 0;
+  max-height: 220px; overflow: auto;
 }
+/* Collapsible notice frame (Task 10 nests pre.notice-fixed inside a
+   details): the summary invites the expansion, the open frame carries the
+   prose; the nested pre sheds its own border/background so the pair reads
+   as one surface. */
+.notice-details {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-btn);
+}
+.notice-details summary {
+  padding: 10px 12px;
+  font-size: 13px; font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+.notice-details[open] summary { border-bottom: 1px solid var(--line); }
+.notice-details .notice-fixed { border: 0; border-radius: 0; background: transparent; }
 .field { display: block; margin: 14px 0; }
-.field-label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
+.field-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+/* Inline checkbox/radio row: control and label share one line (audit m3).
+   The anatomy stays label.field + .field-label — that is what the browser
+   harness's fieldNode matches on — so only this row adds the flex
+   treatment; the label's block margin drops to zero inside it. */
+.field-check { display: flex; align-items: center; gap: 10px; }
+.field-check input { flex: none; margin: 0; }
+.field-check .field-label { margin: 0; }
 input[type="password"], input[type="text"], select {
   font: inherit; width: 100%;
   padding: 10px 12px;
@@ -970,6 +1029,20 @@ input[type="password"], input[type="text"], select {
   transition: border-color var(--dur) var(--ease);
 }
 input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); }
+/* Textarea: the same form rule as the inputs (it had none — the
+   Global-instructions editor rendered as a bare UA box), with the accent
+   focus border and a muted placeholder. */
+textarea {
+  font: inherit; width: 100%;
+  min-height: 112px;
+  padding: 10px 12px;
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius-btn);
+  resize: vertical;
+  transition: border-color var(--dur) var(--ease);
+}
+textarea:focus { border-color: var(--accent); }
+textarea::placeholder { color: var(--muted); }
 /* Subtle hover acknowledgement on form controls (focus ring stays global). */
 input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 .actions { display: flex; gap: 8px; margin-top: 6px; }
@@ -1162,7 +1235,15 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
   border: 1px solid var(--line); border-radius: var(--radius-btn);
   padding: 8px; max-height: 200px; overflow-y: auto;
 }
-.img-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+/* Radio/list rows (restore backups, image pickers): comfortable targets —
+   a wash under the pointer, rounded to the button radius. */
+.img-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 8px; border-radius: var(--radius-btn);
+  font-size: 13px; cursor: pointer;
+  transition: background-color var(--dur) var(--ease);
+}
+.img-row:hover { background: rgba(127, 127, 127, 0.08); }
 .img-name { flex: 1; }
 .img-size { color: var(--muted); font-size: 12px; }
 .wiz-nav {
@@ -1216,15 +1297,15 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 
 /* Management cards: icon tile + title/desc + actions, grouped by intent and
    reusing .card and the amber/red variants. */
-.mgmt { display: flex; flex-direction: column; gap: 12px; }
+.mgmt { display: flex; flex-direction: column; gap: 14px; }
 /* The destructive trio, pulled apart from the everyday cards so a reset or a
    delete is never an accident: real space, a hairline, then the amber/red. */
 .mgmt-danger {
-  margin-top: 32px;
+  margin-top: 36px;
   padding-top: 28px;
   border-top: 1px solid var(--line);
 }
-.mgmt-card { display: flex; align-items: center; gap: 14px; padding: 16px 18px; }
+.mgmt-card { display: flex; align-items: center; gap: 16px; padding: 18px 20px; }
 .mgmt-card .icon-tile { width: 40px; height: 40px; border-radius: 12px; }
 /* Revealed password value: mono, and it only exists in an explicitly revealed
    card (views re-render it back to dots; never cached in state). */
@@ -1318,16 +1399,21 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 .card-problem { color: var(--danger); font-size: 13px; margin: 2px 0 0; }
 /* Details modal rows: name, honest state word, and the help sentence for
    everything not ready. */
+/* Service/prereq rows (audit m12): the row's subject stays ink, a NEUTRAL
+   state (exited, created…) reads muted — a fact, not an alarm — running
+   takes the green token, and --danger is reserved for .is-bad. Muted on
+   both ramps clears the dark-theme maroon mud without new tokens. */
 .detail-row {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px;
-  padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px;
+  padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px;
+  line-height: 1.45;
 }
 .detail-row:last-of-type { border-bottom: 0; }
-.detail-name { font-weight: 600; }
-.detail-state { font-size: 12px; font-weight: 600; }
+.detail-name { font-weight: 600; color: var(--ink); }
+.detail-state { font-size: 12px; font-weight: 600; color: var(--muted); }
 .detail-state.is-ok { color: var(--status-live); }
 .detail-state.is-bad { color: var(--danger); }
-.detail-help { flex: 1 1 100%; color: var(--muted); font-size: 12px; }
+.detail-help { flex: 1 1 100%; color: var(--muted); font-size: 12px; line-height: 1.45; }
 /* The Rebuild dialog's advanced pins section (pins are edited only here). */
 .advanced { margin-top: 10px; }
 .advanced summary { font-size: 13px; color: var(--muted); cursor: pointer; }

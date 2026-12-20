@@ -237,3 +237,211 @@ func TestSandboxCSSPolish(t *testing.T) {
 		t.Errorf(".logs-tail lost its max-height — the tail block scrolls internally")
 	}
 }
+
+// TestDesignSystemFoundationCSS pins the Task 8 design-system foundations:
+// the textarea primitive (the Global-instructions editor must stop rendering
+// as a bare UA box), the button-hierarchy floor (.btn-quiet), the modal
+// sizing rhythm (480px confirm / 720px wide, 24px pad, 18px heading,
+// wrapping action row with the quiet verb pushed left, one consistent
+// breath between body children), the inline checkbox/radio row (.field-check
+// keeps the label.field + .field-label anatomy the browser harness queries),
+// the readable notice prose (.notice-fixed in the UI font, collapsible
+// .notice-details), the service-row contrast set (audit m12: a muted neutral
+// state, green for running, --danger ONLY for .is-bad — no muddy maroon on
+// dark), and the card/field/note rhythm. Every rule stays on the existing
+// token ramp: no new color tokens, no raw hex in any new/changed block.
+func TestDesignSystemFoundationCSS(t *testing.T) {
+	css := mustReadCSS(t)
+
+	// Textarea primitive: the same form rule as the text inputs.
+	ta := cssBlock(t, css, "textarea {")
+	for _, want := range []string{
+		"font: inherit",
+		"width: 100%",
+		"background: var(--surface)",
+		"color: var(--ink)",
+		"border: 1px solid var(--line)",
+		"border-radius: var(--radius-btn)",
+		"resize: vertical",
+	} {
+		if !strings.Contains(ta, want) {
+			t.Errorf("textarea lost %q — the instructions editor must match the input form rule", want)
+		}
+	}
+	if px := cssPx(t, cssToken(t, ta, "min-height")); px < 96 {
+		t.Errorf("textarea min-height = %vpx, want >= 96 — the editor needs real room", px)
+	}
+	taFocus := cssBlock(t, css, "textarea:focus {")
+	if !strings.Contains(taFocus, "border-color: var(--accent)") {
+		t.Errorf("textarea:focus does not paint the accent border — keyboard focus on the editor must stay visible")
+	}
+	taPh := cssBlock(t, css, "textarea::placeholder {")
+	if !strings.Contains(taPh, "var(--muted)") {
+		t.Errorf("textarea::placeholder does not use the muted token")
+	}
+
+	// Button hierarchy floor: a borderless quiet text action under outline
+	// and primary (Reset-to-default and friends).
+	quiet := cssBlock(t, css, ".btn-quiet {")
+	if !strings.Contains(quiet, "color: var(--muted)") {
+		t.Errorf(".btn-quiet does not use the muted ink — a quiet action must sit below outline weight")
+	}
+	if !strings.Contains(quiet, "background: transparent") {
+		t.Errorf(".btn-quiet is not transparent — it must not read as a filled or outlined control")
+	}
+	quietHover := cssBlock(t, css, ".btn-quiet:hover")
+	if !strings.Contains(quietHover, "color: var(--ink)") {
+		t.Errorf(".btn-quiet:hover does not acknowledge the pointer with ink")
+	}
+
+	// Modal sizing rhythm.
+	modal := cssBlock(t, css, ".modal {")
+	if px := cssPx(t, cssToken(t, modal, "max-width")); px != 480 {
+		t.Errorf(".modal max-width = %vpx, want 480 — the confirm dialog measure", px)
+	}
+	if px := cssPx(t, cssToken(t, modal, "padding")); px != 24 {
+		t.Errorf(".modal padding = %vpx, want 24 — the dialog frame breathes", px)
+	}
+	head := cssBlock(t, css, ".modal .card-title {")
+	if px := cssPx(t, cssToken(t, head, "font-size")); px < 17 {
+		t.Errorf(".modal .card-title font-size = %vpx, want >= 17 — a dialog heading outranks card titles", px)
+	}
+	wide := cssBlock(t, css, ".modal.modal-wide {")
+	if px := cssPx(t, cssToken(t, wide, "max-width")); px != 720 {
+		t.Errorf(".modal.modal-wide max-width = %vpx, want 720 — the wide confirm measure", px)
+	}
+	actions := cssBlock(t, css, ".modal-actions {")
+	if !strings.Contains(actions, "flex-wrap: wrap") {
+		t.Errorf(".modal-actions does not wrap — a three-verb row must survive narrow dialogs")
+	}
+	if gap := cssToken(t, actions, "gap"); gap != "10px" {
+		t.Errorf(".modal-actions gap = %q, want 10px", gap)
+	}
+	quietPush := cssBlock(t, css, ".modal-actions .btn-quiet {")
+	if !strings.Contains(quietPush, "margin-right: auto") {
+		t.Errorf(".modal-actions .btn-quiet is not pushed left (margin-right: auto) — the quiet verb separates from the commit pair")
+	}
+	bodyRule := cssBlock(t, css, ".modal .modal-body > * + * {")
+	if !strings.Contains(bodyRule, "margin-top: 12px") {
+		t.Errorf(".modal .modal-body > * + * lost its 12px rhythm — stacked notes/fields need one consistent breath")
+	}
+
+	// Inline checkbox/radio row: control and label on one line, the
+	// label.field + .field-label anatomy intact for the browser harness.
+	fc := cssBlock(t, css, ".field-check {")
+	for _, want := range []string{"display: flex", "align-items: center", "gap: 10px"} {
+		if !strings.Contains(fc, want) {
+			t.Errorf(".field-check lost %q — the checkbox and its label must sit on one line", want)
+		}
+	}
+	fcInput := cssBlock(t, css, ".field-check input {")
+	if !strings.Contains(fcInput, "flex: none") {
+		t.Errorf(".field-check input is not flex:none — the control must keep its size in the row")
+	}
+	fcLabel := cssBlock(t, css, ".field-check .field-label {")
+	if !strings.Contains(fcLabel, "margin: 0") {
+		t.Errorf(".field-check .field-label keeps its block margin — the inline row needs margin: 0")
+	}
+
+	// Readable notice prose: UI font (never a mono wall), bounded scroll.
+	notice := cssBlock(t, css, ".notice-fixed {")
+	if !strings.Contains(notice, "font-family: var(--font-ui)") {
+		t.Errorf(".notice-fixed does not set font-family: var(--font-ui) — the fixed notice is prose, not code")
+	}
+	if strings.Contains(notice, "--font-mono") {
+		t.Errorf(".notice-fixed rides the mono stack — the read-only notice must read as prose")
+	}
+	if px := cssPx(t, cssToken(t, notice, "font-size")); px < 13 {
+		t.Errorf(".notice-fixed font-size = %vpx, want >= 13", px)
+	}
+	if !strings.Contains(notice, "line-height") {
+		t.Errorf(".notice-fixed lost its line-height — prose needs leading")
+	}
+	details := cssBlock(t, css, ".notice-details {")
+	if !strings.Contains(details, "border") {
+		t.Errorf(".notice-details is unbordered — the collapsible notice needs a frame")
+	}
+	summary := cssBlock(t, css, ".notice-details summary {")
+	if !strings.Contains(summary, "cursor: pointer") {
+		t.Errorf(".notice-details summary lost its pointer affordance")
+	}
+
+	// Service-row contrast (audit m12): neutral states read muted, running
+	// reads the green token, --danger ONLY for .is-bad; the name stays ink.
+	state := cssBlock(t, css, ".detail-state {")
+	if !strings.Contains(state, "color: var(--muted)") {
+		t.Errorf(".detail-state does not use the muted token for neutral states — exited/created must not read as danger")
+	}
+	if !strings.Contains(cssBlock(t, css, ".detail-state.is-ok {"), "var(--status-live)") {
+		t.Errorf(".detail-state.is-ok does not use var(--status-live)")
+	}
+	if !strings.Contains(cssBlock(t, css, ".detail-state.is-bad {"), "var(--danger)") {
+		t.Errorf(".detail-state.is-bad does not use var(--danger)")
+	}
+	if !strings.Contains(cssBlock(t, css, ".detail-name {"), "color: var(--ink)") {
+		t.Errorf(".detail-name does not pin the ink token — the row's subject must stay the strongest type")
+	}
+	if !strings.Contains(cssBlock(t, css, ".detail-help {"), "var(--muted)") {
+		t.Errorf(".detail-help does not use the muted token")
+	}
+
+	// Card/field/note rhythm.
+	if px := cssPx(t, cssToken(t, cssBlock(t, css, ".card {"), "padding")); px != 20 {
+		t.Errorf(".card padding = %vpx, want 20 — the card frame breathes", px)
+	}
+	if gap := cssToken(t, cssBlock(t, css, ".mgmt {"), "gap"); gap != "14px" {
+		t.Errorf(".mgmt gap = %q, want 14px", gap)
+	}
+	mgmtCard := cssBlock(t, css, ".mgmt-card {")
+	if !strings.Contains(mgmtCard, "gap: 16px") {
+		t.Errorf(".mgmt-card gap = missing 16px — icon/text/actions need room")
+	}
+	if !strings.Contains(mgmtCard, "padding: 18px 20px") {
+		t.Errorf(".mgmt-card lost its 18px 20px padding")
+	}
+	if !strings.Contains(cssBlock(t, css, ".field-label {"), "font-weight: 600") {
+		t.Errorf(".field-label is not 600 — field labels carry the form's hierarchy")
+	}
+	note := cssBlock(t, css, ".panel-note {")
+	if lh := cssToken(t, note, "line-height"); lh != "1.5" {
+		t.Errorf(".panel-note line-height = %q, want 1.5", lh)
+	}
+	if measure := cssToken(t, note, "max-width"); measure != "68ch" {
+		t.Errorf(".panel-note max-width = %q, want 68ch — the note measure keeps prose readable", measure)
+	}
+	imgRow := cssBlock(t, css, ".img-row {")
+	if !strings.Contains(imgRow, "padding") {
+		t.Errorf(".img-row lost its padding — radio rows need comfortable targets")
+	}
+
+	// No raw hex anywhere in the new/changed blocks: the token ramp is the
+	// only palette (rgba tints are the allowed chrome).
+	for name, block := range map[string]string{
+		"textarea":                    ta,
+		".btn-quiet":                  quiet,
+		".modal":                      modal,
+		".modal .card-title":          head,
+		".modal.modal-wide":           wide,
+		".modal-actions":              actions,
+		".modal .modal-body > * + *":  bodyRule,
+		".field-check":                fc,
+		".field-check input":          fcInput,
+		".field-check .field-label":   fcLabel,
+		".notice-fixed":               notice,
+		".notice-details":             details,
+		".notice-details summary":     summary,
+		".detail-state":               state,
+		".detail-name":                cssBlock(t, css, ".detail-name {"),
+		".detail-help":                cssBlock(t, css, ".detail-help {"),
+		".card":                       cssBlock(t, css, ".card {"),
+		".mgmt":                       cssBlock(t, css, ".mgmt {"),
+		".mgmt-card":                  mgmtCard,
+		".field-label":                cssBlock(t, css, ".field-label {"),
+		".panel-note":                 note,
+		".img-row":                    imgRow,
+	} {
+		if strings.Contains(block, "#") {
+			t.Errorf("%s uses a raw hex color — the Task 8 foundations stay on the token ramp", name)
+		}
+	}
+}
