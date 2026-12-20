@@ -671,6 +671,15 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 }
 .assistant-state-card .assistant-state-reason { color: var(--muted); margin-bottom: 16px; }
 .assistant-state-card .btn { display: inline-flex; }
+/* Interim MIN-1/D-4: the stopped card's two doors (Start primary + Back
+   outline) ride ONE centered row that wraps as a unit on a phone — the
+   mgmt-card action-group rule in card form. Tokens only, no new colors. */
+.assistant-state-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 /* While the drawer is open it covers the dock anyway (sidebar 50 > dock
    46) — hide it so nothing peeks out from under the drawer edge and no
    tap can reach it through the backdrop. */

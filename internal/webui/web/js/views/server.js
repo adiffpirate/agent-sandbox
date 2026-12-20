@@ -496,7 +496,11 @@ export function renderServer(ctx) {
       dot: doneDot(!!goldenState.present),
       word: goldenState.present ? "Ready" : "Not built",
       extra,
-      actions: [actionButton("Rebuild", () => rebuildDialog(), serverJobRunning())],
+      // Interim D-1: the card's door is labelled by the fact it acts on —
+      // "Build" while no image exists (the first-build door the reviewers
+      // saw mislabelled "Rebuild" beside "Not built"), "Rebuild" once one
+      // does. The click semantics are identical: the same rebuildDialog().
+      actions: [actionButton(goldenState.present ? "Rebuild" : "Build", () => rebuildDialog(), serverJobRunning())],
     }).card;
   }
 

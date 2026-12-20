@@ -252,9 +252,16 @@ export function createSandboxModals(page) {
     });
     ctxField.appendChild(ctxInput);
     const ctxHelp = el("p", "panel-note", "The model's context window, in tokens.");
+    // Interim MIN-4: the wizard's blank-means-detect meaning mirrored as
+    // ADJACENT copy — the wizard's own clauses ("detect it from the model
+    // server", "256000 is used when detection fails") verbatim, reframed for
+    // this modal's true contract: an existing box always carries a resolved
+    // positive number (the blank refusal above), so blank never applies HERE.
+    const ctxMirror = el("p", "panel-note",
+      "A new sandbox can leave this blank to detect it from the model server; 256000 is used when detection fails. This box keeps the resolved number, so it must stay positive.");
     handle = openModal({
       title: "Assistant",
-      body: [note, restartNote, bodyBox, ctxField, ctxHelp, line],
+      body: [note, restartNote, bodyBox, ctxField, ctxHelp, ctxMirror, line],
       actions: [cancel, save],
     });
     assistantRedraw = redraw;
@@ -726,13 +733,21 @@ export function createSandboxModals(page) {
     syncNote();
   }
 
-  /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ---------- */
+  /* ---- Card 7: Stop (amber confirm, digest one-liner verbatim) ----------
+     Interim D-3 (ruled by measurement): the amber outline door and the
+     amber paper's commit wear ONE treatment — the door's own — because
+     --amber-outline clears WCAG AA on BOTH fixed-light papers in every ramp
+     (4.62:1 amber paper, 4.59:1 red paper; pinned in color_contract_test,
+     TestAmberOutlineClearsBothFixedPapers). The recoverable caution commits
+     in its own family; the destructive commits keep the danger outline and
+     the affirmative SAVE commits keep the cobalt fill (the amended M3 ramp
+     is pinned in task10_polish_test's TestModalVerbWeights). */
   function stop() {
     const line = errorLine();
     let handle = null;
     const cancel = button("Cancel", "btn-outline");
     cancel.addEventListener("click", () => handle.close());
-    const act = button("Stop", "btn-primary");
+    const act = button("Stop", "btn-outline");
     act.addEventListener("click", () => page.runAction(act, "/stop", {}, handle, line));
     handle = openModal({
       title: "Stop sandbox",
@@ -778,7 +793,10 @@ export function createSandboxModals(page) {
 
   /* ---- Card 8b: Restore a backup ----------------------------------------
      The spec's promise: home backups are "restorable from the sandbox
-     page". ACTUAL route semantics (internal/api restoreHome +
+     page". Interim MIN-2/D-2: the verb REPLACES the assistant's home, so
+     the modal wears the destructive family's treatment (red paper,
+     danger-outline commit, neutral Cancel) like Reset/Delete do.
+     ACTUAL route semantics (internal/api restoreHome +
      orchestrator.RestoreHomeInto, read before writing this copy): the
      sandbox must be STOPPED — a live one gets 409 "Stop the sandbox before
      restoring." — and the job boots a TEMPORARY agent-less VM, copies the
@@ -799,9 +817,15 @@ export function createSandboxModals(page) {
     stopNote.hidden = !page.isRunning();
     const bodyBox = el("div");
 
-    const cancel = button("Cancel", "btn-outline");
+    const cancel = button("Cancel", "btn-outline btn-cancel-neutral");
     cancel.addEventListener("click", () => handle.close());
-    const act = button("Restore", "btn-primary");
+    // Interim MIN-2/D-2: restoring REPLACES the assistant's home, so the
+    // commit joins the destructive family instead of the safe cobalt fill:
+    // the red paper (the Reset/Delete dialogs' own paper — a danger-outline
+    // commit on a theme-flipped surface measured 2.54:1 in dark, unreadable)
+    // with the danger-outline commit and the M-5 neutral Cancel. The body
+    // copy stays verbatim; the door on the Reset card stays a quiet outline.
+    const act = button("Restore", "btn-danger-outline");
     act.disabled = true; // nothing chosen yet (and never while live)
     act.addEventListener("click", () =>
       page.runAction(act, "/restore-home", { file: draft.file }, handle, line));
@@ -848,6 +872,7 @@ export function createSandboxModals(page) {
 
     handle = openModal({
       title: "Restore a backup",
+      variant: "card-red",
       body: [whatNote, stopNote, bodyBox, line],
       actions: [cancel, act],
     });

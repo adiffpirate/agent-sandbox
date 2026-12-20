@@ -586,10 +586,13 @@ export function renderWizard(ctx, root, hooks = {}) {
     const next = el("button", "btn btn-primary", step === 4 ? "Create sandbox" : "Next");
     next.type = "button";
     next.addEventListener("click", () => tryAdvance());
-    // Final-review m2: the create gate's other half — with no system image
-    // the wizard never offers a Create the server would refuse (the step-5
-    // notice above the footer says why, with the link to the fix).
-    if (step === 4 && goldenMissing()) {
+    // Final-review m2 + interim MIN-3: the create gate blocks the WALK, not
+    // only the final CTA — while the no-system-image notice shows, the footer
+    // verb is disabled on EVERY step (step 1's notice carries the System
+    // Settings link, the way forward; step 5 keeps its own notice above the
+    // same disabled verb). With an image the wizard walks as before, and an
+    // unreadable state never blocks (goldenMissing reads present === false).
+    if (goldenMissing()) {
       next.disabled = true;
       next.title = "This server has no system image yet \u2014 build one in System Settings first.";
     }

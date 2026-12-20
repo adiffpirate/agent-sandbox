@@ -493,6 +493,34 @@ func TestPaperFocusRingClearsContrast(t *testing.T) {
 	}
 }
 
+// TestAmberOutlineClearsBothFixedPapers pins interim D-3's measurement: the
+// amber outline family (the Stop door on the amber card AND the Stop modal's
+// commit, which wears the door's own treatment) must clear the 4.5:1 WCAG AA
+// floor on BOTH fixed-light papers — the amber paper it reads on and the red
+// paper beside it — in EVERY theme ramp. The paper family is defined once in
+// :root and never re-themed (pinned above), so this resolves the outline ink
+// and both papers through each ramp the way CSS cascades them and demands the
+// floor everywhere; the ratio is the decision the interim round ruled on
+// (4.62:1 on the amber paper, 4.59:1 on the red paper at the hexes this round
+// measured). Breaking either pair — or re-themeing the paper family — fails
+// here instead of in a dark screenshot.
+func TestAmberOutlineClearsBothFixedPapers(t *testing.T) {
+	css := mustReadCSS(t)
+	root := cssBlock(t, css, ":root {")
+	ramps := themeRamps(t)
+	const rootName = "light (default :root)"
+	for rampName := range ramps {
+		ink := resolveRampVar(t, ramps, rootName, rampName, cssProp(t, cssBlock(t, css, ".card-amber .btn-outline {"), "color"))
+		for _, paperTok := range []string{"--amber-bg", "--red-bg"} {
+			paper := resolveRampVar(t, ramps, rootName, rampName, cssToken(t, root, paperTok))
+			ratio := contrastRatio(t, ink, paper)
+			if ratio < 4.5 {
+				t.Errorf("%s ramp: amber outline %s on the %s paper (%s) = %.2f:1, below the 4.5:1 WCAG AA floor — the amber outline door and the Stop commit that wears it must stay AA on every fixed-light paper (interim D-3)", rampName, ink, paperTok, paper, ratio)
+			}
+		}
+	}
+}
+
 // TestReducedMotionBlockDisablesMotion pins §1.8's motion contract: the
 // stylesheet must carry a prefers-reduced-motion block that turns OFF
 // transitions, animations, and smooth scrolling. The shell adds drawer

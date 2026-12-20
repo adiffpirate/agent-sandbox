@@ -545,6 +545,9 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 		".dash-name":           cssBlock(t, css, ".dash-name {"),
 		".sb-head":             cssBlock(t, css, ".sb-head {"),
 		".sb-name":             cssBlock(t, css, ".sb-name {"),
+		// Interim MIN-1: the stopped state card's door row (layout-only rule
+		// — the sweep covers every new block, hex or not).
+		".assistant-state-actions": cssBlock(t, css, ".assistant-state-actions {"),
 	} {
 		if strings.Contains(block, "#") {
 			t.Errorf("%s uses a raw hex color — the Task 3.5 polish rules stay on the token ramp (no new color tokens)", name)

@@ -239,9 +239,12 @@ func TestInstructionsModalRedesign(t *testing.T) {
 	}
 }
 
-// TestModalVerbWeights pins M3/m3: affirmative commits are the filled
-// primary, Cancel stays outline, destructive confirms keep the danger
-// outline, the draft-clearing verb stays quiet, and the ports LAN checkbox
+// TestModalVerbWeights pins M3/m3 AS AMENDED by the interim round (D-2/D-3):
+// affirmative SAVE commits are the filled primary; the STOP commit rides its
+// amber paper's outline (matching its door — the measurement + contrast pin
+// live in color_contract_test); destructive confirms (Reset/Delete/Restore)
+// keep the danger outline; Cancel stays outline (neutral inside a red card);
+// the draft-clearing verb stays quiet, and the ports LAN checkbox
 // row goes inline (.field-check) WITHOUT losing the label.field +
 // .field-label anatomy the browser harness queries. Also pins the Delete
 // folder question verbatim — the README known-gap: the most dangerous copy
@@ -250,12 +253,16 @@ func TestModalVerbWeights(t *testing.T) {
 	mod := readWebFile(t, "js/views/sandboxmodals.js")
 
 	// Five Save commits (Internet, Assistant, Add-ons, Ports,
-	// Instructions) + Set + Restore + Stop, all filled.
+	// Instructions) + Set, all filled; the amended interim ramp (D-2/D-3):
+	// the STOP commit rides its amber paper's outline (the door's own
+	// treatment — the amber outline clears AA on both fixed papers, pinned in
+	// color_contract_test), and the RESTORE commit — it replaces the
+	// assistant's home — joins the destructive family's danger outline.
 	for label, count := range map[string]int{
 		`button("Save", "btn-primary")`:           5,
 		`button("Set", "btn-primary")`:            1,
-		`button("Restore", "btn-primary")`:        1,
-		`button("Stop", "btn-primary")`:           1,
+		`button("Stop", "btn-outline")`:           1,
+		`button("Restore", "btn-danger-outline")`: 1,
 		`button("Reset", "btn-danger-outline")`:   1,
 		`button("Delete", "btn-danger-outline")`:  1,
 		`button("Reset to default", "btn-quiet")`: 1,
@@ -267,16 +274,17 @@ func TestModalVerbWeights(t *testing.T) {
 	// Cancel is outline everywhere (never primary, never quiet) — EXACT
 	// census (review M-3: the old n<9 tolerated one Cancel regressing to
 	// btn-primary/btn-quiet and the mutation passed every test). Ten
-	// Cancels: 8 plain outline + the 2 danger-card ones carrying the
-	// neutral override (M-5).
+	// Cancels: 7 plain outline + the 3 danger-card ones carrying the
+	// neutral override (M-5; interim D-2 moved Restore's Cancel onto it —
+	// inside a red card only the commit verb wears red).
 	if n := strings.Count(mod, `button("Cancel"`); n != 10 {
 		t.Errorf("sandboxmodals.js has %d x button(\"Cancel\", …), want exactly 10 — the Cancel census is a contract (M-3)", n)
 	}
-	if n := strings.Count(mod, `button("Cancel", "btn-outline")`); n != 8 {
-		t.Errorf("sandboxmodals.js has %d x plain Cancel(btn-outline), want exactly 8 — the other two are the danger-card Cancels (M-3/M-5)", n)
+	if n := strings.Count(mod, `button("Cancel", "btn-outline")`); n != 7 {
+		t.Errorf("sandboxmodals.js has %d x plain Cancel(btn-outline), want exactly 7 — the other three are the danger-card Cancels (M-3/M-5/D-2)", n)
 	}
-	if n := strings.Count(mod, `button("Cancel", "btn-outline btn-cancel-neutral")`); n != 2 {
-		t.Errorf("sandboxmodals.js has %d x danger-card Cancel(btn-outline btn-cancel-neutral), want exactly 2 (Reset + Delete) — inside a red card only the commit verb is red (M-5)", n)
+	if n := strings.Count(mod, `button("Cancel", "btn-outline btn-cancel-neutral")`); n != 3 {
+		t.Errorf("sandboxmodals.js has %d x danger-card Cancel(btn-outline btn-cancel-neutral), want exactly 3 (Reset + Delete + Restore) — inside a red card only the commit verb is red (M-5/D-2)", n)
 	}
 	// No Cancel may regress to a commit weight (review M-3).
 	for _, banned := range []string{
@@ -287,16 +295,19 @@ func TestModalVerbWeights(t *testing.T) {
 			t.Errorf("sandboxmodals.js still has %s — Cancel stays the outline escape verb (M-3)", banned)
 		}
 	}
-	// No commit verb may regress to outline: every remaining btn-outline
-	// button is Cancel/Generate/auxiliary, never Save/Set/Restore/Stop.
+	// No commit verb may regress to a PLAIN outline: every remaining
+	// btn-outline button is Cancel/Generate/auxiliary, never Save/Set/
+	// Restore/Stop (Stop's own outline is the AMBER paper's, via
+	// .card-amber .btn-outline — the census above demands it).
 	for _, banned := range []string{
 		`button("Save", "btn-outline")`,
 		`button("Set", "btn-outline")`,
 		`button("Restore", "btn-outline")`,
-		`button("Stop", "btn-outline")`,
+		`button("Stop", "btn-primary")`,
+		`button("Restore", "btn-primary")`,
 	} {
 		if strings.Contains(mod, banned) {
-			t.Errorf("sandboxmodals.js still has %s — the commit verb must be filled (M3)", banned)
+			t.Errorf("sandboxmodals.js still has %s — the commit verbs follow the amended ramp (M3 + interim D-2/D-3)", banned)
 		}
 	}
 

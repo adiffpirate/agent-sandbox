@@ -399,6 +399,18 @@ func galleryWizardWalk(tab *browserTab, sl wizardSlugs, withError bool) {
 	tab.clickText("button", "New sandbox", p)
 	tab.wantText("Step 1 of 5 — Name", sl.step1)
 	tab.settle(1200 * time.Millisecond)
+	// Interim MIN-3: the gallery fixture seeds no golden, so the create gate
+	// shows and the footer verb is DISABLED on every step — the gate blocks
+	// the walk, not only the final CTA, and the notice's System Settings link
+	// is the way forward. The walk therefore stops at step 1 (the shot records
+	// the gate + the disabled Next); with a seeded golden the walk runs as
+	// before and the step shots return.
+	if got := tab.jsStr(`(function(){var g=document.querySelector('.overlay-sheet .wiz-gate');var b=matchEl(Array.from(document.querySelectorAll('.overlay-sheet .wiz-nav button')),'Next',false);return (g?'GATE':'NOGATE')+'|'+(b?String(b.disabled):'NONEXT');})()`); got == "GATE|true" {
+		tab.shot(sl.step1)
+		tab.pressKey(kb.Escape)
+		tab.waitExpr(`all('.overlay-backdrop').length===0`, sl.step1+"-closed", 10*time.Second)
+		return
+	}
 	tab.shot(sl.step1)
 	if withError {
 		// The honest name refusal: the slug rules refuse inline, no dialog.
@@ -505,7 +517,9 @@ func galleryRunServerModals(tab *browserTab, prefix, theme string) {
 		{"Household passphrase", "Change", "Cancel", prefix + "-modal-passphrase" + theme, func(tab *browserTab) {
 			tab.t.Logf("passphrase modal actions: %s", tab.jsStr(`Array.from(document.querySelectorAll('.modal .modal-actions button')).map(function(b){return norm(b.textContent);}).join('|')`))
 		}},
-		{"System image", "Rebuild", "Cancel", prefix + "-modal-rebuild" + theme, nil},
+		// Interim D-1: the gallery fixture seeds no golden, so the card's
+		// door says "Build" (the seeded regime's "Rebuild" pin lives in (e)).
+		{"System image", "Build", "Cancel", prefix + "-modal-rebuild" + theme, nil},
 	}
 	for _, s := range specs {
 		tab.cardAction(s.card, s.verb, s.slug+"-open")

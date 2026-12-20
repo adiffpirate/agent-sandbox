@@ -16,7 +16,10 @@
      interaction is URL/navigation only (air-gap rule).
    - Honest non-iframe states: a sandbox that is missing, stopped, or has
      no agent web port yet gets a centered Homebase card with the reason
-     and a way back — never a broken iframe.
+     and a way back — never a broken iframe. The STOPPED card additionally
+     carries the shared Start door (interim MIN-1/D-4: the card names
+     "Start it to open the assistant", so it offers it — the page header's
+     handler shape, paired with the Back link).
    - The floating dock (Task 5): the Homebase pill — the only door to
      navigation while the topbar is hidden — plus, when this route's sandbox
      resolves, the gear that opens the FULL sandbox settings panel over the
@@ -34,7 +37,10 @@
      disappears or stops swaps in the matching card. An open settings panel
      is left alone by classification changes (the dock/stage re-render
      behind it); it closes only when its sandbox becomes MISSING, and then
-     BEFORE the re-render, with no focus restore. No polling here.
+     BEFORE the re-render, with no focus restore. No polling here — the ONE
+     exception is the stopped card's Start door (interim MIN-1): the job it
+     starts is followed over api.js's jobEventSource to its terminal frame so
+     the card converges (started → frame; failed → re-armed door).
 
    Cleanup contract (plan decision 2): renderAssistant is SYNC and returns
    its cleanup directly; the router runs it before the next view. Cleanup
@@ -49,7 +55,8 @@
    back link.
 */
 
-import { el, clear, svgIcon } from "/js/ui.js";
+import { el, clear, svgIcon, toast } from "/js/ui.js";
+import { getState, startJob, jobEventSource, ApiError } from "/js/api.js";
 import { openSandboxSettingsPanel } from "/js/views/sandboxpanel.js";
 import { closeDrawer, toggleDrawer } from "/js/shell.js";
 
@@ -90,6 +97,7 @@ export function renderAssistant(ctx, params) {
   let gear = null; // the settings gear (null when the sandbox is missing)
   let panel = null; // the open sandbox settings panel handle (or null)
   let onLoad = null; // the frame's load listener (removed on teardown)
+  const sources = []; // live job streams the Start door follows (interim MIN-1)
 
   function resolveSandbox() {
     const list = (ctx.state && ctx.state.sandboxes) || [];
@@ -111,6 +119,78 @@ export function renderAssistant(ctx, params) {
 
   function currentKind() {
     return kindFor(resolveSandbox());
+  }
+
+  // The live job this sandbox owns, if any (interim MIN-1): the state card's
+  // Start door reads the same gate the page header does — a job in flight
+  // means the server would 409 a second one, so the door stays disabled.
+  function activeJobFor(id) {
+    const jobs = (ctx.state && ctx.state.jobs) || [];
+    for (const j of jobs) {
+      if (j.sandboxId === id) return j;
+    }
+    return null;
+  }
+
+  /* The shared Start door's tail (interim MIN-1/D-4): the stopped page
+     header's handler shape in card form — POST the start job, disable while
+     the request is in flight, the server's own refusal sentence in a toast,
+     then a re-read. This route owns no poller of its own, so the job the
+     door starts is followed over SSE to its terminal frame: started → the
+     classification flips and reconcile swaps the card for the frame; failed
+     → the toast carries the server's sentence and the door re-arms (the
+     card is still stopped). EventSource reconnects on its own and Subscribe
+     replays the latest snapshot, so a dropped stream cannot strand it. */
+  async function startSandbox(button) {
+    button.disabled = true;
+    try {
+      const job = await startJob("/api/sandboxes/" + encodeURIComponent(params.id) + "/start");
+      if (!alive) return;
+      refreshState();
+      followStartJob(job, button);
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Could not reach the server.");
+      refreshState();
+      button.disabled = false; // a refusal (the 409 included) stays retryable
+    }
+  }
+
+  // One re-read of the live state: ctx.setState dispatches "asb:state", the
+  // reconcile below swaps the card the moment the box starts.
+  async function refreshState() {
+    try {
+      const st = await getState();
+      if (!alive) return;
+      ctx.setState(st);
+    } catch {
+      // Unreachable: the door keeps the truth it has; the next interaction
+      // (or the next state dispatch) converges.
+    }
+  }
+
+  function followStartJob(job, button) {
+    const es = jobEventSource(job.id);
+    sources.push(es);
+    es.onmessage = (event) => {
+      if (!alive) return;
+      let snap;
+      try {
+        snap = JSON.parse(event.data);
+      } catch {
+        return; // never act on a frame we cannot read
+      }
+      if (snap.status && snap.status !== "running") {
+        es.close();
+        refreshState();
+        if (snap.status === "error") {
+          toast(snap.error || "The server reported an error while starting this sandbox.");
+          // The box is still stopped: re-arm the door on the node this
+          // click created (a re-render would have rebuilt it disabled
+          // against the job, which is gone by now).
+          if (button.isConnected) button.disabled = false;
+        }
+      }
+    };
   }
 
   /* Stop the framed agent before its node goes: about:blank first kills
@@ -178,7 +258,26 @@ export function renderAssistant(ctx, params) {
     card.appendChild(el("p", "assistant-state-reason", copy.reason));
     const back = el("a", "btn btn-outline", copy.backLabel);
     back.href = copy.backHref;
-    card.appendChild(back);
+    if (state === "stopped") {
+      // Interim MIN-1/D-4: the card NAMES "Start it to open the assistant",
+      // so it now carries the shared Start door (the stopped page header's
+      // verb: same handler shape — POST the start job, disabled in flight,
+      // the refusal in a toast, a re-read that converges) paired with the
+      // Back link in one centered row. The reason sentence stays verbatim;
+      // the missing/noport cards keep their single way back (nothing to
+      // start there).
+      const row = el("div", "assistant-state-actions");
+      const start = el("button", "btn btn-primary", "Start");
+      start.type = "button";
+      start.disabled = !!activeJobFor(params.id);
+      start.title = "Starts the sandbox.";
+      start.addEventListener("click", () => startSandbox(start));
+      row.appendChild(start);
+      row.appendChild(back);
+      card.appendChild(row);
+    } else {
+      card.appendChild(back);
+    }
     box.appendChild(card);
     stage.appendChild(box);
     return stage;
@@ -286,6 +385,11 @@ export function renderAssistant(ctx, params) {
   function renderAll() {
     clear(view);
     stopFrame(); // a re-render never leaves a stale frame's streams behind
+    // A re-render rebuilds every door from the live state, so the previous
+    // render's job followers die here (the new card recomputes its own
+    // disabled gate from ctx.state.jobs — the dashboard's one-render rule).
+    for (const es of sources) es.close();
+    sources.length = 0;
     kind = currentKind();
     // Tab order follows DOM order, and the dock must precede the frame:
     // a focused iframe traps Tab inside its own document, so anything
@@ -335,6 +439,9 @@ export function renderAssistant(ctx, params) {
     // (shell.js moves focus back to the opener on close).
     closeDrawer();
     stopFrame();
+    // The Start door's job followers die with the route (cleanup contract).
+    for (const es of sources) es.close();
+    sources.length = 0;
     if (dock) {
       dock.remove();
       dock = null;

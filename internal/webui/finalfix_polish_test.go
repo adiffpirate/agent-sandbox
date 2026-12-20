@@ -63,12 +63,13 @@ func TestFinalReviewM1FirstRunSavePrimary(t *testing.T) {
 	}
 }
 
-// TestFinalReviewM2WizardCreateGate pins the create gate (final-review m2):
-// with no system image the wizard says so AT STEP 1 (blocking notice +
-// System Settings link), the Create verb stays disabled on step 5, and the
-// gate blocks ONLY on a known-absent image (an unreadable state never blocks
-// a create that might succeed). The nav CTAs stay functional — the wizard is
-// still walkable.
+// TestFinalReviewM2WizardCreateGate pins the create gate (final-review m2,
+// as amended by interim MIN-3): with no system image the wizard says so AT
+// STEP 1 (blocking notice + System Settings link), the footer verb stays
+// disabled on EVERY step (the gate blocks the walk, not only the final
+// Create), and the gate blocks ONLY on a known-absent image (an unreadable
+// state never blocks a create that might succeed). The nav CTAs OUTSIDE the
+// wizard stay functional.
 func TestFinalReviewM2WizardCreateGate(t *testing.T) {
 	wiz := readWebFile(t, "js/views/wizard.js")
 
@@ -107,11 +108,15 @@ func TestFinalReviewM2WizardCreateGate(t *testing.T) {
 		t.Errorf("stepAddons does not carry the gate notice next to the Create verb (final-review m2)")
 	}
 
-	// The Create verb itself stays disabled while the image is absent — the
-	// wizard never offers a verb the server would refuse.
+	// The footer verb stays disabled while the image is absent — on EVERY
+	// step (interim MIN-3: the gate blocks the walk, not only the final
+	// CTA), so the wizard never offers a verb the server would refuse.
 	nav := jsSlice(t, wiz, "function renderStep() {", "/* ------------------------------ create")
-	if !strings.Contains(nav, "if (step === 4 && goldenMissing()) {") || !strings.Contains(nav, "next.disabled = true;") {
-		t.Errorf("renderStep does not disable Create while the system image is absent — a live-with-guaranteed-refusal Create is the m2 defect (final-review m2)")
+	if !strings.Contains(nav, "if (goldenMissing()) {") || !strings.Contains(nav, "next.disabled = true;") {
+		t.Errorf("renderStep does not disable the footer verb while the system image is absent — a live-with-guaranteed-refusal walk is the m2/MIN-3 defect (final-review m2 + interim MIN-3)")
+	}
+	if strings.Contains(nav, "step === 4 && goldenMissing()") {
+		t.Errorf("renderStep gates the disable on step === 4 only — interim MIN-3 blocks the WALK at step 1 too, not just the final Create")
 	}
 	// The step title sentence and the one-filled-primary contract survive.
 	if !strings.Contains(wiz, `"Step " + (step + 1) + " of 5 \u2014 " + TITLES[step]`) {

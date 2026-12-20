@@ -246,6 +246,12 @@ func TestFirstRunSetup(t *testing.T) {
 	}
 	// System image card: the honest absent-golden state (nothing was seeded).
 	tab.wantText("No system image yet — a sandbox cannot start until one is built. A build takes 15–25 minutes.", "a-golden-honest")
+	// Interim D-1: while no image exists the card's door says "Build" (the
+	// first-build door); "Rebuild" is for once one does — presence-checked,
+	// NEVER clicked (a build is 15-25 minutes).
+	if ok := tab.js(`(function(){var c=cardByTitle('System image');return matchEl(Array.from(c.querySelectorAll('button')),'Build',false)?'YES':'NO';})()`); ok != "YES" {
+		t.Fatalf("System image card has no Build button while no image exists (interim D-1)")
+	}
 	// The model card's live probe answers against the stub: 2 canned models.
 	tab.wantTextTimeout("Answers · 2 models listed.", "a-model-probe", 30*time.Second)
 	// The checklist dots: system image hollow (not set), passphrase filled.
@@ -1309,6 +1315,10 @@ func TestSandboxPageFlows(t *testing.T) {
 		t.Fatalf("context window after set = %q, want 262144", got)
 	}
 	tab.wantText("The model's context window, in tokens.", "c-context-help")
+	// Interim MIN-4: the wizard's blank-means-detect meaning rides beside the
+	// pinned sentence as adjacent helper copy (reframed for this modal's true
+	// contract — an existing box keeps a resolved positive number).
+	tab.wantText("A new sandbox can leave this blank to detect it from the model server; 256000 is used when detection fails.", "c-context-help-mirror")
 	tab.shot("c16b-assistant-modal")
 	tab.modalClick("Cancel", "c-close-assistant-modal")
 	for goneAt := time.Now().Add(10 * time.Second); ; {
@@ -2026,47 +2036,74 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	}
 	tab.settle(1500 * time.Millisecond) // let the entrance rise/fade finish so the shot isn't mid-fade
 	tab.shot("e05-overlay-open")
-	// m2 (Task 11): the name refusal must touch the FIELD, not only the red
-	// line — the offending input carries .has-error + aria-invalid while the
-	// error is up, and typing a valid name clears the mark AND retires the
-	// red line (M-4 fix round: the two never half-clear). Fill-only: nothing
-	// here is submitted, the wizard is dismissed below.
-	tab.setField("Sandbox name", "Bad Name!!")
-	tab.clickText("button", "Next", "e-overlay-name-refused")
-	tab.wantTextTimeout("Use letters, digits, spaces or hyphens, and a letter or digit at each end.", "e-overlay-name-line", 10*time.Second)
-	const nameFieldExpr = `(function(){var i=document.querySelector('.overlay-sheet input[type="text"]');if(!i)return 'NOINPUT';return (i.classList.contains('has-error')?'err':'clean')+'|'+String(i.getAttribute('aria-invalid'));})()`
-	if got := tab.jsStr(nameFieldExpr); got != "err|true" {
-		tab.shot("FAILED-e-overlay-name-error")
-		t.Fatalf("the refused name did not mark the field (%s), want err|true (m2)", got)
+	if os.Getenv("ASB_GOLDEN_FROM") == "" {
+		// Interim MIN-3: with the gate notice showing, the footer verb is
+		// DISABLED on every step — the gate blocks the WALK, not only the
+		// final CTA — and the notice's System Settings link is the way
+		// forward: it navigates AND dismisses the overlay (the cleanup
+		// contract rides the hashchange). The walk pins below belong to the
+		// seeded regime, where the wizard is walkable.
+		if got := tab.jsStr(`(function(){var b=matchEl(Array.from(document.querySelectorAll('.overlay-sheet .wiz-nav button')),'Next',false);if(!b)return 'NONEXT';return b.disabled?'DISABLED':'ENABLED';})()`); got != "DISABLED" {
+			t.Fatalf("wizard Next under the gate = %s, want DISABLED (interim MIN-3)", got)
+		}
+		tab.js(`(function(){var g=document.querySelector('.overlay-sheet .wiz-gate a');if(!g)return 'NOLINK';g.click();return 'OK';})()`)
+		tab.waitExpr(`location.hash === '#/server'`, "gate link exit", 20*time.Second)
+		if tab.overlayOpen() {
+			t.Fatal("the create overlay survived the gate link's navigation (cleanup contract broken)")
+		}
+	} else {
+		// m2 (Task 11): the name refusal must touch the FIELD, not only the red
+		// line — the offending input carries .has-error + aria-invalid while the
+		// error is up, and typing a valid name clears the mark AND retires the
+		// red line (M-4 fix round: the two never half-clear). Fill-only: nothing
+		// here is submitted, the wizard walks below.
+		tab.setField("Sandbox name", "Bad Name!!")
+		tab.clickText("button", "Next", "e-overlay-name-refused")
+		tab.wantTextTimeout("Use letters, digits, spaces or hyphens, and a letter or digit at each end.", "e-overlay-name-line", 10*time.Second)
+		const nameFieldExpr = `(function(){var i=document.querySelector('.overlay-sheet input[type="text"]');if(!i)return 'NOINPUT';return (i.classList.contains('has-error')?'err':'clean')+'|'+String(i.getAttribute('aria-invalid'));})()`
+		if got := tab.jsStr(nameFieldExpr); got != "err|true" {
+			tab.shot("FAILED-e-overlay-name-error")
+			t.Fatalf("the refused name did not mark the field (%s), want err|true (m2)", got)
+		}
+		tab.shot("e05b-overlay-name-error")
+		tab.setField("Sandbox name", "overlay-probe")
+		if got := tab.jsStr(nameFieldExpr); got != "clean|null" {
+			tab.shot("FAILED-e-overlay-name-cleared")
+			t.Fatalf("typing a valid name did not clear the field error (%s), want clean|null (m2)", got)
+		}
+		// M-4 (Task 11 fix round): the red LINE retires with the mark — a clean
+		// field beside a live error sentence is a mixed signal.
+		const lineExpr = `(function(){var l=document.querySelector('.overlay-sheet .error-line');return l?(l.hidden?'hidden':'shown'):'NOLINE';})()`
+		if got := tab.jsStr(lineExpr); got != "hidden" {
+			tab.shot("FAILED-e-overlay-name-line-stale")
+			t.Fatalf("typing a valid name left the red error line up (%s), want hidden (M-4: mark and line clear together)", got)
+		}
+		// The gate is off with a seeded golden: the walk proceeds (the
+		// seeded regime is where walking is legal).
+		tab.clickText("button", "Cancel", "e-overlay-cancel")
+		if tab.overlayOpen() {
+			t.Fatal("the create overlay did not close on Cancel at step 1")
+		}
+		tab.clickText("button", "New sandbox", "e-overlay-reopen")
+		tab.setField("Sandbox name", "overlay-probe")
+		tab.clickText("button", "Next", "e-overlay-next")
+		tab.wantText("Step 2 of 5 — Pick your assistant", "e-overlay-step2")
 	}
-	tab.shot("e05b-overlay-name-error")
-	tab.setField("Sandbox name", "overlay-probe")
-	if got := tab.jsStr(nameFieldExpr); got != "clean|null" {
-		tab.shot("FAILED-e-overlay-name-cleared")
-		t.Fatalf("typing a valid name did not clear the field error (%s), want clean|null (m2)", got)
-	}
-	// M-4 (Task 11 fix round): the red LINE retires with the mark — a clean
-	// field beside a live error sentence is a mixed signal.
-	const lineExpr = `(function(){var l=document.querySelector('.overlay-sheet .error-line');return l?(l.hidden?'hidden':'shown'):'NOLINE';})()`
-	if got := tab.jsStr(lineExpr); got != "hidden" {
-		tab.shot("FAILED-e-overlay-name-line-stale")
-		t.Fatalf("typing a valid name left the red error line up (%s), want hidden (M-4: mark and line clear together)", got)
-	}
-	tab.clickText("button", "Cancel", "e-overlay-cancel")
+	// The dismiss paths ride BOTH regimes: Cancel (closes the seeded regime's
+	// step-2 overlay, or the gated regime's fresh step-1 one), Escape, and —
+	// the load-bearing cleanup contract — a route change.
+	tab.clickText("button", "New sandbox", "e-overlay-reopen2")
+	tab.clickText("button", "Cancel", "e-overlay-cancel2")
 	if tab.overlayOpen() {
-		t.Fatal("the create overlay did not close on Cancel at step 1")
+		t.Fatal("the create overlay did not close on Cancel")
 	}
-	// Step through without a VM, then dismiss with Escape.
-	tab.clickText("button", "New sandbox", "e-overlay-reopen")
-	tab.setField("Sandbox name", "overlay-probe")
-	tab.clickText("button", "Next", "e-overlay-next")
-	tab.wantText("Step 2 of 5 — Pick your assistant", "e-overlay-step2")
+	tab.clickText("button", "New sandbox", "e-overlay-reopen3")
 	tab.js(`(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return 'OK';})()`)
 	if tab.overlayOpen() {
 		t.Fatal("the create overlay did not close on Escape")
 	}
 	// Cleanup contract: a route change dismisses an open overlay.
-	tab.clickText("button", "New sandbox", "e-overlay-reopen2")
+	tab.clickText("button", "New sandbox", "e-overlay-reopen4")
 	tab.clickText("a", "Sandboxes", "e-overlay-nav-away")
 	tab.wantText("No sandboxes yet.", "e-overlay-back-dashboard")
 	if tab.overlayOpen() {

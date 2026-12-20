@@ -666,6 +666,13 @@ func TestHomebaseAssistant(t *testing.T) {
 	if stoppedBack != "#/s/"+betaID+"|Back to sandbox" {
 		t.Fatalf("stopped assistant back link = %q, want #/s/%s|Back to sandbox", stoppedBack, betaID)
 	}
+	// Interim MIN-1/D-4: the stopped card carries the shared Start door
+	// paired with that Back link — present and ENABLED on this stopped beta
+	// route (no job in flight). NEVER clicked: a start job here would boot a
+	// real VM the fake fixture never meant to run.
+	if got := tab.jsStr(`(function(){var c=document.querySelector('.assistant-state-card');if(!c)return 'NOCARD';var b=matchEl(Array.from(c.querySelectorAll('button')),'Start',false);if(!b)return 'NOSTART';return b.disabled?'DISABLED':'ENABLED';})()`); got != "ENABLED" {
+		t.Fatalf("stopped assistant card Start door = %q, want ENABLED (interim MIN-1; never click it)", got)
+	}
 	// m5 (Task 12): the stopped card NAMES the sandbox (the autohidden shell
 	// has no sidebar — an operator with two boxes must know WHICH box is
 	// stopped) and carries the status glyph from the inline sprite.

@@ -221,11 +221,19 @@ func TestAssistantViewContract(t *testing.T) {
 
 	// The air-gap / no-cross-into-the-frame rule, stated as absence: no
 	// top navigation, no pointer lock, no device capture, no DOM crossing,
-	// no messaging bridge, no event streams, no fetches, no new tabs, no
-	// HTML injection surfaces.
+	// no messaging bridge, no raw event streams, no fetches, no new tabs, no
+	// HTML injection surfaces. Interim MIN-1 narrowed "EventSource" to the
+	// RAW constructor: the stopped state card's Start door (the page
+	// header's shared verb) follows the panel's own start job over
+	// jobEventSource — api.js's sanctioned panel-origin client, the same one
+	// every job-following view uses (dashboard, server page, sandbox page) —
+	// because this route owns no poller of its own. The helper stays the ONLY
+	// stream path: a view that opens its own EventSource still fails here,
+	// and the browser suite's per-tab air-gap policy enforces the network
+	// posture end-to-end.
 	for _, banned := range []string{
 		"allow-top-navigation", "allow-pointer-lock", "camera", "microphone",
-		"contentWindow", "contentDocument", "postMessage", "EventSource",
+		"contentWindow", "contentDocument", "postMessage", "new EventSource(",
 		"fetch(", "_blank", "innerHTML", "insertAdjacentHTML", "outerHTML",
 		"document.write",
 	} {
@@ -453,11 +461,16 @@ func TestSandboxSettingsPanelContract(t *testing.T) {
 func TestAssistantDockContract(t *testing.T) {
 	js := readWebFile(t, "js/views/assistant.js")
 
-	// The imports: svgIcon for the gear glyph, the panel module for the
-	// dialog. The assistant view must NOT import the route dispatcher
-	// (sandbox.js) — the cycle would run through the panel.
-	if !strings.Contains(js, `import { el, clear, svgIcon } from "/js/ui.js";`) {
-		t.Errorf("js/views/assistant.js lost the svgIcon import from /js/ui.js")
+	// The imports: svgIcon + toast for the state card's verbs (interim
+	// MIN-1), the api client for the shared Start door's job POST + follow,
+	// the panel module for the dialog. The assistant view must NOT import
+	// the route dispatcher (sandbox.js) — the cycle would run through the
+	// panel.
+	if !strings.Contains(js, `import { el, clear, svgIcon, toast } from "/js/ui.js";`) {
+		t.Errorf("js/views/assistant.js lost the svgIcon/toast import from /js/ui.js")
+	}
+	if !strings.Contains(js, `import { getState, startJob, jobEventSource, ApiError } from "/js/api.js";`) {
+		t.Errorf("js/views/assistant.js lost the api import the stopped card's Start door rides (interim MIN-1)")
 	}
 	if !strings.Contains(js, `import { openSandboxSettingsPanel } from "/js/views/sandboxpanel.js";`) {
 		t.Errorf("js/views/assistant.js does not import openSandboxSettingsPanel from /js/views/sandboxpanel.js")
