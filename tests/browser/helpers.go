@@ -131,7 +131,9 @@ func buildDaemon() (string, error) {
 // creates it and never fatals on screenshot failures. Each TESTMAIN run
 // writes into its own $ASB_SHOTS_DIR/<runid>/ subdir (UTC stamp), so
 // consecutive runs keep distinct evidence instead of interleaving NN
-// counters over the same files.
+// counters over the same files. ASB_SHOTS_RUNID overrides the run-id part
+// (the visual gallery uses it for a deterministic, comparable directory
+// per iteration); everything else — base dir, NN sequencing — is unchanged.
 var (
 	shotsOnce sync.Once
 	shotsErr  error
@@ -147,6 +149,9 @@ func shotsDir() (string, error) {
 			base = defaultShotsDir
 		}
 		id := runID
+		if override := os.Getenv("ASB_SHOTS_RUNID"); override != "" {
+			id = override
+		}
 		if id == "" {
 			id = time.Now().UTC().Format("20060102-150405Z")
 		}

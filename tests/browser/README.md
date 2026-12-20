@@ -217,10 +217,42 @@ are intentional — the secret belongs to a throwaway fixture sandbox and
 dies with the fixture dir at teardown). Look before you publish a shots
 dir.
 
+## Visual gallery (evidence harness, NOT an acceptance pin)
+
+`TestVisualGallery` (visual_gallery_test.go) walks every user-visible surface
+on VM-free fixtures and writes one screenshot per surface — the inventory the
+Phase B UI audits read. It carries no new coverage pins: the only assertions
+are setup sanity, the JS-dialog tripwire and the air-gap policy, so it is
+deliberately absent from the scenario matrix above. Gated twice:
+`ASB_BROWSER_E2E=1` AND `ASB_VISUAL_GALLERY=1` (it skips otherwise).
+
+```sh
+cd tests/browser
+ASB_BROWSER_E2E=1 ASB_VISUAL_GALLERY=1 \
+  ASB_SHOTS_DIR=/tmp/opencode/ui-gallery ASB_SHOTS_RUNID=gallery-baseline \
+  go test -count=1 -run TestVisualGallery -v -timeout 5m
+```
+
+Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` (55 shots: cold
+sign-in/first-run/empty dashboard/checklist, populated + empty dashboard,
+wizard steps 1-5 + the name refusal, stopped + running sandbox pages, all
+sandbox modals opened-then-cancelled, files, logs, the seven System Settings
+cards + its five dialogs, the palette open/filtered/empty, the framed
+assistant + drawer + settings panel + nested modal, honest stopped/missing
+assistant states, dark-theme recaptures, and the phone-390x844 set).
+`ASB_SHOTS_RUNID` overrides the run-id subdir so consecutive gallery
+iterations are comparable (omit it and the UTC stamp applies, as everywhere
+else). Safety contract: no golden image, no sandbox lifecycle verb, no
+Reveal click, no external URL; the agent origin is opted into only while an
+assistant route is framed. Like every shots dir, it may contain secrets from
+other scenarios' runs — look before publishing.
+
 ## Running
 
 Gate (mandatory): without `ASB_BROWSER_E2E=1` the whole suite prints why it
 is skipped and exits 0.
+
+
 
 The air-gap policy's pure unit tests need no browser and no gate:
 
@@ -281,6 +313,12 @@ gate by design.
   this host). Flags: `--headless --no-sandbox --disable-gpu
   --disable-dev-shm-usage`.
 - `ASB_SHOTS_DIR` — screenshot dir; default `/tmp/opencode/browser-shots`.
+- `ASB_SHOTS_RUNID` — overrides the run-id subdir inside `ASB_SHOTS_DIR`
+  (the visual gallery uses it for a deterministic directory per iteration;
+  unset, the TestMain UTC stamp applies).
+- `ASB_VISUAL_GALLERY=1` — additionally enables TestVisualGallery (the
+  screenshot evidence harness); without it the gallery skips even with the
+  suite gate on.
 
 ## Selection strategy (documented decision)
 
