@@ -15,6 +15,37 @@ import (
 	"testing"
 )
 
+// braceBlock returns the body of a block whose header ends in an open brace
+// — the balanced scan handles NESTED blocks (a @media rule, a JS function)
+// that cssBlock's single-"}" cut cannot reach. The header itself must
+// contain the opening brace.
+func braceBlock(t *testing.T, src, header string) string {
+	t.Helper()
+	i := strings.Index(src, header)
+	if i < 0 {
+		t.Fatalf("source lost the block header %q — the surface moved; update this test in lockstep", header)
+	}
+	open := strings.Index(src[i:], "{")
+	if open < 0 {
+		t.Fatalf("no '{' after %q", header)
+	}
+	start := i + open + 1
+	depth := 1
+	j := start
+	for ; j < len(src) && depth > 0; j++ {
+		switch src[j] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+		}
+	}
+	if depth != 0 {
+		t.Fatalf("unterminated block %q", header)
+	}
+	return src[start : j-1]
+}
+
 // TestSandboxPageStartAndTeardownCleanup pins the two sandbox-page
 // outcomes Task 10 owns: the stopped header band answers "how do I get it
 // back?" with a filled Start that POSTs /start (M2 — mirroring the Restart
@@ -62,6 +93,23 @@ func TestSandboxPageStartAndTeardownCleanup(t *testing.T) {
 	if !strings.Contains(page, "if (!running) {") || !strings.Contains(page, "head.appendChild(start);") {
 		t.Errorf("sandboxpage.js does not gate the Start button on the stopped state inside the header band")
 	}
+	// Review M-5: Start is ABSENT while running — the running header keeps
+	// Restart + Open assistant and exactly one filled accent. The sb-start
+	// class exists ONCE in the view, inside the `if (!running) {` gate (no
+	// brace closes the gate before the button is created), so a regression
+	// adding Start to the running header fails here. (The running state's
+	// browser proof rides the VM-bound live-(c) scenario; this static pin is
+	// the VM-free gate.)
+	if n := strings.Count(page, "sb-start"); n != 1 {
+		t.Errorf("sandboxpage.js mentions sb-start %d times — the Start button must exist exactly once, gated on the stopped state (M-5)", n)
+	}
+	gateIdx := strings.Index(page, "if (!running) {")
+	startIdx := strings.Index(page, `"btn btn-primary sb-start"`)
+	if gateIdx < 0 || startIdx < 0 || startIdx < gateIdx {
+		t.Errorf("sandboxpage.js has no `if (!running) {` gate before the Start button — Start must be absent while running (M-5)")
+	} else if between := page[gateIdx:startIdx]; strings.Contains(between, "}") {
+		t.Errorf("the sb-start button sits outside the `if (!running) {` gate — Start would show on the running header too, a second filled accent (M-5)")
+	}
 }
 
 // TestInstructionsModalRedesign pins the M1 hierarchy fix: the editable
@@ -93,6 +141,11 @@ func TestInstructionsModalRedesign(t *testing.T) {
 		`button("Save", "btn-primary")`,
 		`button("Cancel", "btn-outline")`,
 		"input.rows = 7",
+		// The editor initializes from the draft — which IS the live saved
+		// text at open (I-1). A fix-round dangling `saved` reference here
+		// threw a ReferenceError and the modal never opened (the browser
+		// gate caught it; this pin keeps the init source pinned).
+		"input.value = draft;",
 	} {
 		if !strings.Contains(sec, want) {
 			t.Errorf("instructions() lost %q — the M1 redesign keeps every pinned string verbatim", want)
@@ -110,21 +163,79 @@ func TestInstructionsModalRedesign(t *testing.T) {
 	if strings.Contains(sec, ".open = true") || strings.Contains(sec, `details.open`) {
 		t.Errorf("instructions() opens the fixed-notice details — it must stay collapsed by default (M1)")
 	}
-	// The helper/status line says which surface the agent uses right now.
-	if !strings.Contains(sec, "standard notice") || !strings.Contains(sec, "custom") {
-		t.Errorf("instructions() has no standard-vs-custom status line — the operator must see what the agent uses")
+	// I-1 (Task 10 review): the status line's "Right now…" claim derives
+	// from the SAVED settings re-read LIVE — never the unsaved draft (a
+	// draft-derived line contradicted the restart note on a live box and
+	// lied after Reset/Cancel). Non-vacuous: the draft mutation fails the
+	// body check, a captured-copy mutation fails the live-getter pin.
+	if !strings.Contains(sec, `const savedNow = () => page.settings().instructions || "";`) {
+		t.Errorf("instructions() does not re-read the saved instructions live from the page settings — the status line needs the live SAVED source (I-1)")
 	}
-	// The action row leads with the quiet verb (CSS pushes it left).
+	statusBody := braceBlock(t, sec, "function syncStatus() {")
+	// Strip the comment lines: they NAME the rule ("never the draft"), so
+	// only the code may be checked for the draft leak.
+	var codeLines []string
+	for _, ln := range strings.Split(statusBody, "\n") {
+		if trimmed := strings.TrimSpace(ln); strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		codeLines = append(codeLines, ln)
+	}
+	statusCode := strings.Join(codeLines, "\n")
+	if strings.Contains(statusCode, "draft") {
+		t.Errorf("syncStatus derives from the unsaved draft — the 'Right now…' status line must read the saved settings (I-1): %q", strings.TrimSpace(statusCode))
+	}
+	if !strings.Contains(statusCode, "savedNow()") {
+		t.Errorf("syncStatus does not read savedNow() — the status line must reflect what the agent receives RIGHT NOW (I-1): %q", strings.TrimSpace(statusCode))
+	}
+	// The restart note keeps the changed-only rule: live box AND the draft
+	// differs from the LIVE saved text.
+	rIdx := strings.Index(sec, "restartNote.hidden =")
+	if rIdx < 0 {
+		t.Fatalf("instructions() has no restart-note gating")
+	}
+	rLine := sec[rIdx:]
+	if nl := strings.Index(rLine, "\n"); nl >= 0 {
+		rLine = rLine[:nl]
+	}
+	if !strings.Contains(rLine, "page.isRunning()") || !strings.Contains(rLine, "draft !== savedNow()") {
+		t.Errorf("instructions() restart note line = %q — want live + differs-from-saved gating (I-1)", rLine)
+	}
+	// The helper/status line says which surface the agent uses RIGHT NOW —
+	// both sentences pinned verbatim (review M-4: the old "standard
+	// notice"/"custom" substring check was already satisfied by the note
+	// and the placeholder, so it pinned nothing).
+	for _, want := range []string{
+		"Right now the agent receives the standard notice.",
+		"Right now the agent receives your custom instructions.",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("instructions() lost the status line %q — the operator must see what the agent uses RIGHT NOW (I-1/M-4)", want)
+		}
+	}
+	// Review M-5: the editor OWNS focus on open — openModal's first-control
+	// selector (button, input, select, a[href]) skips the textarea and would
+	// land on the quiet Reset button.
+	if !strings.Contains(sec, "input.focus();") {
+		t.Errorf("instructions() does not focus its textarea on open — the editor is the modal's first surface (M-5)")
+	}
+	// The action row leads with the quiet verb (CSS pushes it left): index-
+	// compare the REAL order inside the row so a shuffle like
+	// [cancel, save, reset] FAILS (review M-2 — the old Contains-only check
+	// passed it).
 	actionsIdx := strings.Index(sec, "actions: [")
 	if actionsIdx < 0 {
 		t.Fatalf("instructions() has no action row")
 	}
 	row := sec[actionsIdx:]
-	if len(row) > 160 {
-		row = row[:160]
+	if close := strings.Index(row, "]"); close >= 0 {
+		row = row[:close+1]
 	}
-	if !strings.Contains(row, "reset") || !strings.Contains(row, "cancel") || !strings.Contains(row, "save") {
-		t.Errorf("instructions() action row = %q — want the quiet reset first, then cancel, then save", row)
+	iReset := strings.Index(row, "reset")
+	iCancel := strings.Index(row, "cancel")
+	iSave := strings.Index(row, "save")
+	if iReset < 0 || iCancel < 0 || iSave < 0 || !(iReset < iCancel && iCancel < iSave) {
+		t.Errorf("instructions() action row = %q — want the quiet reset first, then cancel, then save (index-checked, M-2)", row)
 	}
 }
 
@@ -153,9 +264,28 @@ func TestModalVerbWeights(t *testing.T) {
 			t.Errorf("sandboxmodals.js has %d x %s, want >= %d — affirmative commits are filled, destructive confirms stay danger-outline, the draft-clearing verb stays quiet (M3)", n, label, count)
 		}
 	}
-	// Cancel is outline everywhere (never primary, never quiet).
-	if n := strings.Count(mod, `button("Cancel", "btn-outline")`); n < 9 {
-		t.Errorf("sandboxmodals.js has %d x Cancel(btn-outline), want >= 9 — Cancel stays the outline escape verb", n)
+	// Cancel is outline everywhere (never primary, never quiet) — EXACT
+	// census (review M-3: the old n<9 tolerated one Cancel regressing to
+	// btn-primary/btn-quiet and the mutation passed every test). Ten
+	// Cancels: 8 plain outline + the 2 danger-card ones carrying the
+	// neutral override (M-5).
+	if n := strings.Count(mod, `button("Cancel"`); n != 10 {
+		t.Errorf("sandboxmodals.js has %d x button(\"Cancel\", …), want exactly 10 — the Cancel census is a contract (M-3)", n)
+	}
+	if n := strings.Count(mod, `button("Cancel", "btn-outline")`); n != 8 {
+		t.Errorf("sandboxmodals.js has %d x plain Cancel(btn-outline), want exactly 8 — the other two are the danger-card Cancels (M-3/M-5)", n)
+	}
+	if n := strings.Count(mod, `button("Cancel", "btn-outline btn-cancel-neutral")`); n != 2 {
+		t.Errorf("sandboxmodals.js has %d x danger-card Cancel(btn-outline btn-cancel-neutral), want exactly 2 (Reset + Delete) — inside a red card only the commit verb is red (M-5)", n)
+	}
+	// No Cancel may regress to a commit weight (review M-3).
+	for _, banned := range []string{
+		`button("Cancel", "btn-primary")`,
+		`button("Cancel", "btn-quiet")`,
+	} {
+		if strings.Contains(mod, banned) {
+			t.Errorf("sandboxmodals.js still has %s — Cancel stays the outline escape verb (M-3)", banned)
+		}
 	}
 	// No commit verb may regress to outline: every remaining btn-outline
 	// button is Cancel/Generate/auxiliary, never Save/Set/Restore/Stop.
@@ -309,9 +439,45 @@ func TestTask10CSSPolish(t *testing.T) {
 	if !strings.Contains(start, "margin-left: auto") {
 		t.Errorf(".sb-start does not ride the header's right edge — Start is the stopped page's primary action (M2)")
 	}
-	// Phone: the stopped CTA goes full-width like .sb-open does.
-	if !strings.Contains(css, ".sb-start { width: 100%; margin-left: 0; }") {
-		t.Errorf("the 640px block does not make .sb-start full-width — the stopped CTA must be thumb-friendly on phones")
+	// Phone: the stopped CTA goes full-width like .sb-open does — parse the
+	// VALUES (review M-4: the old exact-string Contains broke on a harmless
+	// added property while raw hex slipped through the sweep).
+	startPhone := cssBlock(t, css, ".sb-start { width: 100%")
+	if w := cssToken(t, startPhone, "width"); w != "100%" {
+		t.Errorf("the 640px .sb-start width = %q, want 100%% — the stopped CTA must be thumb-friendly on phones (M-4)", w)
+	}
+	if m := cssToken(t, startPhone, "margin-left"); m != "0" {
+		t.Errorf("the 640px .sb-start margin-left = %q, want 0 — a full-width CTA must not keep the auto margin (M-4)", m)
+	}
+	// The WHOLE 640px block rides the hex sweep too (review M-4's confirmed
+	// mutation: a raw-hex .sb-start:active added beside the rule passed the
+	// per-rule map) — brace-balanced because the block nests rules.
+	media640 := braceBlock(t, css, "@media (max-width: 640px)")
+
+	// Review M-1: the .addr-url CSS block alone is a vacuous pin if the
+	// wiring dies — the Address card must actually CARRY the class
+	// (mutation-confirmed: deleting the classList.add left every unit test
+	// green and the m8 fix silently gone).
+	page := readWebFile(t, "js/views/sandboxpage.js")
+	if !strings.Contains(page, `addressCard.descNode.classList.add("addr-url")`) {
+		t.Errorf("sandboxpage.js no longer adds .addr-url to the Address card's desc — the m8 legibility fix would silently disappear (M-1)")
+	}
+
+	// Review M-5: inside a red card the danger outline belongs to the commit
+	// verb ONLY — Cancel keeps a neutral outline (the FIXED paper ink: the
+	// theme-flipped --outline-* tokens are light-on-light on the red paper,
+	// which stays light across themes) so Reset and Delete have exactly one
+	// red action (a red Cancel read as destructive).
+	neutralCancel := cssBlock(t, css, ".card-red .btn-outline.btn-cancel-neutral {")
+	if !strings.Contains(neutralCancel, "var(--red-paper-ink)") {
+		t.Errorf("the danger-card Cancel override does not use the fixed paper ink — a theme-flipped token is light-on-light on the fixed-light red paper (M-5)")
+	}
+	// The paper's base ink is fixed too: unclassed text inside a red card
+	// (the reset dialog's backup checkbox label) inherited the theme's
+	// surface ink and was unreadable in dark.
+	redCard := cssBlock(t, css, ".card-red {")
+	if !strings.Contains(redCard, "color: var(--red-paper-ink)") {
+		t.Errorf(".card-red does not set the fixed paper ink — unclassed text inside the red dialogs was light-on-light in dark (M-5)")
 	}
 
 	// m14: image rows read as one bounded list — separators between rows,
@@ -335,6 +501,9 @@ func TestTask10CSSPolish(t *testing.T) {
 		".state-chip .status-dot":       chipDot,
 		".addr-url":                     addr,
 		".sb-start":                     start,
+		".sb-start (640px)":             startPhone,
+		"@media (max-width: 640px)":     media640,
+		".card-red …neutral Cancel":     neutralCancel,
 		".img-list .img-row + .img-row": sep,
 		".img-list .img-name":           trunc,
 	} {

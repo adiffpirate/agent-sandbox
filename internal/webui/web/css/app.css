@@ -100,6 +100,12 @@
   --amber-title: #8a6d1d; --amber-desc: #7d6530; --amber-outline: #8a6d1d;
   --red-border: #e0b4b4; --red-bg: #fdf6f6; --red-tile: #f6e3e3;
   --red-title: #AA3333; --red-desc: #9c5c5c; --red-outline: #AA3333;
+  /* The red paper stays light in BOTH themes, so anything that must read
+     on it is fixed like the rest of the variant: the theme-flipped
+     --outline-* tokens would be light-on-light there (the neutral Cancel
+     in the Reset/Delete dialogs, and any unclassed label, Task 10 fix
+     round M-5). Mirrors the light ramp's outline ink. */
+  --red-paper-ink: #211d16;
 
   --log-bg: #15120D; --log-ink: #8FE08F;
   --progress-track: #e7e2d6;
@@ -687,11 +693,22 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   border-color: var(--red-border);
   background: var(--red-bg);
   box-shadow: none;
+  /* The paper is fixed light across themes: unclassed text (the reset
+     dialog's backup checkbox label) inherits THIS ink, never the theme's
+     surface ink — light-on-light in dark was unreadable. */
+  color: var(--red-paper-ink);
 }
 .card-red .card-title { color: var(--red-title); }
 .card-red .card-desc { color: var(--red-desc); }
 .card-red .icon-tile { background: var(--red-tile); border-color: transparent; color: var(--red-title); }
 .card-red .btn-outline { border-color: var(--red-outline); color: var(--red-outline); }
+/* Review M-5 (Task 10): inside a red card the danger outline belongs to the
+   commit verb ONLY — a Cancel wearing it renders identically to Reset/Delete
+   and reads as destructive. Cancel keeps a NEUTRAL outline (the fixed paper
+   ink, not the theme-flipped --outline-* tokens, which are light-on-light on
+   this fixed-light paper) so the two most dangerous dialogs have exactly one
+   red action. */
+.card-red .btn-outline.btn-cancel-neutral { border-color: var(--red-paper-ink); color: var(--red-paper-ink); }
 
 /* -------------------------------- buttons ------------------------------- */
 .btn {

@@ -730,6 +730,14 @@ func TestHomebaseAssistant(t *testing.T) {
 	// enable is asynchronous, so WAIT for it rather than race the refresh.
 	tab.waitExpr(`(function(){var b=document.querySelector('.sb-head button.sb-start');return !!(b&&b.className.indexOf('btn-primary')!==-1&&!b.disabled&&norm(b.textContent)==='Start');})()`, "stopped page Start enabled", 20*time.Second)
 
+	// m8 (Task 10 review M-1): the Address card's URL carries .addr-url —
+	// the card's CONTENT, so its computed color is the ink token, NOT the
+	// muted footnote color of the other cards' descs (the CSS block alone
+	// was a vacuous pin: deleting the wiring left every test green).
+	if got := tab.jsStr(`(function(){var d=document.querySelector('.card-desc.addr-url');if(!d)return 'NOADDR';var other=null;var ds=document.querySelectorAll('.card-desc');for(var i=0;i<ds.length;i++){if(!ds[i].classList.contains('addr-url')&&ds[i].textContent.trim()!==''){other=ds[i];break;}}if(!other)return 'NOCOMPARE';return getComputedStyle(d).color===getComputedStyle(other).color?'SAME':'DIFF';})()`); got != "DIFF" {
+		t.Fatalf("Address card URL = %q, want .addr-url ink differing from the muted .card-desc footnote color (m8/M-1)", got)
+	}
+
 	// M1 (Task 10): the Global instructions modal on a VM-free box — the
 	// editable textarea is the modal's FIRST surface, the server-rendered
 	// fixed notice collapses CLOSED below it behind the pinned summary, the
@@ -737,6 +745,12 @@ func TestHomebaseAssistant(t *testing.T) {
 	// quiet draft-clearing verb.
 	tab.cardAction("Global instructions", "Manage", "h-beta-instructions-open")
 	tab.wantText("The agent receives the fixed part below at every boot, followed by your text.", "h-beta-instructions-note")
+	// Review M-5: the editor OWNS focus on open — openModal's first-control
+	// selector (button, input, select, a[href]) skips the textarea and would
+	// land on the quiet Reset button; input.focus() must override it.
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');var ta=m&&m.querySelector('textarea');return String(!!ta&&document.activeElement===ta);})()`); got != "true" {
+		t.Fatalf("instructions modal focus = %q, want the textarea focused on open (the editor is the modal's first surface, M-5)", got)
+	}
 	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var ta=m.querySelector('textarea');var d=m.querySelector('details.notice-details');if(!ta||!d)return 'NODETAILS';return (ta.compareDocumentPosition(d)&Node.DOCUMENT_POSITION_FOLLOWING)?'ORDER-OK':'ORDER-BAD';})()`); got != "ORDER-OK" {
 		t.Fatalf("instructions modal DOM order = %q, want the textarea before the collapsed fixed notice (M1)", got)
 	}
@@ -744,6 +758,19 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("instructions modal structure = %q, want closed details + pinned summary + primary Save + quiet Reset + wide", got)
 	}
 	tab.modalClick("Cancel", "h-beta-instructions-cancel")
+
+	// Review M-5: in the danger modals ONLY the commit verb is red — the
+	// Delete modal's Cancel keeps the neutral outline instead of inheriting
+	// .card-red .btn-outline (Cancel and Delete rendered identically, so the
+	// destructive verb was ambiguous in the app's most dangerous dialog).
+	// Opened + Cancelled like the gallery walk: NO lifecycle verb POSTed.
+	tab.cardAction("Delete sandbox", "Delete", "h-beta-delete-open")
+	tab.waitExpr(`!!document.querySelector('.modal')`, "delete modal open", 10*time.Second)
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var acts=Array.from(m.querySelectorAll('.modal-actions button'));var cancel=matchEl(acts,'Cancel',false);var del=matchEl(acts,'Delete',false);if(!cancel||!del)return 'NOBTNS';var cs=getComputedStyle(cancel);var ds=getComputedStyle(del);return [cs.borderColor===ds.borderColor?'SAME':'DIFF',String(cancel.className.indexOf('btn-cancel-neutral')!==-1)].join('|');})()`); got != "DIFF|true" {
+		t.Fatalf("Delete modal Cancel vs commit = %q, want a neutral Cancel differing from the red Delete commit and carrying btn-cancel-neutral (M-5)", got)
+	}
+	tab.modalClick("Cancel", "h-beta-delete-cancel")
+	tab.waitExpr(`!document.querySelector('.modal')`, "delete modal closed", 10*time.Second)
 
 	// Security-phase-a (Task 10): a modal opened over the sandbox page must
 	// NOT survive route teardown — the view's cleanup closes the modal

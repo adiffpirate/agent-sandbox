@@ -599,7 +599,10 @@ export function createSandboxModals(page) {
      textarea), the server-rendered FIXED part (standing notice + injected
      mapping section) collapses into a closed <details> BELOW it — a
      reference the operator can open, not a wall that owns the top slot —
-     and a status line says which surface the agent uses right now. The
+     and a status line says which surface the agent uses right now —
+     re-read LIVE from the SAVED settings, never from the unsaved draft
+     (review I-1: a draft-derived "Right now…" line contradicted the
+     restart note on a live box and lied after Reset/Cancel). The
      textarea holds ONLY the operator's editable part, appended verbatim
      under a fixed heading; blank = the standard notice alone. "Reset to
      default" clears the editable part (draft-only, like every verb) and
@@ -608,8 +611,13 @@ export function createSandboxModals(page) {
      client cap mirrors the route's (server stays authoritative); DOM
      through el()/textContent only. */
   function instructions() {
-    const saved = page.settings().instructions || "";
-    let draft = saved;
+    // I-1 (Task 10 review): the SAVED editable part is re-read LIVE (the
+    // ports-modal pattern) — the status line claims what the agent receives
+    // RIGHT NOW, so it must never derive from the unsaved draft, and the
+    // restart note's differs check compares against the live saved text too
+    // (a page re-read after a save/reset flow converges without a reopen).
+    const savedNow = () => page.settings().instructions || "";
+    let draft = savedNow();
     let handle = null;
     const note = el("p", "panel-note",
       "The agent receives the fixed part below at every boot, followed by your text. Your text is appended verbatim; leave it blank for the standard notice alone.");
@@ -627,7 +635,7 @@ export function createSandboxModals(page) {
     const input = document.createElement("textarea");
     input.rows = 7;
     input.autocomplete = "off";
-    input.value = saved;
+    input.value = draft; // draft === the live saved text at open
     input.placeholder = "Blank = the standard notice alone.";
     field.appendChild(input);
 
@@ -644,12 +652,15 @@ export function createSandboxModals(page) {
       return draft.length > maxInstructions;
     }
     function syncStatus() {
-      status.textContent = draft === ""
+      // I-1: the "Right now…" claim reads the SAVED settings (live), never
+      // the draft — typing an edit must not claim the agent already receives
+      // it, and Reset/Cancel must not flip the line.
+      status.textContent = savedNow() === ""
         ? "Right now the agent receives the standard notice."
         : "Right now the agent receives your custom instructions.";
     }
     function syncNote() {
-      restartNote.hidden = !(page.isRunning() && draft !== saved);
+      restartNote.hidden = !(page.isRunning() && draft !== savedNow());
       syncStatus();
     }
     input.addEventListener("input", () => {
@@ -690,7 +701,13 @@ export function createSandboxModals(page) {
         return;
       }
       save.disabled = true;
-      page.patch({ instructions: draft }, handle, line, save);
+      // Re-sync once the PATCH settles (I-1): success closes the modal (the
+      // isConnected guard skips it); a refusal keeps it open and the page
+      // re-reads its settings, so the status line converges on the live
+      // saved text instead of riding a stale captured copy.
+      Promise.resolve(page.patch({ instructions: draft }, handle, line, save)).then(() => {
+        if (handle && handle.node.isConnected) syncNote();
+      });
     });
     handle = openModal({
       title: "Global instructions",
@@ -738,7 +755,9 @@ export function createSandboxModals(page) {
     const checkLabel = el("label", "img-row");
     checkLabel.appendChild(check);
     checkLabel.appendChild(el("span", null, "Back up the assistant's home first"));
-    const cancel = button("Cancel", "btn-outline");
+    // Review M-5: inside the red card ONLY the commit verb wears red —
+    // Cancel keeps the neutral outline so it never reads as destructive.
+    const cancel = button("Cancel", "btn-outline btn-cancel-neutral");
     cancel.addEventListener("click", () => handle.close());
     const act = button("Reset", "btn-danger-outline");
     act.addEventListener("click", () =>
@@ -861,7 +880,9 @@ export function createSandboxModals(page) {
     const purgeLabel = el("label", "img-row");
     purgeLabel.appendChild(purge);
     purgeLabel.appendChild(el("span", null, "Delete the folder too \u2014 the files inside it are removed as well. This cannot be undone."));
-    const cancel = button("Cancel", "btn-outline");
+    // Review M-5: inside the red card ONLY the commit verb wears red —
+    // Cancel keeps the neutral outline so it never reads as destructive.
+    const cancel = button("Cancel", "btn-outline btn-cancel-neutral");
     cancel.addEventListener("click", () => handle.close());
     const act = button("Delete", "btn-danger-outline");
     act.addEventListener("click", () => page.runAction(act, "/delete", { purge: purge.checked }, handle, line));

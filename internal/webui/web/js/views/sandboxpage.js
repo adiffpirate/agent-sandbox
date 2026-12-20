@@ -448,8 +448,8 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     const port = detail ? detail.agentWebPort : (thinRow() || {}).agentWebPort;
 
     // Header: ← back · name · status dot · Restart (running only) · right:
-    // THE one filled accent, and only when running (the management mockups'
-    // oversized Open assistant).
+    // THE one filled accent — Start while stopped (M2), Open assistant while
+    // running (the management mockups' oversized accent).
     const head = el("div", "sb-head");
     if (!embedded) {
       // Full page only: the back arrow is the page's own navigation.
