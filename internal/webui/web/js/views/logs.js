@@ -171,8 +171,10 @@ export function renderLogs(ctx, params) {
 
     const shown = logs.find((entry) => entry.name === selected);
     if (shown) {
-      // Support parity: the raw server name, quietly, above the block.
-      view.appendChild(el("div", "log-caption", shown.name));
+      // Support parity (final-review m6): the raw server name stays visible,
+      // but as a QUIET caption sentence ("Source: boot") — the old bordered
+      // mono pill sat under the active tab like a second, clickable tab.
+      view.appendChild(el("div", "log-caption", "Source: " + shown.name));
       block = el("div", "log-block logs-tail");
       block.textContent = shown.text; // sanitized-but-untrusted: textContent only
       view.appendChild(block);

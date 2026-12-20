@@ -1902,10 +1902,11 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab := openTab(t, alloc, fix.panelHost())
 	defer tab.cancelTab()
 
-	// Dashboard chrome: the "● ready — 0 sandboxes" digest in the sidebar
-	// footer and the shell nav affordances (index.html): wordmark, the two
-	// nav destinations in the sidebar, and the primary "New sandbox" action
-	// in the topbar.
+	// Dashboard chrome: the sidebar-footer digest — "● ready — 0 sandboxes"
+	// once a system image exists, the honest "● setting up — 0 sandboxes"
+	// until then (final-review m3) — and the shell nav affordances
+	// (index.html): wordmark, the two nav destinations in the sidebar, and
+	// the primary "New sandbox" action in the topbar.
 	tab.navigate(fix.baseURL + "/")
 	// Auth-aware chrome (Task 2, re-homed in the Task 3.1 shell), guest half:
 	// on the sign-in screen the visitor has no session, so the nav and the
@@ -1943,8 +1944,16 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	} else {
 		tab.wantAbsent(goldenHint, "e-empty-dashboard-golden-hint-absent", 5*time.Second)
 	}
-	if txt := tab.jsStr(`norm(document.body.innerText)`); !strings.Contains(txt, "ready \u2014 0 sandboxes") {
-		t.Fatalf("digest chip missing; page text: %s", snippet(txt, 200))
+	// The digest is honest about setup state (final-review m3): "ready" only
+	// with a system image, "setting up" without — this fixture seeds a golden
+	// exactly when ASB_GOLDEN_FROM is set (see above), so the expected word
+	// rides the same gate as the golden hint above.
+	wantDigest := "ready \u2014 0 sandboxes"
+	if os.Getenv("ASB_GOLDEN_FROM") == "" {
+		wantDigest = "setting up \u2014 0 sandboxes"
+	}
+	if txt := tab.jsStr(`norm(document.body.innerText)`); !strings.Contains(txt, wantDigest) {
+		t.Fatalf("digest chip missing (%q); page text: %s", wantDigest, snippet(txt, 200))
 	}
 	// The digest is REAL chrome in the sidebar footer: visible (computed
 	// style + client rects, not a hidden leftover) and located inside
@@ -2002,6 +2011,19 @@ func TestServerChromeAndDialogs(t *testing.T) {
 		t.Fatal("the create overlay did not open from the topbar action")
 	}
 	tab.wantText("Step 1 of 5 — Name", "e-overlay-step1")
+	// Final-review m2: the create gate — a server with no system image says so
+	// AT STEP 1 (a blocking notice with the System Settings link) instead of
+	// letting the operator walk all five steps to meet the refusal at Create.
+	// (e) is VM-free: the gate appears unless a golden was seeded — the same
+	// gate the golden hint above uses.
+	if os.Getenv("ASB_GOLDEN_FROM") == "" {
+		tab.wantText("a sandbox cannot be created until one exists", "e-overlay-gate")
+		if got := tab.jsStr(`(function(){var g=document.querySelector('.overlay-sheet .wiz-gate');if(!g)return 'NOGATE';var a=g.querySelector('a');return a&&a.getAttribute('href')==='#/server'?'OK':'NOLINK';})()`); got != "OK" {
+			t.Fatalf("wizard gate notice = %q, want OK (blocking notice with a System Settings link)", got)
+		}
+	} else {
+		tab.wantAbsent("a sandbox cannot be created until one exists", "e-overlay-gate-absent", 5*time.Second)
+	}
 	tab.settle(1500 * time.Millisecond) // let the entrance rise/fade finish so the shot isn't mid-fade
 	tab.shot("e05-overlay-open")
 	// m2 (Task 11): the name refusal must touch the FIELD, not only the red
@@ -2215,6 +2237,25 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	// attribute is the source of truth; no dead click-catcher left over).
 	if got := tab.jsStr(`String(document.getElementById('home-drawer-backdrop').hasAttribute('hidden'))`); got != "true" {
 		t.Fatal("closed phone drawer left the backdrop visible")
+	}
+	// Final-review m10 (a second open/close cycle): the open drawer carries a
+	// VISIBLE close control — a touch device has no Escape, and the dim strip
+	// outside the sheet was the only way out. The X button paints in the
+	// drawer head, is wired to the same close transition, hides the backdrop
+	// again, and returns focus to the opener.
+	tab.call(`jsClick('#sidebar-toggle')`, "e-phone-drawer-reopen-x")
+	if got := tab.jsStr(`(function(){var b=document.getElementById('sidebar-close');if(!b)return 'NOCLOSE';var s=getComputedStyle(b);if(s.display==='none')return 'DISPLAY-NONE';if(b.getClientRects().length===0)return 'NO-RECTS';return 'OK';})()`); got != "OK" {
+		t.Fatalf("phone drawer close button = %q, want OK (visible in the drawer head)", got)
+	}
+	tab.call(`jsClick('#sidebar-close')`, "e-phone-drawer-x")
+	if got := tab.jsStr(`String(document.getElementById('sidebar').classList.contains('drawer-open'))`); got != "false" {
+		t.Fatalf("the drawer close button did not close the drawer (drawer-open: %s)", got)
+	}
+	if got := tab.jsStr(`String(document.getElementById('home-drawer-backdrop').hasAttribute('hidden'))`); got != "true" {
+		t.Fatal("the drawer close button left the backdrop visible")
+	}
+	if got := tab.jsStr(`String(document.activeElement === document.getElementById('sidebar-toggle'))`); got != "true" {
+		t.Fatalf("the drawer close button did not return focus to the opener (#sidebar-toggle)")
 	}
 	// Reopen and navigate FROM INSIDE the drawer: the nav link click must
 	// work (an inert sidebar swallows it), route to the new page, and close

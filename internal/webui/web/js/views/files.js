@@ -51,7 +51,7 @@
 */
 
 import { apiFetch, uploadFile, ApiError } from "/js/api.js";
-import { el, clear, openModal } from "/js/ui.js";
+import { el, clear, openModal, svgIcon } from "/js/ui.js";
 
 /* Honest byte humanising, 1024 steps (the digest's thin type is quiet:
    "1.2 KB"); the row's title attr carries the exact byte count.
@@ -341,8 +341,17 @@ export function renderFiles(ctx, params) {
     if (entry.dir) {
       // Dirs click into ?path= (view state, not the hash). No Delete: the
       // route refuses directories with its own honest sentence, so the UI
-      // never offers a guaranteed refusal.
-      const nameBtn = el("button", "name-btn", entry.name);
+      // never offers a guaranteed refusal. Final-review m11: the folder row
+      // carries the folder glyph — the row reads as a place you go INTO,
+      // not a file with a dead "—" in its size column. The glyph rides
+      // INSIDE the name button (one tap target, the button's text stays the
+      // folder name for the harness and assistive tech).
+      const nameBtn = el("button", "name-btn");
+      const glyph = el("span", "file-folder-icon");
+      glyph.setAttribute("aria-hidden", "true");
+      glyph.appendChild(svgIcon("folder"));
+      nameBtn.appendChild(glyph);
+      nameBtn.appendChild(document.createTextNode(entry.name));
       nameBtn.type = "button";
       nameBtn.setAttribute("aria-label", "Open folder " + entry.name);
       nameBtn.addEventListener("click", () => {
@@ -357,7 +366,10 @@ export function renderFiles(ctx, params) {
       row.appendChild(el("span", "file-name", entry.name));
     }
 
-    const size = el("span", "file-size", entry.dir ? "\u2014" : humanSize(entry.size));
+    // Folders get no size (a directory's byte count means nothing) — the
+    // empty cell keeps the size/time columns aligned; files carry the
+    // humanised size and the exact byte count in the title.
+    const size = el("span", "file-size", entry.dir ? "" : humanSize(entry.size));
     if (!entry.dir) size.title = entry.size + " bytes";
     row.appendChild(size);
 

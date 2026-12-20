@@ -93,9 +93,20 @@ try {
 <div id="app" class="app-shell" data-shell="panel" data-authed="false">
 
   <aside id="sidebar" class="sidebar" aria-label="Homebase">
-    <!-- The wordmark is home; the ◆ mark is inline (no external asset) and
-         aria-hidden, so the link's accessible name stays "Homebase". -->
-    <a class="wordmark" href="#/"><span class="wordmark-mark" aria-hidden="true">◆</span>Homebase</a>
+    <!-- The drawer head (final-review m10): the wordmark plus the drawer's
+         VISIBLE close — a touch device has no Escape, and the dim strip
+         outside the sheet was the only way out on a phone. The button hides
+         on desktop (the sidebar is static chrome there) and for guests (the
+         drawer refuses them); phones and the assistant route show it. The
+         backdrop stays the second way out. -->
+    <div class="sidebar-head">
+      <!-- The wordmark is home; the ◆ mark is inline (no external asset) and
+           aria-hidden, so the link's accessible name stays "Homebase". -->
+      <a class="wordmark" href="#/"><span class="wordmark-mark" aria-hidden="true">◆</span>Homebase</a>
+      <button id="sidebar-close" class="icon-btn sidebar-close" type="button" aria-label="Close navigation">
+        <svg class="icon"><use href="#icon-x"></use></svg>
+      </button>
+    </div>
     <!-- Wayfinding (spec): the two real destinations in the words a
          non-technical person recognises — Sandboxes (the day-to-day home,
          with every sandbox listed beneath it) and System Settings (the
@@ -110,8 +121,9 @@ try {
       <a class="nav-link" href="#/server">System Settings</a>
     </nav>
     <div class="sidebar-footer">
-      <!-- The quiet server-status digest ("● ready — N sandboxes"), shown
-           only once a session made GET /api/state readable. -->
+      <!-- The quiet server-status digest ("● ready — N sandboxes" once the
+           system image exists, "● setting up — N sandboxes" until then),
+           shown only once a session made GET /api/state readable. -->
       <span class="status" id="server-status" aria-live="polite"></span>
       <!-- Account area: reserved for the signed-in identity; stays hidden
            until a surface fills it (no fake affordance today). -->

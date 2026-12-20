@@ -32,7 +32,7 @@ func TestShellMarkupIDsAreUnique(t *testing.T) {
 		"sidebar", "topbar", "view", "home-drawer-backdrop",
 		"command-trigger", "sidebar-toggle", "sidebar-nav",
 		"server-status", "theme-toggle", "new-sandbox",
-		"context-title", "sidebar-sandboxes",
+		"context-title", "sidebar-sandboxes", "sidebar-close",
 	} {
 		needle := `id="` + id + `"`
 		if n := strings.Count(html, needle); n != 1 {

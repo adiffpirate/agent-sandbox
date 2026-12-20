@@ -432,6 +432,13 @@ export function renderServer(ctx) {
     if (desc) body.appendChild(descNode);
     if (chips) body.appendChild(chips);
     if (extra) body.appendChild(extra);
+    // Final-review m5: a card whose body carries the service rows (Web
+    // browse) is taller than its 40px icon — the row's centering floated the
+    // tile beside the service rows instead of the title. Those cards
+    // top-align the icon with the title row.
+    if (extra && extra.querySelector(".detail-row")) {
+      card.classList.add("mgmt-card-rows");
+    }
     card.appendChild(body);
     // Self-eval round 1 (Minor-1): same action GROUP as the sandbox page's
     // mgmtCard — on a phone the verbs wrap whole and right-align instead of
@@ -500,16 +507,23 @@ export function renderServer(ctx) {
     const set = !!(host && port);
     const chips = ep && ep.keySet ? chipBox(["key set"]) : null;
     const extra = el("div");
-    const probeLine = statusLine();
-    if (probe) {
-      probeLine.className = "result-line " + (probe.answered ? "is-ok" : "is-muted");
-      probeLine.textContent = probing ? "Asking the model endpoint\u2026" : probe.text;
-      probeLine.hidden = false;
-    } else {
-      probeLine.textContent = "Asking the model endpoint\u2026";
-      probeLine.hidden = false;
+    // Final-review m4: with NO endpoint configured there is nothing to probe
+    // — the old code printed "The endpoint is not answering." beside "No
+    // model endpoint set yet.", implying a failed probe of a configured
+    // endpoint. The probe line (asking… + verdict) exists only once an
+    // endpoint is set.
+    if (set) {
+      const probeLine = statusLine();
+      if (probe) {
+        probeLine.className = "result-line " + (probe.answered ? "is-ok" : "is-muted");
+        probeLine.textContent = probing ? "Asking the model endpoint\u2026" : probe.text;
+        probeLine.hidden = false;
+      } else {
+        probeLine.textContent = "Asking the model endpoint\u2026";
+        probeLine.hidden = false;
+      }
+      extra.appendChild(probeLine);
     }
-    extra.appendChild(probeLine);
     if (modelLine) {
       const line = el("p", "result-line " + modelLine.kind, modelLine.text);
       line.setAttribute("role", "status");
@@ -649,6 +663,12 @@ export function renderServer(ctx) {
     if (green && rows.advisory.length) {
       extra.appendChild(el("p", "panel-note",
         rows.advisory.map((row) => row.name).join(", ") + " not found (optional)."));
+    }
+    // Final-review m7: the verdict line names KVM without saying what it is.
+    // The pinned sentence stays verbatim; the plain gloss rides beside it.
+    if (green && kvm && kvm.ok) {
+      extra.appendChild(el("p", "panel-note",
+        "KVM is hardware virtualization \u2014 each sandbox runs in its own isolated machine on this server."));
     }
     return mgmtCard({
       icon: "list",
@@ -806,8 +826,10 @@ export function renderServer(ctx) {
 
     const body = [
       el("p", "card-desc", "Every sandbox starts fresh from the new image on its next start."),
+      // Final-review m7: "VM working state" gets its plain gloss — the state
+      // lives inside the sandbox's own machine — beside the exact fact.
       el("p", "panel-note",
-        "Each sandbox\u2019s VM working state \u2014 the assistants\u2019 in-VM homes and memory included \u2014 is replaced. Shared folders, settings and passwords are untouched."),
+        "Each sandbox\u2019s VM working state \u2014 the assistants\u2019 in-VM homes and memory, everything inside the sandbox\u2019s own machine \u2014 is replaced. Shared folders, settings and passwords are untouched."),
       backup.label,
       el("p", "panel-note", "The backup holds the assistant\u2019s own files, not your folder. The three newest backups are kept."),
       el("p", "panel-note", "Every sandbox is stopped while the image builds. It takes 15\u201325 minutes."),
@@ -996,6 +1018,13 @@ export function renderServer(ctx) {
         row.appendChild(el("span", "img-size", img.size || ""));
         list.appendChild(row);
       }
+      // Final-review m12: the list is bounded (~6 rows) and scrolls inside
+      // its frame — without a cue the hidden rows are invisible. The count
+      // label says what the list holds, and tells the operator to scroll
+      // when there is more below the fold.
+      const n = catalog.images.length;
+      box.appendChild(el("p", "panel-note",
+        n + (n === 1 ? " image" : " images") + (n > 6 ? " \u2014 scroll for more." : " available.")));
       box.appendChild(list);
       return box;
     }
@@ -1037,7 +1066,10 @@ export function renderServer(ctx) {
         pullRow,
         el("p", "panel-note",
           "A pull runs here on the server. While it runs, a rebuild cannot start and sandboxes cannot start or stop."),
-        el("p", "panel-note", "Docker on the host is root-equivalent: an image a sandbox is given runs with the server\u2019s Docker privileges."),
+        // Final-review m7: "root-equivalent" gets its plain gloss — the same
+        // power as the server itself — beside the exact fact.
+        el("p", "panel-note",
+          "Docker on the host is root-equivalent \u2014 the same power as the server itself: an image a sandbox is given runs with the server\u2019s Docker privileges."),
         line,
       ],
       actions: [close],
@@ -1077,6 +1109,11 @@ export function renderServer(ctx) {
       if (passing.length) {
         body.push(el("p", "panel-note", "Ready:"));
         body.push(chipBox(passing.map((row) => row.name)));
+        // Final-review m7: the cloud is a wall of the server's own
+        // identifiers — one plain sentence says what those names ARE, and
+        // every identifier stays.
+        body.push(el("p", "panel-note",
+          "Each name is one check on this server \u2014 /dev/kvm is hardware virtualization, and the others are the tools needed to build the system image and run a sandbox."));
       }
       body.push(el("p", "panel-note",
         "Optional rows are advice: only the Docker add-on needs docker. Everything else is needed to build the system image and run a sandbox."));

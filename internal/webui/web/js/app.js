@@ -162,7 +162,9 @@ function initTheme() {
 }
 
 /* --------------------------- chrome ownership --------------------------- */
-/* The header status digest ("● ready — N sandboxes"), the auth-aware chrome
+/* The header status digest ("● ready — N sandboxes", or the honest
+   "● setting up — N sandboxes" until the system image exists), the
+   auth-aware chrome
    hiding, and the active-nav marking moved into js/shell.js (Homebase shell,
    Task 3.1): setStatus, setShellMode, setActiveNav, setContextTitle,
    setSidebarSandboxes. This file only decides WHEN they run — the same points

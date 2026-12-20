@@ -259,6 +259,13 @@ export function initShell({ onPalette } = {}) {
   const backdrop = byId("home-drawer-backdrop");
   if (backdrop) backdrop.addEventListener("click", () => setDrawerOpen(false));
 
+  // Final-review m10: the drawer's visible close button (the X in the drawer
+  // head) — same transition as every other close path, so focus returns to
+  // the opener. It only renders where the drawer overlays content (phones,
+  // the assistant route); the wiring is harmless everywhere else.
+  const closeBtn = byId("sidebar-close");
+  if (closeBtn) closeBtn.addEventListener("click", () => setDrawerOpen(false));
+
   const trigger = byId("command-trigger");
   if (trigger) {
     trigger.addEventListener("click", () => {
@@ -357,19 +364,28 @@ export function setActiveNav(hash) {
 }
 
 /* ---------------------------- status digest ----------------------------- */
-/* "● ready — N sandboxes" (the digest the header carried before the shell
-   redesign). The dot and count only show once a session made
-   GET /api/state readable; null clears. aria-live="polite" lives on the
-   element itself (index.html). */
+/* "● ready — N sandboxes" once the system image exists; "● setting up — N
+   sandboxes" (hollow dot) until it does (final-review m3: "ready" overstated
+   readiness on an unconfigured server). The dot and count only show once a
+   session made GET /api/state readable; null clears. aria-live="polite"
+   lives on the element itself (index.html). */
 export function setStatus(state) {
   const span = byId("server-status");
   if (!span) return;
   clear(span);
   if (!state) return;
-  const dot = el("span", "status-dot is-live");
+  // Final-review m3: "ready" overstated readiness on a server that cannot
+  // run a sandbox yet (shot 04-c03: "ready — 0 sandboxes" beside a checklist
+  // of Not built / Not set / Idle). The digest only claims "ready" once the
+  // system image exists — the one setup fact GET /api/state carries — with a
+  // filled dot; until then it says "setting up" with a hollow one. The count
+  // stays honest either way.
+  const golden = !!(state.golden && state.golden.present);
+  const dot = el("span", "status-dot " + (golden ? "is-live" : "is-stopped"));
   const count = state.sandboxes ? state.sandboxes.length : 0;
   span.appendChild(dot);
-  span.appendChild(document.createTextNode(" ready \u2014 " + count + (count === 1 ? " sandbox" : " sandboxes")));
+  span.appendChild(document.createTextNode(
+    (golden ? " ready " : " setting up ") + "\u2014 " + count + (count === 1 ? " sandbox" : " sandboxes")));
 }
 
 /* --------------------------- context title ------------------------------ */

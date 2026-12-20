@@ -66,7 +66,11 @@ export function renderFirstRun(ctx) {
   modelSection.appendChild(keyField.node);
 
   const endpointActions = el("div", "actions");
-  const saveButton = el("button", "btn btn-outline", "Save");
+  // Final-review m1: the model section's Save is the section's filled CTA
+  // (the same verb in the model dialog is filled) — an operator can set only
+  // the passphrase and leave the endpoint unsaved, and the hierarchy says
+  // which verb carries the section. Test connection stays the outline probe.
+  const saveButton = el("button", "btn btn-primary", "Save");
   saveButton.type = "button";
   const testButton = el("button", "btn btn-outline", "Test connection");
   testButton.type = "button";

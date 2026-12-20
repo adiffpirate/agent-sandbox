@@ -336,6 +336,11 @@ func TestKeyTokenPairsMeetWcagAA(t *testing.T) {
 		// in EVERY ramp, so a future dark palette cannot sink the toast
 		// silently (the gallery has no dark-toast shot to catch it by eye).
 		{"--ink", "--surface-raised", 4.5},
+		// Final-review m8: the disabled-button treatment is muted ink on the
+		// neutral chip wash (the old opacity-.5 accent fill measured ~2.18:1)
+		// — the pair must clear AA in EVERY ramp, or the disabled CTA is
+		// unreadable exactly when the server is busy.
+		{"--muted", "--chip-bg", 4.5},
 	}
 	ramps := map[string]string{
 		"light": cssBlock(t, css, ":root {"),

@@ -317,6 +317,20 @@ a { color: inherit; }
 .wordmark:hover { background: rgba(255, 255, 255, 0.06); }
 .wordmark-mark { color: var(--accent-bright); font-size: 14px; line-height: 1; }
 
+/* Drawer head (final-review m10): the wordmark + the drawer's visible close.
+   The X is the touch device's Escape — the sidebar is static chrome on
+   desktop (no close needed there) and guests never get the drawer, so the
+   button hides in both; the 899px phone block and the assistant route show
+   it (the backdrop stays the second way out). Graphite chrome: it rides the
+   sidebar's own ink set like the theme toggle. The hide/show rules are
+   SCOPED to .sidebar (.sidebar .sidebar-close, specificity 0-2-0) so they
+   outrank the later bare .icon-btn { display: inline-flex } rule — an
+   unscoped hide lost to it and painted the X on the desktop chrome. */
+.sidebar-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.sidebar .sidebar-close { display: none; flex: none; }
+
 /* Primary nav as quiet pills; the active one carries the ink, the weight,
    a soft cobalt tint, and a left indicator — the current page, marked. */
 .sidebar-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 24px; }
@@ -486,6 +500,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   box-shadow: var(--shadow-lg);
   transition: transform var(--dur-slow) var(--ease), visibility var(--dur-slow);
 }
+.app-shell[data-shell="assistant"] .sidebar-close { display: inline-flex; }
 .app-shell[data-shell="assistant"].drawer-open .sidebar {
   transform: translateX(0);
   visibility: visible;
@@ -702,7 +717,8 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 #app[data-authed="false"] #sidebar-account,
 #app[data-authed="false"] #sidebar-toggle,
 #app[data-authed="false"] #topbar,
-#app[data-authed="false"] #new-sandbox { display: none; }
+#app[data-authed="false"] #new-sandbox,
+#app[data-authed="false"] .sidebar-close { display: none; }
 #app[data-authed="false"] .app-main { margin-left: 0; }
 /* The guest screens center their card in the column (Task 9): auto margins
    are the SAFE flex centering — they collapse to 0 when the content is
@@ -793,7 +809,17 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
               color var(--dur) var(--ease), filter var(--dur) var(--ease),
               transform var(--dur) var(--ease);
 }
-.btn:disabled { opacity: 0.5; cursor: default; }
+/* Final-review m8: a disabled button is never half-stamped accent — white
+   at opacity .5 over the cobalt fill measured ~2.18:1 (shot 31-d22b). The
+   disabled language is explicit per variant instead: muted ink on the
+   neutral chip wash (readable in both ramps, pinned in
+   color_contract_test), hairline borders for the outlines, and the pointer
+   says default. */
+.btn:disabled { cursor: default; }
+.btn-primary:disabled { background: var(--chip-bg); color: var(--muted); }
+.btn-outline:disabled { color: var(--muted); border-color: var(--line); }
+.btn-danger-outline:disabled { color: var(--muted); border-color: var(--line); }
+.btn-quiet:disabled { color: var(--muted); }
 /* Press feedback: every button answers a click with a hair of travel. */
 .btn:active:not(:disabled) { transform: translateY(1px); }
 /* The single filled accent action (view rule: at most one per screen, plus
@@ -1525,6 +1551,20 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   display: flex; justify-content: space-between; align-items: center;
   gap: 8px; margin-top: 18px;
 }
+/* The create gate's blocking notice (final-review m2): a red-bordered line
+   in the wizard's refusal register — the danger token reads on both ramps —
+   with the System Settings link as the way out. Deliberately NOT .error-line
+   (the step's own refusal line has its own mark/clear coupling). */
+.wiz-gate {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-btn);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.wiz-gate a { color: inherit; font-weight: 600; }
 /* Long-action progress: scrollable log tail and a bar that advances on job
    step counts. */
 .panel-wide .progress { margin: 10px 0 8px; }
@@ -1593,6 +1633,12 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 }
 .mgmt-card { display: flex; align-items: center; gap: 16px; padding: 18px 20px; }
 .mgmt-card .icon-tile { width: 40px; height: 40px; border-radius: 12px; }
+/* Final-review m5: a card whose body carries the service rows (Web browse)
+   is taller than its 40px icon — the row's centering floated the tile
+   beside the service rows instead of the title. Those cards top-align the
+   icon with the title row (server.js adds the class when the body carries
+   .detail-row rows). */
+.mgmt-card-rows { align-items: flex-start; }
 /* Self-eval round 1 (Minor-1): a card's verbs ride in ONE group, never as
    loose siblings of the icon and body. On a wide row the group sits flush
    right exactly as before (the body's flex-grow absorbs the slack); on a
@@ -1646,13 +1692,20 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
    always shrink instead of overflowing). word-break: break-all shredded
    every word at the line edge, even ones that fit whole on the next line. */
 .file-name { flex: 1; font-size: 14px; overflow-wrap: anywhere; }
-/* Directory names are buttons (the folder is view state, not a hash route). */
+/* Directory names are buttons (the folder is view state, not a hash route).
+   Final-review m11: the button carries the folder glyph (icon + name in one
+   tap target), so a folder row reads as navigation. */
 .name-btn {
   background: none; border: 0; padding: 0; margin: 0;
   font: inherit; font-size: 14px; font-weight: 600; color: var(--ink);
   cursor: pointer; text-align: left; overflow-wrap: anywhere;
+  display: inline-flex; align-items: center; gap: 8px;
 }
 .name-btn:hover { text-decoration: underline; }
+/* The folder glyph: quiet muted ink, fixed size — the row's affordance,
+   never louder than the name (final-review m11). */
+.file-folder-icon { display: inline-flex; flex: none; color: var(--muted); }
+.file-folder-icon .icon { width: 17px; height: 17px; }
 /* Row columns (Task 11, m9): size right-aligns into its own column and the
    timestamp keeps tabular figures, so a folder of rows scans as a table
    instead of ragged grey fragments. */
@@ -1684,17 +1737,14 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   box-shadow: inset 0 -2px 0 var(--accent);
   font-weight: 600;
 }
-/* Raw server name above the block (support parity): a mono chip with a
-   hairline frame — a labeled fact, not a bare grey word floating over the
-   console. */
+/* The raw server name above the block (support parity, final-review m6):
+   QUIET caption text — "Source: boot" in the muted caption register. The old
+   bordered mono pill sat directly under the active tab with the same shape
+   as .log-tab and read as a second, clickable tab; the fact stays, the
+   chrome goes. Mono keeps the raw name distinct from prose. */
 .log-caption {
-  display: inline-block;
   font-family: var(--font-mono); font-size: 11.5px;
   color: var(--muted);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  padding: 2px 10px;
   margin: 8px 0 6px;
 }
 /* The tail block reuses .log-block (mono, dark); it scrolls internally so the
@@ -1767,6 +1817,10 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .app-shell.drawer-open .sidebar { transform: translateX(0); visibility: visible; }
   .app-main { margin-left: 0; }
   .topbar .sidebar-toggle { display: inline-flex; }
+  /* The drawer's visible close (final-review m10): the sheet slides over the
+     content here, so the X rides the drawer head. Scoped to .sidebar so it
+     outranks the base hide (same specificity, later in the file). */
+  .sidebar .sidebar-close { display: inline-flex; }
   .topbar { padding: 10px 14px; gap: 8px; }
   .command-trigger { padding: 7px 9px; }
   /* Only the trigger's own label/kbd hide: the palette's Esc chip shares
@@ -1833,8 +1887,15 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .sandbox-panel-body { padding: 16px; }
 
   .btn { min-height: 42px; }
-  .btn-sm { min-height: 38px; }
-  .icon-btn { min-width: 40px; min-height: 40px; }
+  /* Final-review m9: the 44px touch floor on phones — the small button and
+     the icon button grew with it (the review measured .btn-sm at 38px and
+     .icon-btn at 40px; the log tab at ~29px and the palette trigger at
+     ~35x31 below). Desktop visuals are untouched: every rule here lives in
+     the 640px block. */
+  .btn-sm { min-height: 44px; }
+  .icon-btn { min-width: 44px; min-height: 44px; }
+  .log-tab { min-height: 44px; }
+  .command-trigger { min-width: 44px; min-height: 44px; justify-content: center; }
   /* The setup surface stacks its field rows on phones and returns the
      compact inputs to a thumb-friendly height (flex:none keeps the stacked
      fields at content height — the row's flex:1 1 0 is a desktop measure). */

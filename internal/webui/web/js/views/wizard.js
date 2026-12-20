@@ -220,8 +220,35 @@ export function renderWizard(ctx, root, hooks = {}) {
     return row;
   }
 
+  /* Final-review m2 — the create gate. A server with no system image cannot
+     create a sandbox (the orchestrator refuses with "Build the system image
+     first."), so the wizard says so AT STEP 1 instead of letting the operator
+     walk all five steps to meet the refusal at Create: a blocking notice with
+     the link to System Settings, and the Create verb itself stays disabled
+     until an image exists. The nav CTAs (topbar action, ghost tile) stay
+     functional — the wizard is still walkable to review, and the server
+     remains the authority on create. The gate reads ctx.state.golden (the
+     live GET /api/state DTO) and blocks ONLY on a known-absent image: an
+     unreadable state never blocks a create that might succeed. */
+  function goldenMissing() {
+    const golden = ctx.state && ctx.state.golden;
+    return !!(golden && golden.present === false);
+  }
+
+  function goldenGateNotice() {
+    const box = el("p", "wiz-gate");
+    box.appendChild(document.createTextNode(
+      "This server has no system image yet \u2014 a sandbox cannot be created until one exists. Build one in "));
+    const link = el("a", null, "System Settings");
+    link.href = "#/server";
+    box.appendChild(link);
+    box.appendChild(document.createTextNode(" first."));
+    return box;
+  }
+
   /* --------------------------- step 1: Name --------------------------- */
   function stepName(nextButton) {
+    if (goldenMissing()) panel.appendChild(goldenGateNotice());
     panel.appendChild(el("p", "panel-note",
       "Letters, digits, spaces or hyphens. Up to 40 characters."));
     const field = el("label", "field");
@@ -447,6 +474,11 @@ export function renderWizard(ctx, root, hooks = {}) {
 
     panel.appendChild(el("p", "panel-note",
       "Nothing needed here? Leave everything off \u2014 you can add add-ons later from the sandbox page."));
+
+    // Final-review m2: the create gate's notice rides the step whose only
+    // verb is Create — the disabled footer verb above it needs its reason
+    // right there, with the link to the fix.
+    if (goldenMissing()) panel.appendChild(goldenGateNotice());
   }
 
   function imagePicker() {
@@ -554,6 +586,13 @@ export function renderWizard(ctx, root, hooks = {}) {
     const next = el("button", "btn btn-primary", step === 4 ? "Create sandbox" : "Next");
     next.type = "button";
     next.addEventListener("click", () => tryAdvance());
+    // Final-review m2: the create gate's other half — with no system image
+    // the wizard never offers a Create the server would refuse (the step-5
+    // notice above the footer says why, with the link to the fix).
+    if (step === 4 && goldenMissing()) {
+      next.disabled = true;
+      next.title = "This server has no system image yet \u2014 build one in System Settings first.";
+    }
     nav.appendChild(back);
     nav.appendChild(next);
 

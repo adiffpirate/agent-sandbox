@@ -324,11 +324,22 @@ func TestTask11CSSPolish(t *testing.T) {
 			t.Errorf(".log-tab.is-active lost %q — raised surface + accent underline, token-safe in both themes", want)
 		}
 	}
+	// Final-review m6 lockstep: the caption STOPPED being a bordered mono
+	// pill (it read as a second tab under the active one) and became quiet
+	// caption text ("Source: boot"). The old pin demanded a border; the new
+	// one demands the quiet treatment AND forbids the border coming back —
+	// the fact stays (mono raw name + muted), the tab-shaped chrome may not.
 	caption := cssBlock(t, css, ".log-caption {")
-	for _, want := range []string{"var(--font-mono)", "border", "var(--muted)"} {
+	for _, want := range []string{"var(--font-mono)", "var(--muted)"} {
 		if !strings.Contains(caption, want) {
-			t.Errorf(".log-caption lost %q — the raw source name reads as a labeled chip, not a bare grey word (m10)", want)
+			t.Errorf(".log-caption lost %q — the raw source name must stay a quiet labeled fact (m10/m6)", want)
 		}
+	}
+	if strings.Contains(caption, "border") {
+		t.Errorf(".log-caption carries a border again — the bordered mono pill read as a second tab under the active one (final-review m6)")
+	}
+	if strings.Contains(caption, "border-radius") || strings.Contains(caption, "padding") {
+		t.Errorf(".log-caption carries pill chrome again — the caption is quiet text, not a tab-shaped chip (final-review m6)")
 	}
 	block := cssBlock(t, css, ".log-block {")
 	if px := cssPx(t, cssToken(t, block, "font-size")); px < 13 {
