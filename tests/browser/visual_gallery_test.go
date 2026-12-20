@@ -1,11 +1,15 @@
 // visual_gallery_test.go — TestVisualGallery (Phase B Task 7): the evidence
-// harness. It walks EVERY user-visible surface of the panel on a VM-free
-// fixture pair and writes one screenshot per surface — desktop 1280x800 in
+// harness. It walks EVERY user-visible surface of the panel on VM-free
+// fixtures and writes one screenshot per surface — desktop 1280x800 in
 // light, the same surface set again in DARK via the real toggle cycle, and
 // the phone-critical set at 390x844 — so implementers and reviewers can audit
 // the UI as the operator experiences it before the Phase B polish tasks
 // reshape it (the fix round extended dark+phone to every distinct page,
-// modal and panel per the Task 7 review).
+// modal and panel per the Task 7 review). A THIRD fixture (round 4,
+// "gallery-wizard-walk") seeds the minimum honest golden state so the
+// create wizard's UNGATED walk — steps 1-5 + the name refusal — stays in
+// the evidence set while the cold/main fixtures keep the honest no-golden
+// gate shots (interim MIN-3 gates the walk while golden.present is false).
 //
 // It is NOT an acceptance pin: the only assertions are setup sanity (the
 // waits below), the JS-dialog tripwire, the air-gap policy, and the
@@ -17,10 +21,17 @@
 //
 //   - VM-free: the "running" sandbox is the seeded fake sleep process
 //     (seedFakeSandboxes) and the agent is the loopback fake (startFakeAgent);
-//     NO golden image is seeded and NO sandbox lifecycle verb is ever POSTed
-//     (no create/start/stop/restart/reset/restore/delete/rotate-password).
-//     Every modal is opened and then CANCELLED/Escape-closed — the Save/Set/
-//     Stop/Reset/Delete/Restore/Create verbs inside are never clicked.
+//     NO real golden image is ever seeded and NO sandbox lifecycle verb is
+//     ever POSTed (no create/start/stop/restart/reset/restore/delete/
+//     rotate-password). The wizard-walk fixture seeds the minimum honest
+//     DUMMY golden state (seedGalleryGolden: a readable vm-image.stamp — the
+//     only file the present flag reads — plus a placeholder under the
+//     golden's name that says it is a placeholder) so GET /api/state reports
+//     golden.present=true and the create gate stays off; nothing boots (the
+//     create verb is never POSTed, so no code path ever opens the
+//     placeholder). Every modal is opened and then CANCELLED/Escape-closed —
+//     the Save/Set/Stop/Reset/Delete/Restore/Create verbs inside are never
+//     clicked.
 //   - No secret ever reaches a screenshot: the Password card's Reveal is
 //     never clicked (the gallery only opens the "Set the password" modal).
 //   - No real external URL is ever opened: the only cross-origin surface is
@@ -380,6 +391,77 @@ func TestVisualGallery(t *testing.T) {
 	galleryLeaveAssistant(tab)
 	tab.setViewport(1280, 800)
 
+	// ------------------ wizard-walk fixture: seeded golden -------------------
+	// Interim MIN-3 gates the create wizard while golden.present is false, so
+	// the shots above honestly stop the walk at step 1 (the gate + the
+	// disabled Next). The wizard steps are a real product surface, so a THIRD
+	// fixture seeds the minimum honest golden state (seedGalleryGolden: a
+	// readable vm-image.stamp — the only file the present flag reads — plus a
+	// placeholder under the golden's name) in BeforeDaemon and walks the
+	// UNGATED wizard here: steps 1→5 + the name refusal in desktop light, one
+	// dark and one phone step. No VM verb is ever POSTed; every open ends at
+	// Escape/Cancel (Create is never clicked).
+	walk := startFixtureWithOptions(t, "gallery-wizard-walk", &modelCfg{}, fixtureOptions{
+		BeforeDaemon: func(stateDir string, panelPort int) error {
+			return seedGalleryGolden(stateDir)
+		},
+	})
+	defer walk.teardown()
+
+	walk.bootstrapPassphrase(t, galleryPass)
+	walk.clientSignIn(t)
+
+	// Verify the seed flipped golden.present BEFORE any walking: the Go
+	// client reads the same GET /api/state DTO the wizard gate reads, so a
+	// false here would mean the walk silently records the gate again.
+	presentDeadline := time.Now().Add(15 * time.Second)
+	for !walk.state().Golden.Present {
+		if time.Now().After(presentDeadline) {
+			t.Fatalf("gallery-wizard-walk: golden.present never flipped true (seeded stamp unreadable; daemon log tail: %s)", walk.tail())
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	walkAlloc, cancelWalkAlloc := chromeAllocator(t)
+	defer cancelWalkAlloc()
+	walkTab := openTab(t, walkAlloc, walk.panelHost())
+	defer walkTab.cancelTab()
+
+	walkTab.navigate(walk.baseURL + "/")
+	walkTab.signInUI(galleryPass)
+	walkTab.waitForShellAuthed("true")
+	// The seeded regime, browser-side: the empty dashboard's no-golden hint
+	// (the wizard gate's sibling surface) must be ABSENT.
+	walkTab.wantAbsent("The server has no system image yet", "walk-no-golden-hint", 10*time.Second)
+
+	// Light: the full ungated walk — step 1, the honest name refusal, then
+	// steps 2→5, Escape-closed at the end.
+	galleryWizardWalk(walkTab, wizardSlugs{
+		step1: "w01-wizard-name", step1Error: "w01b-wizard-name-error",
+		step2: "w02-wizard-assistant", step3: "w03-wizard-internet",
+		step4: "w04-wizard-sizing", step5: "w05-wizard-addons",
+	}, true)
+
+	// Dark: one ungated step — step 1, the pair with the main fixture's
+	// gated k02 shows the gate notice on/off in the dark ramp. The REAL
+	// toggle cycle auto -> light -> dark, capture, back to auto.
+	walkTab.call(`jsClick('#theme-toggle')`, "walk-theme-light")
+	walkTab.waitExpr(`document.documentElement.getAttribute('data-theme')==='light'`, "walk theme light", 10*time.Second)
+	walkTab.call(`jsClick('#theme-toggle')`, "walk-theme-dark")
+	walkTab.waitExpr(`document.documentElement.getAttribute('data-theme')==='dark'`, "walk theme dark", 10*time.Second)
+	galleryWizardOpenShot(walkTab, "w06-wizard-name-dark", "escape")
+	walkTab.call(`jsClick('#theme-toggle')`, "walk-theme-auto")
+	walkTab.waitExpr(`!document.documentElement.hasAttribute('data-theme')`, "walk theme auto", 10*time.Second)
+
+	// Phone: one ungated step at 390x844 — the pair with the gated m04.
+	// Closes the way the phone walk does (step 1's Cancel).
+	walkTab.setViewport(390, 844)
+	galleryWizardOpenShot(walkTab, "w07-wizard-name-phone", "cancel")
+	walkTab.setViewport(1280, 800)
+
+	walkTab.checkAirGap()
+	walkTab.checkNoDialogs()
+
 	// ------------------------------ final traps ----------------------------------
 	tab.checkAirGap()
 	tab.checkNoDialogs()
@@ -399,12 +481,13 @@ func galleryWizardWalk(tab *browserTab, sl wizardSlugs, withError bool) {
 	tab.clickText("button", "New sandbox", p)
 	tab.wantText("Step 1 of 5 — Name", sl.step1)
 	tab.settle(1200 * time.Millisecond)
-	// Interim MIN-3: the gallery fixture seeds no golden, so the create gate
+	// Interim MIN-3: the main/cold fixtures seed no golden, so the create gate
 	// shows and the footer verb is DISABLED on every step — the gate blocks
 	// the walk, not only the final CTA, and the notice's System Settings link
-	// is the way forward. The walk therefore stops at step 1 (the shot records
-	// the gate + the disabled Next); with a seeded golden the walk runs as
-	// before and the step shots return.
+	// is the way forward. The walk therefore stops at step 1 there (the shot
+	// records the gate + the disabled Next); the round-4 wizard-walk fixture
+	// seeds a dummy golden state and runs the full walk there, so the step
+	// shots stay in the evidence set.
 	if got := tab.jsStr(`(function(){var g=document.querySelector('.overlay-sheet .wiz-gate');var b=matchEl(Array.from(document.querySelectorAll('.overlay-sheet .wiz-nav button')),'Next',false);return (g?'GATE':'NOGATE')+'|'+(b?String(b.disabled):'NONEXT');})()`); got == "GATE|true" {
 		tab.shot(sl.step1)
 		tab.pressKey(kb.Escape)
@@ -447,6 +530,25 @@ func galleryWizardWalk(tab *browserTab, sl wizardSlugs, withError bool) {
 	tab.shot(sl.step5)
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`all('.overlay-backdrop').length===0`, sl.step5+"-closed", 10*time.Second)
+}
+
+// galleryWizardOpenShot opens the create wizard from the topbar, VERIFIES the
+// gate notice is absent (the seeded regime — a gated frame here would mean
+// the seed did not take), shoots the step-1 frame, and closes the overlay.
+// closer names the way out: "escape" (the desktop dark capture) or "cancel"
+// (step 1's Cancel — the phone walk's proven close at 390x844).
+func galleryWizardOpenShot(tab *browserTab, slug, closer string) {
+	tab.call(`jsClick('#new-sandbox')`, slug+"-open")
+	tab.wantText("Step 1 of 5 — Name", slug+"-step1")
+	tab.waitExpr(`!document.querySelector('.overlay-sheet .wiz-gate')`, slug+"-ungated", 10*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+	if closer == "cancel" {
+		tab.clickText("button", "Cancel", slug+"-cancel")
+	} else {
+		tab.pressKey(kb.Escape)
+	}
+	tab.waitExpr(`all('.overlay-backdrop').length===0`, slug+"-closed", 10*time.Second)
 }
 
 // galleryWaitModelOptions gives the live endpoint probe a bounded, lenient
@@ -803,4 +905,43 @@ func seedGalleryFiles(stateDir string) error {
 		}
 	}
 	return nil
+}
+
+// seedGalleryGolden seeds the wizard-walk fixture's state dir with the
+// minimum honest golden state BEFORE the daemon boots (it runs inside
+// fixtureOptions.BeforeDaemon). What the daemon actually requires for
+// golden.present=true (read from internal/api/state.go + internal/api/
+// diagnostics.go -> internal/build.ReadStamp): <stateDir>/vm-image.stamp
+// must be READABLE — the present flag flips on a successful read alone; no
+// field is required and no image file is consulted. The seed writes exactly
+// what that contract names, plus the placeholder the stamp points at:
+//
+//   - vm-image.stamp (internal/build stamp.go's stampFile) in
+//     build.WriteStamp's exact key=value shape, with clearly-seeded gallery
+//     values (never a real build's provenance) and a valid RFC3339 built
+//     stamp;
+//   - vm-golden-image.qcow2 (build.go's goldenImageName) as a text file
+//     that SAYS it is a placeholder, so the state dir is self-consistent
+//     with the stamp. Nothing ever opens it: the gallery never POSTs a
+//     create verb, and no daemon path reads the image file for the present
+//     flag (only the build/clean paths and the create runner touch it).
+//
+// This is file seeding only — no API response is faked, no VM boots.
+func seedGalleryGolden(stateDir string) error {
+	stamp := strings.Join([]string{
+		"base_image=gallery-fixture-seed (no base image downloaded)",
+		"opencode=gallery-seed",
+		"hermes=gallery-seed",
+		"hermes-webui=gallery-seed",
+		"built=" + time.Now().UTC().Format(time.RFC3339),
+		"builder=go",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "vm-image.stamp"), []byte(stamp), 0600); err != nil {
+		return err
+	}
+	placeholder := "Gallery fixture placeholder — NOT a bootable qcow2 image.\n" +
+		"The wizard-walk fixture seeds this name plus vm-image.stamp so GET /api/state\n" +
+		"reports golden.present=true and the create gate stays off. No VM is ever\n" +
+		"booted from it (the gallery never POSTs a create verb).\n"
+	return os.WriteFile(filepath.Join(stateDir, "vm-golden-image.qcow2"), []byte(placeholder), 0600)
 }

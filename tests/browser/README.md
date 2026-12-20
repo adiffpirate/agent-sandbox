@@ -261,11 +261,12 @@ ASB_BROWSER_E2E=1 ASB_VISUAL_GALLERY=1 \
   go test -count=1 -run TestVisualGallery -v -timeout 5m
 ```
 
-Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` — 96 shots on the
-2026-12-20 fix-round baseline: 45 desktop-light (cold sign-in/first-run/empty
+Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` — 95 shots on the
+round-4 baseline: 46 desktop-light (cold sign-in/first-run/empty
 dashboard/checklist, populated + empty dashboard, wizard step 1 under the
-create gate (the fixture seeds no golden, so interim MIN-3 blocks the walk —
-steps 2-5 + the name refusal return only in a seeded regime), stopped +
+create gate (the cold/main fixtures seed no golden, so interim MIN-3 blocks
+their walk — the gate notice + the disabled Next IS the honest shot there),
+stopped +
 running sandbox pages, all ten sandbox modals
 opened-then-cancelled (interim D-2: the Restore modal on its red destructive
 paper with the danger-outline commit; interim D-3: the Stop modal's commit in
@@ -274,16 +275,37 @@ dialogs' neutral-Cancel hover shots, files, logs, the seven System Settings
 cards + a
 scrolled lower-cards shot + its five dialogs, the palette
 open/filtered/empty, the framed assistant + drawer + settings panel top/danger
-+ nested modal, honest stopped/missing assistant states), 40 dark-theme
++ nested modal, honest stopped/missing assistant states, and the
+wizard-walk fixture's UNGATED wizard walk — steps 1-5 + the name refusal
+(w01-w05, see below); 37 dark-theme
 recaptures of every distinct page/modal/panel (the cold sign-in guest screen
-— Task 9 review minor — dashboard, wizard 1-5, both
+— Task 9 review minor — dashboard, wizard step 1 under the gate, both
 sandbox pages, all ten sandbox modals + the danger-Cancel hover shots — the
 ramp where the theme-flipped hover wash used to swallow the fixed paper ink
 at ~1.01:1 (Task 10 fix round I-2), stop modal, files, logs, server +
 scrolled + all five server dialogs, framed assistant + drawer + panel
-top/danger, stopped/missing states, palette), and 11 phone-390x844 (dashboard,
-drawer, palette, wizard, sandbox page, server, files, logs, Internet +
-instructions modals, panel over the frame). The hover shots park a REAL CDP
+top/danger, stopped/missing states, palette, and the wizard-walk fixture's
+ungated wizard step 1 (w06)); and 12 phone-390x844 (dashboard,
+drawer, palette, wizard under the gate, sandbox page, server, files, logs,
+Internet +
+instructions modals, panel over the frame, and the wizard-walk fixture's
+ungated wizard step 1 (w07)).
+
+The wizard-walk fixture ("gallery-wizard-walk", round 4) exists because
+interim MIN-3 gates the create wizard while `golden.present` is false: the
+gate shots above honestly record that regime, but the wizard steps are a
+real product surface and must stay in the evidence set. Its `BeforeDaemon`
+hook seeds the minimum honest golden state the daemon reads for the present
+flag (`seedGalleryGolden`): a `vm-image.stamp` in `build.WriteStamp`'s
+key=value shape — a READABLE stamp is all `GET /api/state`/diagnostics need
+to report `golden.present=true`, no field is required — plus a placeholder
+file under `vm-golden-image.qcow2`'s name that says it is a placeholder. No
+API response is faked, no VM verb is POSTed (Create is never clicked; no
+code path ever opens the placeholder), and the test verifies `present`
+flipped via the state DTO before walking and that the gate notice is absent
+whenever the wizard opens.
+
+The hover shots park a REAL CDP
 pointer on the modal's Cancel and fail unless the button's computed
 background is the resolved `--red-tile` wash — a dead hover can never pass
 itself off as evidence. At start the harness removes the
@@ -292,7 +314,8 @@ previous run's `*.png` from the resolved run dir (scoped to
 never keeps stale evidence.
 `ASB_SHOTS_RUNID` overrides the run-id subdir so consecutive gallery
 iterations are comparable (omit it and the UTC stamp applies, as everywhere
-else). Safety contract: no golden image, no sandbox lifecycle verb, no
+else). Safety contract: no real golden image (the wizard-walk fixture's
+dummy stamp + placeholder are never booted), no sandbox lifecycle verb, no
 Reveal click, no external URL; the agent origin is opted into only while an
 assistant route is framed. Like every shots dir, it may contain secrets from
 other scenarios' runs — look before publishing.
