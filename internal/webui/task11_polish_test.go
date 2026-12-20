@@ -61,6 +61,15 @@ func TestWizardProgressAndErrorCoupling(t *testing.T) {
 		}
 	}
 
+	// M-4 (fix round): clearing the mark clears the red LINE too — typing is
+	// the operator's fix, and a clean border beside a live red sentence is a
+	// mixed signal. The browser pin reads both halves live; this pins the
+	// wiring so the line retirement cannot be deleted silently.
+	clearFn := jsSlice(t, wiz, "function clearFieldError() {", "/* The progress row")
+	if !strings.Contains(clearFn, "errorNode.hidden = true") {
+		t.Errorf("clearFieldError() does not retire the error line — the field mark and the red sentence must clear together (M-4)")
+	}
+
 	// Footer hierarchy: exactly one filled primary per step (Next, and
 	// Create sandbox on step 5); Cancel/Back stay the outline escape.
 	if !strings.Contains(wiz, `el("button", "btn btn-primary", step === 4 ? "Create sandbox" : "Next")`) {
@@ -211,6 +220,16 @@ func TestTask11CSSPolish(t *testing.T) {
 	if !strings.Contains(sel, "color-mix(in srgb, var(--accent)") {
 		t.Errorf(".wiz-tile.is-selected has no token-derived accent wash — the selected background must be visible on both ramps")
 	}
+	// M-1 (fix round): engines without color-mix() drop the wash declaration
+	// and keep the raised-surface fallback — so the fallback must EXIST and
+	// ride BEFORE the color-mix line (later declaration wins where supported).
+	// Without it an unsupported browser degrades to border-only.
+	if !strings.Contains(sel, "background: var(--surface-raised);") {
+		t.Errorf(".wiz-tile.is-selected has no background: var(--surface-raised) fallback — a pre-color-mix engine would render the selected tile border-only (M-1)")
+	}
+	if fb, wash := strings.Index(sel, "background: var(--surface-raised)"), strings.Index(sel, "color-mix(in srgb, var(--accent)"); fb < 0 || wash < 0 || fb > wash {
+		t.Errorf(".wiz-tile.is-selected's fallback must sit BEFORE the color-mix wash — the wash is the later, preferred declaration; unsupported engines keep the raised surface (M-1)")
+	}
 
 	// Error coupling: the offending control's border goes to the danger
 	// token, and it survives focus (the rule must outrank the accent focus
@@ -227,6 +246,16 @@ func TestTask11CSSPolish(t *testing.T) {
 	if !strings.Contains(css, "input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border-color: var(--danger); }") {
 		t.Errorf("the has-error border rule has no :focus companions — the accent focus border would swallow the error highlight while typing")
 	}
+	// M-3 (fix round): the error rule rides AFTER the muted hover rule, so
+	// an unfocused refused field keeps its red border under the pointer —
+	// with the old order the equal-specificity input:hover rule greyed it
+	// out. Moving the hover rule back above would regress this; the order
+	// pin fails, not a screenshot.
+	errAt := strings.Index(css, "input.has-error, select.has-error")
+	hovAt := strings.Index(css, "input:hover, select:hover, textarea:hover")
+	if errAt < 0 || hovAt < 0 || errAt < hovAt {
+		t.Errorf("the has-error border rule no longer sits after input:hover — the pointer would grey out a refused field's red border (M-3)")
+	}
 
 	// Field labels legible: one step above the old 12px floor.
 	label := cssBlock(t, css, ".field-label {")
@@ -241,8 +270,10 @@ func TestTask11CSSPolish(t *testing.T) {
 	}
 
 	// Phone wizard sheet: content-hugging (no 500px void), nav still pins
-	// via margin-top: auto whenever the sheet has free space.
-	m640 := mediaBlock(t, css, "@media (max-width: 640px)")
+	// via margin-top: auto whenever the sheet has free space. (braceBlock,
+	// not mediaBlock: the balanced scan captures EXACTLY the @media block —
+	// the I-1 fix round prefers it for the sweep map's exactness.)
+	m640 := braceBlock(t, css, "@media (max-width: 640px)")
 	sheetPhone := cssBlock(t, m640, ".overlay-sheet {")
 	if strings.Contains(sheetPhone, "min-height") {
 		t.Errorf("the 640px .overlay-sheet still demands min-height — step 1 strands a full screen of void (audit m4)")
@@ -276,10 +307,13 @@ func TestTask11CSSPolish(t *testing.T) {
 
 	// Logs: the active tab is a raised chip with an accent underline —
 	// NOT the page's heaviest dark slab — and works on both ramps via
-	// tokens.
+	// tokens. The INACTIVE tab is pinned by value (M-5 fix round): the old
+	// conditional only fired on ink-without-muted, so a tab that dropped
+	// --muted for another token — or painted ink plus something else —
+	// slipped through.
 	tab := cssBlock(t, css, ".log-tab {")
-	if strings.Contains(tab, "var(--ink)") && !strings.Contains(tab, "var(--muted)") {
-		t.Errorf(".log-tab inactive ink drifted — tabs sit quiet under the active one")
+	if !strings.Contains(tab, "color: var(--muted)") {
+		t.Errorf(".log-tab at rest is not color: var(--muted) — inactive tabs sit quiet under the active one (m10)")
 	}
 	tabActive := cssBlock(t, css, ".log-tab.is-active {")
 	if strings.Contains(tabActive, "background: var(--ink)") {
@@ -358,7 +392,16 @@ func TestTask11CSSPolish(t *testing.T) {
 	}
 
 	// No raw hex anywhere in the Task 11 blocks: the token ramp is the only
-	// palette (rgba tints are the allowed chrome).
+	// palette (rgba tints are the allowed chrome). I-1 (fix round): the map
+	// covers EVERY Task 11 block that carries color — including the new
+	// .log-tab:hover state — plus the changed-but-colorless chrome
+	// (.palette-search/.palette-group/.palette-group-label/.files-toolbar),
+	// so a future raw hex anywhere in them fails here instead of in review.
+	tabHover := cssBlock(t, css, ".log-tab:hover {")
+	palSearch := cssBlock(t, css, ".palette-search {")
+	palGroup := cssBlock(t, css, ".palette-group {")
+	palGroupLabel := cssBlock(t, css, ".palette-group-label {")
+	filesToolbar := cssBlock(t, css, ".files-toolbar {")
 	for name, blk := range map[string]string{
 		".wiz-dots":                         dots,
 		".wiz-dot":                          dot,
@@ -374,15 +417,20 @@ func TestTask11CSSPolish(t *testing.T) {
 		".file-row (640px)":                 rowPhone,
 		".file-name, .name-btn (640px)":     namePhone,
 		".log-tab":                          tab,
+		".log-tab:hover":                    tabHover,
 		".log-tab.is-active":                tabActive,
 		".log-caption":                      caption,
 		".log-block":                        block,
 		".sb-side-group":                    sideGroup,
 		".palette-list":                     list,
+		".palette-search":                   palSearch,
+		".palette-group":                    palGroup,
+		".palette-group-label":              palGroupLabel,
 		".palette-option":                   option,
 		".palette-option + .palette-option": optGap,
 		".palette-option.is-active":         optActive,
 		".palette-empty":                    empty,
+		".files-toolbar":                    filesToolbar,
 		".toast":                            toast,
 		".result-line":                      cssBlock(t, css, ".result-line {"),
 		".error-line":                       cssBlock(t, css, ".error-line {"),

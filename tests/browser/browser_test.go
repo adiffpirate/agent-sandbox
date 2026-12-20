@@ -2006,7 +2006,8 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.shot("e05-overlay-open")
 	// m2 (Task 11): the name refusal must touch the FIELD, not only the red
 	// line — the offending input carries .has-error + aria-invalid while the
-	// error is up, and typing a valid name clears both. Fill-only: nothing
+	// error is up, and typing a valid name clears the mark AND retires the
+	// red line (M-4 fix round: the two never half-clear). Fill-only: nothing
 	// here is submitted, the wizard is dismissed below.
 	tab.setField("Sandbox name", "Bad Name!!")
 	tab.clickText("button", "Next", "e-overlay-name-refused")
@@ -2021,6 +2022,13 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(nameFieldExpr); got != "clean|null" {
 		tab.shot("FAILED-e-overlay-name-cleared")
 		t.Fatalf("typing a valid name did not clear the field error (%s), want clean|null (m2)", got)
+	}
+	// M-4 (Task 11 fix round): the red LINE retires with the mark — a clean
+	// field beside a live error sentence is a mixed signal.
+	const lineExpr = `(function(){var l=document.querySelector('.overlay-sheet .error-line');return l?(l.hidden?'hidden':'shown'):'NOLINE';})()`
+	if got := tab.jsStr(lineExpr); got != "hidden" {
+		tab.shot("FAILED-e-overlay-name-line-stale")
+		t.Fatalf("typing a valid name left the red error line up (%s), want hidden (M-4: mark and line clear together)", got)
 	}
 	tab.clickText("button", "Cancel", "e-overlay-cancel")
 	if tab.overlayOpen() {

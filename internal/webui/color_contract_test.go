@@ -331,6 +331,11 @@ func TestKeyTokenPairsMeetWcagAA(t *testing.T) {
 		// raised surface, in every ramp — the pill text must stay readable.
 		{"--status-stopped", "--surface-raised", 4.5},
 		{"--status-live", "--surface-raised", 4.5},
+		// Task 11 fix round (M-2): the toast is --ink on the raised surface
+		// (a transient line over an elevated card) — the pair must clear AA
+		// in EVERY ramp, so a future dark palette cannot sink the toast
+		// silently (the gallery has no dark-toast shot to catch it by eye).
+		{"--ink", "--surface-raised", 4.5},
 	}
 	ramps := map[string]string{
 		"light": cssBlock(t, css, ":root {"),

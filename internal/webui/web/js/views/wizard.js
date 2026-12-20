@@ -182,8 +182,9 @@ export function renderWizard(ctx, root, hooks = {}) {
 
   /* Task 11 (audit m2): a refused step touches the FIELD, not only the red
      line — the offending control carries .has-error + aria-invalid while the
-     error is up, and typing again clears both. errorField is the current
-     step's primary field; each step builder registers its own. */
+     error is up. Typing again clears the mark AND retires the line (fix
+     round M-4): the two never half-clear. errorField is the current step's
+     primary field; each step builder registers its own. */
   let errorField = null;
 
   function markFieldError() {
@@ -193,6 +194,14 @@ export function renderWizard(ctx, root, hooks = {}) {
   }
 
   function clearFieldError() {
+    /* Clear the field mark and the red LINE together (M-4): typing is the
+       operator's fix, so the error sentence retires with the mark — a clean
+       border beside a live red line is a mixed signal. errorNode is the
+       current step's line (renderStep builds a fresh hidden one per step). */
+    if (errorNode) {
+      errorNode.textContent = "";
+      errorNode.hidden = true;
+    }
     if (!errorField) return;
     errorField.classList.remove("has-error");
     errorField.removeAttribute("aria-invalid");

@@ -1115,12 +1115,6 @@ input[type="password"], input[type="text"], input[type="number"], select {
   transition: border-color var(--dur) var(--ease);
 }
 input[type="password"]:focus, input[type="text"]:focus, input[type="number"]:focus, select:focus { border-color: var(--accent); }
-/* Error coupling (Task 11, audit m2): the refused control's border goes to
-   the danger token. The :focus companions outrank the accent focus border
-   above (equal specificity, later in the cascade), so the highlight
-   survives while the operator is still typing the fix. */
-input.has-error, select.has-error, textarea.has-error,
-input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border-color: var(--danger); }
 /* Textarea: the same form rule as the inputs (it had none — the
    Global-instructions editor rendered as a bare UA box), with the accent
    focus border and a muted placeholder. */
@@ -1137,6 +1131,17 @@ textarea:focus { border-color: var(--accent); }
 textarea::placeholder { color: var(--muted); }
 /* Subtle hover acknowledgement on form controls (focus ring stays global). */
 input:hover, select:hover, textarea:hover { border-color: var(--muted); }
+/* Error coupling (Task 11, audit m2; rule MOVED here in the Task 11 fix
+   round, M-3): the refused control's border goes to the danger token.
+   It now rides AFTER every other border-color rule — the accent :focus
+   borders above AND the muted input:hover above — so at equal
+   specificity the cascade hands the border to the error: a refused
+   field keeps its red border while unfocused under the pointer (the
+   hover rule used to grey it out), while focused, and while the
+   operator types the fix. The :focus companions keep that guarantee
+   even if a future focus rule grows more specific. */
+input.has-error, select.has-error, textarea.has-error,
+input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border-color: var(--danger); }
 .actions { display: flex; gap: 8px; margin-top: 6px; }
 .error-line { color: var(--danger); font-size: 13px; line-height: 1.5; margin-top: 10px; }
 
@@ -1368,9 +1373,15 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
    the old var(--surface) background was invisible against the sheet, so
    "which one did I pick?" leaned entirely on a 2px line. color-mix keeps
    the ramp: no new token, no raw hex, tuned per theme by the accent it
-   mixes from. */
+   mixes from.
+   Browser floor (Task 11 fix round, M-1): color-mix() needs Chrome 111+ /
+   Safari 16.2+ / Firefox 113+. Engines without it drop the SECOND
+   background and keep the raised-surface fallback, so an unsupported
+   browser still shows a visibly raised selected tile instead of a
+   border-only one. The suite's chromedp is far newer than the floor. */
 .wiz-tile.is-selected {
   border: 2px solid var(--accent); padding: 11px;
+  background: var(--surface-raised);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface-raised));
 }
 .wiz-tile input { margin: 0 6px 0 0; }
