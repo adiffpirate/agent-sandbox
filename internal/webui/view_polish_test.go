@@ -325,6 +325,39 @@ func TestDesignSystemFoundationCSS(t *testing.T) {
 	if !strings.Contains(bodyRule, "margin-top: 12px") {
 		t.Errorf(".modal .modal-body > * + * lost its 12px rhythm — stacked notes/fields need one consistent breath")
 	}
+	// Regression pins for the gallery-found dialog defects (Task 8 review,
+	// Important): a dialog taller than the viewport must scroll INSIDE its
+	// frame — without the guard the flex centring clips its own heading and
+	// action row off both edges (the health dialog regressed to exactly
+	// that). Both the vh fallback and the dvh bound are part of the fix.
+	if !strings.Contains(modal, "max-height: calc(100vh - 32px)") ||
+		!strings.Contains(modal, "max-height: calc(100dvh - 32px)") {
+		t.Errorf(".modal lost its viewport-bounded max-height (calc(100vh/100dvh - 32px)) — a tall dialog clips its own heading and action row")
+	}
+	if !strings.Contains(modal, "overflow-y: auto") {
+		t.Errorf(".modal lost overflow-y: auto — a dialog taller than the viewport must scroll inside its frame")
+	}
+	// The body floor keeps a long wrapping child (a note, a row) from
+	// forcing the dialog wider than its backdrop.
+	bodyBox := cssBlock(t, css, ".modal-body {")
+	if !strings.Contains(bodyBox, "min-width: 0") {
+		t.Errorf(".modal-body lost min-width: 0 — a long wrapping child would force the dialog past the backdrop")
+	}
+	// Contiguous hairline list guard: consecutive detail rows must NOT take
+	// the block rhythm, or the hairline separators float and the health
+	// dialog grows past the viewport.
+	rowGap := cssBlock(t, css, ".modal .modal-body > .detail-row + .detail-row {")
+	if !strings.Contains(rowGap, "margin-top: 0") {
+		t.Errorf(".modal .modal-body > .detail-row + .detail-row lost margin-top: 0 — the contiguous hairline list must stay contiguous")
+	}
+	// One coherent breath: a field sheds its own 14px margins inside the
+	// dialog body, so every gap between direct children collapses to the
+	// same 12px (a field keeping 14px would double-space against the
+	// rhythm: 12px after a note, 14px between two fields).
+	fieldGap := cssBlock(t, css, ".modal .modal-body > .field {")
+	if !strings.Contains(fieldGap, "margin: 0") {
+		t.Errorf(".modal .modal-body > .field lost margin: 0 — stacked fields double-space against the 12px body rhythm")
+	}
 
 	// Inline checkbox/radio row: control and label on one line, the
 	// label.field + .field-label anatomy intact for the browser harness.
@@ -354,12 +387,13 @@ func TestDesignSystemFoundationCSS(t *testing.T) {
 	if px := cssPx(t, cssToken(t, notice, "font-size")); px < 13 {
 		t.Errorf(".notice-fixed font-size = %vpx, want >= 13", px)
 	}
-	if !strings.Contains(notice, "line-height") {
-		t.Errorf(".notice-fixed lost its line-height — prose needs leading")
+	lh, err := strconv.ParseFloat(cssToken(t, notice, "line-height"), 64)
+	if err != nil || lh < 1.5 {
+		t.Errorf(".notice-fixed line-height = %q, want a number >= 1.5 — prose needs real leading", cssToken(t, notice, "line-height"))
 	}
 	details := cssBlock(t, css, ".notice-details {")
-	if !strings.Contains(details, "border") {
-		t.Errorf(".notice-details is unbordered — the collapsible notice needs a frame")
+	if !strings.Contains(details, "border: 1px solid var(--line)") {
+		t.Errorf(".notice-details lost its hairline frame (border: 1px solid var(--line)) — the collapsible notice needs a frame, not border: 0")
 	}
 	summary := cssBlock(t, css, ".notice-details summary {")
 	if !strings.Contains(summary, "cursor: pointer") {
@@ -410,35 +444,52 @@ func TestDesignSystemFoundationCSS(t *testing.T) {
 		t.Errorf(".panel-note max-width = %q, want 68ch — the note measure keeps prose readable", measure)
 	}
 	imgRow := cssBlock(t, css, ".img-row {")
-	if !strings.Contains(imgRow, "padding") {
-		t.Errorf(".img-row lost its padding — radio rows need comfortable targets")
+	pad := cssToken(t, imgRow, "padding")
+	if px := cssPx(t, strings.Fields(pad)[0]); px < 6 {
+		t.Errorf(".img-row padding = %q, want a comfortable target (first value >= 6px)", pad)
 	}
 
 	// No raw hex anywhere in the new/changed blocks: the token ramp is the
-	// only palette (rgba tints are the allowed chrome).
+	// only palette (rgba tints are the allowed chrome). The map is the full
+	// Task 8 inventory — every block this task added or changed, including
+	// the hover/focus/state companions and the guard rules (review fix
+	// round 1: an earlier sweep omitted them).
 	for name, block := range map[string]string{
-		"textarea":                    ta,
-		".btn-quiet":                  quiet,
-		".modal":                      modal,
-		".modal .card-title":          head,
-		".modal.modal-wide":           wide,
-		".modal-actions":              actions,
-		".modal .modal-body > * + *":  bodyRule,
-		".field-check":                fc,
-		".field-check input":          fcInput,
-		".field-check .field-label":   fcLabel,
-		".notice-fixed":               notice,
-		".notice-details":             details,
-		".notice-details summary":     summary,
-		".detail-state":               state,
-		".detail-name":                cssBlock(t, css, ".detail-name {"),
-		".detail-help":                cssBlock(t, css, ".detail-help {"),
-		".card":                       cssBlock(t, css, ".card {"),
-		".mgmt":                       cssBlock(t, css, ".mgmt {"),
-		".mgmt-card":                  mgmtCard,
-		".field-label":                cssBlock(t, css, ".field-label {"),
-		".panel-note":                 note,
-		".img-row":                    imgRow,
+		"textarea":                          ta,
+		"textarea:focus":                    taFocus,
+		"textarea::placeholder":             taPh,
+		".btn-quiet":                        quiet,
+		".btn-quiet:hover":                  quietHover,
+		".modal":                            modal,
+		".modal .card-title":                head,
+		".modal.modal-wide":                 wide,
+		".modal-body":                       bodyBox,
+		".modal .modal-body > * + *":        bodyRule,
+		".modal .modal-body > .field":       fieldGap,
+		".modal .modal-body > .detail-row + .detail-row": rowGap,
+		".modal-actions":                    actions,
+		".modal-actions .btn-quiet":         quietPush,
+		".field-check":                      fc,
+		".field-check input":                fcInput,
+		".field-check .field-label":         fcLabel,
+		".notice-fixed":                     notice,
+		".notice-details":                   details,
+		".notice-details summary":           summary,
+		".notice-details[open] summary":     cssBlock(t, css, ".notice-details[open] summary {"),
+		".notice-details .notice-fixed":     cssBlock(t, css, ".notice-details .notice-fixed {"),
+		".detail-state":                     state,
+		".detail-state.is-ok":               cssBlock(t, css, ".detail-state.is-ok {"),
+		".detail-state.is-bad":              cssBlock(t, css, ".detail-state.is-bad {"),
+		".detail-name":                      cssBlock(t, css, ".detail-name {"),
+		".detail-help":                      cssBlock(t, css, ".detail-help {"),
+		".card":                             cssBlock(t, css, ".card {"),
+		".mgmt":                             cssBlock(t, css, ".mgmt {"),
+		".mgmt-danger":                      cssBlock(t, css, ".mgmt-danger {"),
+		".mgmt-card":                        mgmtCard,
+		".field-label":                      cssBlock(t, css, ".field-label {"),
+		".panel-note":                       note,
+		".img-row":                          imgRow,
+		".img-row:hover":                    cssBlock(t, css, ".img-row:hover {"),
 	} {
 		if strings.Contains(block, "#") {
 			t.Errorf("%s uses a raw hex color — the Task 8 foundations stay on the token ramp", name)

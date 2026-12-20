@@ -800,6 +800,11 @@ a.chip:hover { border-color: var(--muted); }
 /* A contiguous hairline list (the health/prereq detail rows) reads as one
    table: the block rhythm must not open gaps between its rows. */
 .modal .modal-body > .detail-row + .detail-row { margin-top: 0; }
+/* One coherent breath: a field sheds its own 14px margins inside the dialog
+   body so EVERY gap between direct children collapses to the 12px rhythm —
+   keeping 14px would double-space (12px after a note, 14px between two
+   fields). Fields nested inside a body wrapper keep the page rhythm. */
+.modal .modal-body > .field { margin: 0; }
 .modal-actions {
   display: flex; flex-wrap: wrap; gap: 10px;
   justify-content: flex-end; margin-top: 16px;
