@@ -233,13 +233,23 @@ ASB_BROWSER_E2E=1 ASB_VISUAL_GALLERY=1 \
   go test -count=1 -run TestVisualGallery -v -timeout 5m
 ```
 
-Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` (55 shots: cold
-sign-in/first-run/empty dashboard/checklist, populated + empty dashboard,
-wizard steps 1-5 + the name refusal, stopped + running sandbox pages, all
-sandbox modals opened-then-cancelled, files, logs, the seven System Settings
-cards + its five dialogs, the palette open/filtered/empty, the framed
-assistant + drawer + settings panel + nested modal, honest stopped/missing
-assistant states, dark-theme recaptures, and the phone-390x844 set).
+Writes `/tmp/opencode/ui-gallery/<label>/NN-<slug>.png` — 91 shots on the
+2026-12-20 fix-round baseline: 43 desktop-light (cold sign-in/first-run/empty
+dashboard/checklist, populated + empty dashboard, wizard steps 1-5 + the name
+refusal, stopped + running sandbox pages, all ten sandbox modals
+opened-then-cancelled, files, logs, the seven System Settings cards + a
+scrolled lower-cards shot + its five dialogs, the palette
+open/filtered/empty, the framed assistant + drawer + settings panel top/danger
++ nested modal, honest stopped/missing assistant states), 37 dark-theme
+recaptures of every distinct page/modal/panel (dashboard, wizard 1-5, both
+sandbox pages, all ten sandbox modals, stop modal, files, logs, server +
+scrolled + all five server dialogs, framed assistant + drawer + panel
+top/danger, stopped/missing states, palette), and 11 phone-390x844 (dashboard,
+drawer, palette, wizard, sandbox page, server, files, logs, Internet +
+instructions modals, panel over the frame). At start the harness removes the
+previous run's `*.png` from the resolved run dir (scoped to
+`$ASB_SHOTS_DIR/$ASB_SHOTS_RUNID`) and logs the count, so a reused label
+never keeps stale evidence.
 `ASB_SHOTS_RUNID` overrides the run-id subdir so consecutive gallery
 iterations are comparable (omit it and the UTC stamp applies, as everywhere
 else). Safety contract: no golden image, no sandbox lifecycle verb, no

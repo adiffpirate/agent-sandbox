@@ -1,12 +1,17 @@
 // visual_gallery_test.go — TestVisualGallery (Phase B Task 7): the evidence
 // harness. It walks EVERY user-visible surface of the panel on a VM-free
-// fixture pair and writes one screenshot per surface, so implementers and
-// reviewers can audit the UI as the operator experiences it before the Phase
-// B polish tasks reshape it.
+// fixture pair and writes one screenshot per surface — desktop 1280x800 in
+// light, the same surface set again in DARK via the real toggle cycle, and
+// the phone-critical set at 390x844 — so implementers and reviewers can audit
+// the UI as the operator experiences it before the Phase B polish tasks
+// reshape it (the fix round extended dark+phone to every distinct page,
+// modal and panel per the Task 7 review).
 //
 // It is NOT an acceptance pin: the only assertions are setup sanity (the
-// waits below), the JS-dialog tripwire, and the air-gap policy. The product
-// of the run is the screenshot inventory itself (audit-phase-b.md reads it).
+// waits below), the JS-dialog tripwire, the air-gap policy, and the
+// danger-group scroll readback (Minor 2 of the review: the shot must never
+// repeat the previous frame). The product of the run is the screenshot
+// inventory itself (audit-phase-b.md reads it).
 //
 // Safety contract (same class as (a)/(d)/(e) and the Homebase scenarios):
 //
@@ -24,17 +29,22 @@
 //     after (the strict panel-only policy holds everywhere else).
 //   - Gated twice: ASB_BROWSER_E2E=1 AND ASB_VISUAL_GALLERY=1 (it skips
 //     otherwise, so the normal suite never pays for it).
+//   - Deterministic run dir (Minor 1 of the review): at start the harness
+//     removes the PREVIOUS run's *.png from the resolved shots dir — scoped
+//     to exactly $ASB_SHOTS_DIR/$ASB_SHOTS_RUNID (never any other path) —
+//     and logs the count, so a reused label never keeps stale evidence.
 //
 // Run recipe (deterministic directory via ASB_SHOTS_RUNID):
 //
 //	cd tests/browser && ASB_BROWSER_E2E=1 ASB_VISUAL_GALLERY=1 \
 //	  ASB_SHOTS_DIR=/tmp/opencode/ui-gallery ASB_SHOTS_RUNID=gallery-baseline \
-//	  go test -count=1 -run TestVisualGallery -v -timeout 5m
+//	  go test -count=1 -run TestVisualGallery -v -timeout 8m
 package browser
 
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +59,27 @@ func TestVisualGallery(t *testing.T) {
 	if os.Getenv("ASB_VISUAL_GALLERY") != "1" {
 		t.Skip("visual gallery gated: set ASB_VISUAL_GALLERY=1 (see tests/browser/README.md)")
 	}
+
+	// --------------------- deterministic run-dir hygiene ---------------------
+	// Scoped to the exact resolved run dir: only top-level *.png entries of
+	// $ASB_SHOTS_DIR/$ASB_SHOTS_RUNID are removed, and the count is logged.
+	// Anything else (other labels, subdirs, non-PNG files) is untouched.
+	dir, err := shotsDir()
+	if err != nil {
+		t.Fatalf("resolve shots dir: %v", err)
+	}
+	removed := 0
+	if entries, rerr := os.ReadDir(dir); rerr == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".png") {
+				continue
+			}
+			if rerr := os.Remove(filepath.Join(dir, e.Name())); rerr == nil {
+				removed++
+			}
+		}
+	}
+	t.Logf("gallery: cleared %d stale PNG(s) from the run dir %s", removed, dir)
 
 	// ------------------------- cold fixture: first run -------------------------
 	// A second, cold daemon (no config, no passphrase, no golden) gives the
@@ -103,7 +134,14 @@ func TestVisualGallery(t *testing.T) {
 				return err
 			}
 			seed = s
-			return seedGalleryFiles(stateDir)
+			// The seed's own contract (review Minor 3): a seedGalleryFiles
+			// failure must reap the fake child here, not lean on the fixture
+			// teardown's generic safety net.
+			if err := seedGalleryFiles(stateDir); err != nil {
+				s.cleanup()
+				return err
+			}
+			return nil
 		},
 	})
 	defer fix.teardown()
@@ -141,62 +179,11 @@ func TestVisualGallery(t *testing.T) {
 	// --------------------------- create wizard ------------------------------
 	// Opened, stepped through, CANCELLED — the Create verb is never clicked
 	// (a create would POST /api/sandboxes and boot a VM).
-	tab.clickText("button", "New sandbox", "gallery-wizard-open")
-	tab.wantText("Step 1 of 5 — Name", "gallery-wizard-step1")
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d02-wizard-name")
-	// The honest name refusal (cheap error-state evidence): the slug rules
-	// refuse inline, no dialog, no job.
-	tab.setField("Sandbox name", "Bad Name!!")
-	tab.clickText("button", "Next", "gallery-wizard-name-refuse")
-	tab.wantText("Use letters, digits, spaces or hyphens, and a letter or digit at each end.", "gallery-wizard-name-error")
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d02b-wizard-name-error")
-	tab.setField("Sandbox name", "gallery-probe")
-	tab.clickText("button", "Next", "gallery-wizard-step1-next")
-
-	tab.wantText("Step 2 of 5 — Pick your assistant", "gallery-wizard-step2")
-	tab.pickTile("OpenCode")
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d03-wizard-assistant")
-	tab.clickText("button", "Next", "gallery-wizard-step2-next")
-
-	tab.wantText("Step 3 of 5 — Internet", "gallery-wizard-step3")
-	tab.pickTile("Nothing but the model (default)")
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d04-wizard-internet")
-	tab.clickText("button", "Next", "gallery-wizard-step3-next")
-
-	tab.wantText("Step 4 of 5 — Sizing", "gallery-wizard-step4")
-	tab.pickTile("Standard")
-	// The model select reads the live endpoint probe; give it a bounded,
-	// lenient wait (the gallery shoots whatever landed, it does not fail on
-	// a slow probe).
-	probeDeadline := time.Now().Add(15 * time.Second)
-	for {
-		v, err := tab.jsErr(`(function(){var o=fieldOptionLabels('Model');return o?o:[];})()`)
-		if err == nil {
-			if opts, ok := v.([]any); ok && len(opts) == 2 {
-				break
-			}
-		}
-		if time.Now().After(probeDeadline) {
-			t.Logf("wizard step-4 model select never offered the stub models — shooting the current state")
-			break
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d05-wizard-sizing")
-	tab.clickText("button", "Next", "gallery-wizard-step4-next")
-
-	tab.wantText("Step 5 of 5 — Add-ons", "gallery-wizard-step5")
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d06-wizard-addons")
-	// Step 5's footer is Back + Create sandbox (no Cancel): the honest close
-	// without ever touching Create is the overlay's Escape door.
-	tab.pressKey(kb.Escape)
-	tab.waitExpr(`all('.overlay-backdrop').length===0`, "wizard closed", 10*time.Second)
+	galleryWizardWalk(tab, wizardSlugs{
+		step1: "d02-wizard-name", step1Error: "d02b-wizard-name-error",
+		step2: "d03-wizard-assistant", step3: "d04-wizard-internet",
+		step4: "d05-wizard-sizing", step5: "d06-wizard-addons",
+	}, true)
 
 	// --------------------- beta: the STOPPED sandbox page ----------------------
 	tab.call(`(function(){location.hash='#/s/`+betaID+`';return 'OK';})()`, "gallery-beta-page")
@@ -209,228 +196,38 @@ func TestVisualGallery(t *testing.T) {
 	// Cancel — every one is GET-only up to its (never clicked) action verb.
 	// NOTE: the Stop modal is captured from the RUNNING page below: a stopped
 	// box honestly disables its Stop verb, and the gallery never fakes one.
-
-	// Internet access: the default tile, then the sites editor with one chip.
-	tab.cardAction("Internet access", "Change", "gallery-internet-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "internet modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d09-modal-internet")
-	tab.pickTile("Only these sites")
-	tab.waitExpr(`(function(){var m=document.querySelector('.modal');if(!m)return false;return Array.from(m.querySelectorAll('button')).some(function(b){return b.textContent==='+ add site';});})()`, "sites editor", 5*time.Second)
-	tab.setField("Site address", "example.com")
-	tab.modalClick("+ add site", "gallery-internet-add-site")
-	tab.waitExpr(`all('.modal .chip-item').length===1`, "site chip", 5*time.Second)
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d10-modal-internet-sites")
-	tab.modalClick("Cancel", "gallery-internet-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "internet modal closed", 10*time.Second)
-
-	// Assistant: the agent tiles + the probed model list + the context field.
-	tab.cardAction("Assistant", "Change", "gallery-assistant-modal-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "assistant modal", 10*time.Second)
-	amDeadline := time.Now().Add(15 * time.Second)
-	for {
-		v, err := tab.jsErr(`(function(){var o=fieldOptionLabels('Model');return o?o:[];})()`)
-		if err == nil {
-			if opts, ok := v.([]any); ok && len(opts) == 2 {
-				break
-			}
-		}
-		if time.Now().After(amDeadline) {
-			break
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d11-modal-assistant")
-	tab.modalClick("Cancel", "gallery-assistant-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "assistant modal closed", 10*time.Second)
-
-	// Port forwarding.
-	tab.cardAction("Port forwarding", "Manage", "gallery-ports-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "ports modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d12-modal-ports")
-	tab.modalClick("Cancel", "gallery-ports-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "ports modal closed", 10*time.Second)
-
-	// Global instructions: the fixed notice is a lazy per-sandbox GET — wait
-	// for it to land so the shot shows the real modal, not its loading line.
-	tab.cardAction("Global instructions", "Manage", "gallery-instructions-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "instructions modal", 10*time.Second)
-	tab.waitExpr(`(function(){var m=document.querySelector('.modal');if(!m)return false;var p=m.querySelector('pre.notice-fixed');if(!p)return false;var t=p.textContent;return t.indexOf('Reading')!==0&&t.indexOf('could not be read')!==0;})()`, "fixed notice loaded", 15*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d13-modal-instructions")
-	tab.modalClick("Cancel", "gallery-instructions-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "instructions modal closed", 10*time.Second)
-
-	// Password: the Set-the-password modal ONLY — Reveal on the card is never
-	// clicked, so no secret can reach a screenshot.
-	tab.cardAction("Password", "Change", "gallery-password-modal-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "password modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d14-modal-password")
-	tab.modalClick("Cancel", "gallery-password-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "password modal closed", 10*time.Second)
-
-	// Reset (red modal, backup-first checkbox).
-	tab.cardAction("Reset to clean state", "Reset", "gallery-reset-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "reset modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d16-modal-reset")
-	tab.modalClick("Cancel", "gallery-reset-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "reset modal closed", 10*time.Second)
-
-	// Restore a backup: the seeded home backups list (beta is stopped, so a
-	// chosen radio arms Restore locally — the Restore verb itself is never
-	// clicked; a restore would boot a VM).
-	tab.cardAction("Reset to clean state", "Restore a backup", "gallery-restore-open")
-	tab.waitExpr(`(function(){var m=document.querySelector('.modal');return !!(m&&m.querySelector('.img-row input[type=radio]'));})()`, "restore list", 15*time.Second)
-	tab.call(`(function(){var m=document.querySelector('.modal');var r=m.querySelector('.img-row input[type=radio]');r.click();return 'OK';})()`, "gallery-restore-choose")
-	tab.settle(800 * time.Millisecond)
-	tab.shot("d17-modal-restore")
-	tab.modalClick("Cancel", "gallery-restore-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "restore modal closed", 10*time.Second)
-
-	// Delete (the folder question — the most dangerous copy in the app).
-	tab.cardAction("Delete sandbox", "Delete", "gallery-delete-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "delete modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d18-modal-delete")
-	tab.modalClick("Cancel", "gallery-delete-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "delete modal closed", 10*time.Second)
-
-	// Add-ons (the docker catalog probe is a GET; the Save is never clicked).
-	tab.cardAction("Add-ons", "Manage", "gallery-addons-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "addons modal", 10*time.Second)
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("d19-modal-addons")
-	tab.modalClick("Cancel", "gallery-addons-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "addons modal closed", 10*time.Second)
+	galleryRunSandboxModals(tab, "d09", "")
 
 	// --------------------- alpha: the RUNNING sandbox page ----------------------
 	// Read-only visit: NO lifecycle verb is clicked (Restart/Stop/Open
 	// assistant all stay untouched — the page shot is the surface).
-	tab.call(`(function(){location.hash='#/s/`+alphaID+`';return 'OK';})()`, "gallery-alpha-page")
-	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');return !!(n&&norm(n.textContent)==='alpha');})()`, "alpha page header", 20*time.Second)
-	tab.waitExpr(`!!document.querySelector('a.sb-open')`, "alpha detail loaded", 20*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d08-sandbox-running")
-
-	// The Stop modal rides the running page (a stopped box disables Stop
-	// honestly; the gallery never fakes the enabled state). Cancel only.
-	tab.cardAction("Stop sandbox", "Stop", "gallery-stop-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "stop modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d15-modal-stop")
-	tab.modalClick("Cancel", "gallery-stop-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "stop modal closed", 10*time.Second)
+	galleryAlphaPage(tab, "d08-sandbox-running")
+	galleryRunStopModal(tab, "d15-modal-stop")
 
 	// --------------------------- files and logs --------------------------------
-	tab.call(`(function(){location.hash='#/s/`+alphaID+`/files';return 'OK';})()`, "gallery-files")
-	tab.waitExpr(`all('.file-row').length>=4`, "files listing", 20*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d20-files")
-
-	tab.call(`(function(){location.hash='#/s/`+betaID+`/logs';return 'OK';})()`, "gallery-logs")
-	tab.wantText("System startup", "gallery-logs-tab")
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d21-logs")
+	galleryFilesPage(tab, "d20-files")
+	galleryLogsPage(tab, "d21-logs")
 
 	// --------------------------- System Settings --------------------------------
-	tab.call(`(function(){location.hash='#/server';return 'OK';})()`, "gallery-server")
-	tab.wantText("System image", "gallery-server-page")
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("d22-server")
-
-	// Docker images: the Manage dialog (Pull is never clicked).
-	tab.cardAction("Docker images", "Manage", "gallery-docker-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "docker modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d23-modal-docker")
-	tab.modalClick("Close", "gallery-docker-close")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "docker modal closed", 10*time.Second)
-
-	// Health & diagnostics: the Details dialog (Close only).
-	tab.cardAction("Health & diagnostics", "Details", "gallery-health-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "health modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d24-modal-health")
-	tab.modalClick("Close", "gallery-health-close")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "health modal closed", 10*time.Second)
-
-	// The model: the Change dialog (Save is never clicked).
-	tab.cardAction("The model", "Change", "gallery-model-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "model modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d25-modal-model")
-	tab.modalClick("Cancel", "gallery-model-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "model modal closed", 10*time.Second)
-
-	// Household passphrase: the Change dialog (nothing typed, nothing changed).
-	tab.cardAction("Household passphrase", "Change", "gallery-passphrase-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "passphrase modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d26-modal-passphrase")
-	tab.modalClick("Cancel", "gallery-passphrase-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "passphrase modal closed", 10*time.Second)
-
-	// Rebuild: the dialog opens and cancels — the build verb is never clicked
-	// (a rebuild is 15-25 minutes and stops every sandbox).
-	tab.cardAction("System image", "Rebuild", "gallery-rebuild-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "rebuild modal", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d27-modal-rebuild")
-	tab.modalClick("Cancel", "gallery-rebuild-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "rebuild modal closed", 10*time.Second)
+	galleryServerPage(tab, "d22-server")
+	galleryServerScrolledShot(tab, "d22b-server-cards-bottom")
+	galleryRunServerModals(tab, "d23", "")
 
 	// --------------------------- command palette --------------------------------
 	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-palette-home")
 	tab.waitExpr(`location.hash==='#/'`, "dashboard hash", 10*time.Second)
-	tab.call(`jsClick('#command-trigger')`, "gallery-palette-open")
-	tab.waitExpr(`!document.getElementById('command-palette-backdrop').hasAttribute('hidden')`, "palette open", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("d28-palette")
-	// Filtered + empty states via the input's own filter path.
-	tab.setPaletteQuery("se")
-	tab.waitExpr(`all('.palette-option').length===1`, "palette filtered", 5*time.Second)
-	tab.settle(600 * time.Millisecond)
-	tab.shot("d29-palette-filtered")
-	tab.setPaletteQuery("zzzz")
-	tab.waitExpr(`all('.palette-option').length===0`, "palette empty", 5*time.Second)
-	tab.settle(600 * time.Millisecond)
-	tab.shot("d30-palette-empty")
-	tab.pressKey(kb.Escape)
-	tab.waitExpr(`document.getElementById('command-palette-backdrop').hasAttribute('hidden')`, "palette closed", 10*time.Second)
+	galleryPaletteWalk(tab, "d28", "")
 
 	// ------------------- assistant window 1: framed + dock + panel ---------------
-	// The ONE relaxed-air-gap window of the gallery: the agent origin rides
+	// The ONE relaxed-air-gap window of the light walk: the agent origin rides
 	// only while the assistant route is framed.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
-	tab.call(`(function(){location.hash='#/s/`+alphaID+`/assistant';return 'OK';})()`, "gallery-assistant-enter")
-	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "assistant frame loaded", 30*time.Second)
+	galleryEnterAssistant(tab)
 	tab.settle(2 * time.Second)
 	tab.shot("e01-assistant-framed")
-
-	// The pill drawer over the frame.
-	tab.call(focusClickPillExpr, "gallery-drawer-open")
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "drawer visible", 5*time.Second)
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("e02-assistant-drawer")
-	tab.pressKey(kb.Escape)
-	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "drawer closed", 5*time.Second)
-
-	// The gear settings panel: top, then the danger group at the bottom.
-	tab.call(gearOpenExpr, "gallery-panel-open")
-	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "panel open", 20*time.Second)
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("e03-panel-top")
-	tab.call(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');if(!b)return 'NOBODY';b.scrollTop=b.scrollHeight;return 'OK';})()`, "gallery-panel-scroll")
-	t.Logf("panel body scroll readback: %s", tab.jsStr(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');var s=document.getElementById('sandbox-settings-panel');return 'body['+b.scrollTop+'/'+b.scrollHeight+'/'+b.clientHeight+'] sheet['+s.scrollTop+'/'+s.scrollHeight+'/'+s.clientHeight+']';})()`))
-	tab.settle(600 * time.Millisecond)
-	t.Logf("panel body scroll readback after settle: %s", tab.jsStr(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');return 'body['+b.scrollTop+']';})()`))
-	tab.shot("e04-panel-danger")
-
+	galleryDrawerShot(tab, "e02-assistant-drawer", "pill")
+	galleryPanelTopShot(tab, "e03-panel-top")
+	galleryPanelDangerShot(tab, "e04-panel-danger")
 	// The nested Internet modal over the panel; one Escape closes one layer.
 	tab.cardAction("Internet access", "Change", "gallery-panel-modal-open")
 	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "nested modal", 10*time.Second)
@@ -440,31 +237,16 @@ func TestVisualGallery(t *testing.T) {
 	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "nested modal closed", 10*time.Second)
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "panel closed", 10*time.Second)
-
-	// Leave the framed window, then back to the strict panel-only policy.
-	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-assistant-exit")
-	tab.waitExpr(`location.hash==='#/'`, "dashboard hash after assistant", 20*time.Second)
-	tab.settle(2 * time.Second)
-	tab.clearAgentOrigin()
-	tab.checkAirGap()
+	galleryLeaveAssistant(tab)
 
 	// ------------------- honest stopped / missing states ------------------------
-	tab.call(`(function(){location.hash='#/s/`+betaID+`/assistant';return 'OK';})()`, "gallery-assistant-stopped")
-	tab.wantText("This sandbox is not running. Start it to open the assistant.", "gallery-stopped-copy")
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("f01-assistant-stopped")
-
-	tab.call(`(function(){location.hash='#/s/no-such-id/assistant';return 'OK';})()`, "gallery-assistant-missing")
-	tab.wantText("That sandbox was not found.", "gallery-missing-copy")
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("f02-assistant-missing")
-	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-back-home")
-	tab.waitExpr(`location.hash==='#/'`, "dashboard hash final", 10*time.Second)
+	galleryStoppedState(tab, "f01-assistant-stopped")
+	galleryMissingState(tab, "f02-assistant-missing")
 
 	// ------------------------------ dark theme ----------------------------------
-	// The REAL cycle: the sidebar-footer toggle (auto -> light -> dark). The
-	// main pages/modals/panel are recaptured in dark; the theme returns to
-	// auto afterwards.
+	// The REAL cycle: the sidebar-footer toggle (auto -> light -> dark). Every
+	// distinct page, modal and panel is recaptured in dark; the theme returns
+	// to auto afterwards (the cycle's third step).
 	tab.call(`jsClick('#theme-toggle')`, "gallery-theme-light")
 	tab.waitExpr(`document.documentElement.getAttribute('data-theme')==='light'`, "theme light", 10*time.Second)
 	tab.call(`jsClick('#theme-toggle')`, "gallery-theme-dark")
@@ -473,59 +255,39 @@ func TestVisualGallery(t *testing.T) {
 	tab.waitExpr(`all('a.dash-name').length===2`, "dark dashboard cards", 10*time.Second)
 	tab.settle(1200 * time.Millisecond)
 	tab.shot("k01-dashboard-dark")
-
+	galleryWizardWalk(tab, wizardSlugs{
+		step1: "k02-wizard-name-dark", step2: "k03-wizard-assistant-dark",
+		step3: "k04-wizard-internet-dark", step4: "k05-wizard-sizing-dark",
+		step5: "k06-wizard-addons-dark",
+	}, false)
 	tab.call(`(function(){location.hash='#/s/`+betaID+`';return 'OK';})()`, "gallery-dark-beta")
 	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');return !!(n&&norm(n.textContent)==='beta');})()`, "dark beta header", 20*time.Second)
 	tab.settle(1200 * time.Millisecond)
-	tab.shot("k02-sandbox-stopped-dark")
+	tab.shot("k07-sandbox-stopped-dark")
+	galleryRunSandboxModals(tab, "k08", "-dark")
+	galleryAlphaPage(tab, "k09-sandbox-running-dark")
+	galleryRunStopModal(tab, "k10-modal-stop-dark")
+	galleryFilesPage(tab, "k11-files-dark")
+	galleryLogsPage(tab, "k12-logs-dark")
+	galleryServerPage(tab, "k13-server-dark")
+	galleryServerScrolledShot(tab, "k14-server-cards-bottom-dark")
+	galleryRunServerModals(tab, "k15", "-dark")
 
-	tab.call(`(function(){location.hash='#/s/`+alphaID+`';return 'OK';})()`, "gallery-dark-alpha")
-	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');return !!(n&&norm(n.textContent)==='alpha');})()`, "dark alpha header", 20*time.Second)
-	tab.waitExpr(`!!document.querySelector('a.sb-open')`, "dark alpha detail", 20*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("k02b-sandbox-running-dark")
-
-	tab.call(`(function(){location.hash='#/server';return 'OK';})()`, "gallery-dark-server")
-	tab.wantText("System image", "gallery-dark-server-page")
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("k03-server-dark")
-
-	tab.call(`(function(){location.hash='#/s/`+betaID+`';return 'OK';})()`, "gallery-dark-instructions")
-	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');return !!(n&&norm(n.textContent)==='beta');})()`, "dark beta header 2", 20*time.Second)
-	tab.cardAction("Global instructions", "Manage", "gallery-dark-instructions-open")
-	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "dark instructions modal", 10*time.Second)
-	tab.waitExpr(`(function(){var m=document.querySelector('.modal');if(!m)return false;var p=m.querySelector('pre.notice-fixed');if(!p)return false;var t=p.textContent;return t.indexOf('Reading')!==0&&t.indexOf('could not be read')!==0;})()`, "dark fixed notice loaded", 15*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("k04-modal-instructions-dark")
-	tab.modalClick("Cancel", "gallery-dark-instructions-cancel")
-	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "dark instructions modal closed", 10*time.Second)
-
-	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-dark-palette-home")
-	tab.waitExpr(`location.hash==='#/'`, "dark dashboard hash", 10*time.Second)
-	tab.call(`jsClick('#command-trigger')`, "gallery-dark-palette-open")
-	tab.waitExpr(`!document.getElementById('command-palette-backdrop').hasAttribute('hidden')`, "dark palette open", 10*time.Second)
-	tab.settle(1200 * time.Millisecond)
-	tab.shot("k05-palette-dark")
-	tab.pressKey(kb.Escape)
-	tab.waitExpr(`document.getElementById('command-palette-backdrop').hasAttribute('hidden')`, "dark palette closed", 10*time.Second)
-
-	// Assistant window 2: the settings panel over the frame in dark.
+	// Assistant window 2 (dark): framed + drawer + panel top + panel danger.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
-	tab.call(`(function(){location.hash='#/s/`+alphaID+`/assistant';return 'OK';})()`, "gallery-dark-assistant")
-	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "dark assistant frame loaded", 30*time.Second)
-	tab.call(gearOpenExpr, "gallery-dark-panel-open")
-	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "dark panel open", 20*time.Second)
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("k06-panel-dark")
-	tab.pressKey(kb.Escape)
-	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "dark panel closed", 10*time.Second)
-	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-dark-assistant-exit")
-	tab.waitExpr(`location.hash==='#/'`, "dark dashboard hash 2", 20*time.Second)
+	galleryEnterAssistant(tab)
 	tab.settle(2 * time.Second)
-	tab.clearAgentOrigin()
-	tab.checkAirGap()
+	tab.shot("k16-assistant-framed-dark")
+	galleryDrawerShot(tab, "k17-assistant-drawer-dark", "pill")
+	galleryPanelTopShot(tab, "k18-panel-top-dark")
+	galleryPanelDangerShot(tab, "k19-panel-danger-dark")
+	galleryLeaveAssistant(tab)
 
-	// Theme back to auto (the cycle's third step).
+	galleryStoppedState(tab, "k20-assistant-stopped-dark")
+	galleryMissingState(tab, "k21-assistant-missing-dark")
+	galleryPaletteWalk(tab, "k22", "-dark")
+
+	// Theme back to auto before the phone walk (which renders light).
 	tab.call(`jsClick('#theme-toggle')`, "gallery-theme-auto")
 	tab.waitExpr(`!document.documentElement.hasAttribute('data-theme')`, "theme auto", 10*time.Second)
 
@@ -535,12 +297,7 @@ func TestVisualGallery(t *testing.T) {
 	tab.settle(1200 * time.Millisecond)
 	tab.shot("m01-dashboard-phone")
 
-	tab.call(`jsClick('#sidebar-toggle')`, "gallery-phone-drawer-open")
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "phone drawer visible", 5*time.Second)
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("m02-drawer-phone")
-	tab.pressKey(kb.Escape)
-	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "phone drawer closed", 5*time.Second)
+	galleryDrawerShot(tab, "m02-drawer-phone", "toggle")
 
 	tab.call(`jsClick('#command-trigger')`, "gallery-phone-palette-open")
 	tab.waitExpr(`!document.getElementById('command-palette-backdrop').hasAttribute('hidden')`, "phone palette open", 10*time.Second)
@@ -561,25 +318,371 @@ func TestVisualGallery(t *testing.T) {
 	tab.settle(1200 * time.Millisecond)
 	tab.shot("m05-sandbox-phone")
 
-	// Assistant window 3: the settings panel over the frame on a phone.
+	tab.call(`(function(){location.hash='#/server';return 'OK';})()`, "gallery-phone-server")
+	tab.wantText("System image", "gallery-phone-server-page")
+	tab.settle(1200 * time.Millisecond)
+	tab.shot("m06-server-phone")
+
+	tab.call(`(function(){location.hash='#/s/`+alphaID+`/files';return 'OK';})()`, "gallery-phone-files")
+	tab.waitExpr(`all('.file-row').length>=4`, "phone files listing", 20*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot("m07-files-phone")
+
+	tab.call(`(function(){location.hash='#/s/`+betaID+`/logs';return 'OK';})()`, "gallery-phone-logs")
+	tab.wantText("System startup", "gallery-phone-logs-tab")
+	tab.settle(1200 * time.Millisecond)
+	tab.shot("m08-logs-phone")
+
+	// Phone modals: the two cramped ones — Internet (with the sites editor
+	// mounted) and Global instructions (fixed notice loaded).
+	tab.call(`(function(){location.hash='#/s/`+betaID+`';return 'OK';})()`, "gallery-phone-beta-2")
+	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');return !!(n&&norm(n.textContent)==='beta');})()`, "phone beta header 2", 20*time.Second)
+	tab.cardAction("Internet access", "Change", "gallery-phone-internet-open")
+	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "phone internet modal", 10*time.Second)
+	gallerySitesStep(tab)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot("m09-modal-internet-phone")
+	tab.modalClick("Cancel", "gallery-phone-internet-cancel")
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "phone internet modal closed", 10*time.Second)
+
+	tab.cardAction("Global instructions", "Manage", "gallery-phone-instructions-open")
+	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "phone instructions modal", 10*time.Second)
+	galleryNoticeStep(tab)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot("m10-modal-instructions-phone")
+	tab.modalClick("Cancel", "gallery-phone-instructions-cancel")
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "phone instructions modal closed", 10*time.Second)
+
+	// Assistant window 3 (phone): the settings panel over the frame.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
-	tab.call(`(function(){location.hash='#/s/`+alphaID+`/assistant';return 'OK';})()`, "gallery-phone-assistant")
-	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "phone assistant frame loaded", 30*time.Second)
-	tab.call(gearOpenExpr, "gallery-phone-panel-open")
-	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "phone panel open", 20*time.Second)
-	tab.settle(1500 * time.Millisecond)
-	tab.shot("m06-panel-phone")
-	tab.pressKey(kb.Escape)
-	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "phone panel closed", 10*time.Second)
-	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-phone-assistant-exit")
-	tab.waitExpr(`location.hash==='#/'`, "phone dashboard hash", 20*time.Second)
-	tab.settle(2 * time.Second)
-	tab.clearAgentOrigin()
+	galleryEnterAssistant(tab)
+	galleryPanelTopShot(tab, "m11-panel-phone")
+	galleryLeaveAssistant(tab)
 	tab.setViewport(1280, 800)
 
 	// ------------------------------ final traps ----------------------------------
 	tab.checkAirGap()
 	tab.checkNoDialogs()
+}
+
+// ------------------------------ gallery helpers -------------------------------
+
+// wizardSlugs names the wizard's six evidence shots (the error shot is
+// optional — only the light walk reproduces the name refusal).
+type wizardSlugs struct{ step1, step1Error, step2, step3, step4, step5 string }
+
+// galleryWizardWalk steps the create wizard 1→5, shooting each step, and
+// closes with Escape at step 5 (its footer is Back + Create sandbox — there
+// is no Cancel there, and Create is never clicked).
+func galleryWizardWalk(tab *browserTab, sl wizardSlugs, withError bool) {
+	p := sl.step1 + "-open"
+	tab.clickText("button", "New sandbox", p)
+	tab.wantText("Step 1 of 5 — Name", sl.step1)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(sl.step1)
+	if withError {
+		// The honest name refusal: the slug rules refuse inline, no dialog.
+		tab.setField("Sandbox name", "Bad Name!!")
+		tab.clickText("button", "Next", sl.step1Error+"-refuse")
+		tab.wantText("Use letters, digits, spaces or hyphens, and a letter or digit at each end.", sl.step1Error)
+		tab.settle(800 * time.Millisecond)
+		tab.shot(sl.step1Error)
+	}
+	tab.setField("Sandbox name", "gallery-probe")
+	tab.clickText("button", "Next", sl.step1+"-next")
+
+	tab.wantText("Step 2 of 5 — Pick your assistant", sl.step2)
+	tab.pickTile("OpenCode")
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step2)
+	tab.clickText("button", "Next", sl.step2+"-next")
+
+	tab.wantText("Step 3 of 5 — Internet", sl.step3)
+	tab.pickTile("Nothing but the model (default)")
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step3)
+	tab.clickText("button", "Next", sl.step3+"-next")
+
+	tab.wantText("Step 4 of 5 — Sizing", sl.step4)
+	tab.pickTile("Standard")
+	galleryWaitModelOptions(tab)
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step4)
+	tab.clickText("button", "Next", sl.step4+"-next")
+
+	tab.wantText("Step 5 of 5 — Add-ons", sl.step5)
+	tab.settle(800 * time.Millisecond)
+	tab.shot(sl.step5)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`all('.overlay-backdrop').length===0`, sl.step5+"-closed", 10*time.Second)
+}
+
+// galleryWaitModelOptions gives the live endpoint probe a bounded, lenient
+// wait (the gallery shoots whatever landed; it does not fail on a slow probe).
+func galleryWaitModelOptions(tab *browserTab) {
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		v, err := tab.jsErr(`(function(){var o=fieldOptionLabels('Model');return o?o:[];})()`)
+		if err == nil {
+			if opts, ok := v.([]any); ok && len(opts) == 2 {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			tab.t.Logf("model select never offered the stub models — shooting the current state")
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// galleryModalSpec is one card-opened modal in a walk: card title, the verb
+// that opens it, the verb that closes it, the slug stem, and optional draft
+// steps that run after the backdrop appears and before the shot.
+type galleryModalSpec struct {
+	card, verb, closeVerb, slug string
+	pre                         func(tab *browserTab)
+}
+
+// galleryRunSandboxModals walks the ten sandbox-page modals (open → draft
+// steps → shot → Cancel). theme is "" for light, "-dark" for the dark pass.
+func galleryRunSandboxModals(tab *browserTab, prefix, theme string) {
+	specs := []galleryModalSpec{
+		{"Internet access", "Change", "Cancel", prefix + "-modal-internet" + theme, nil},
+		{"Internet access", "Change", "Cancel", prefix + "-modal-internet-sites" + theme, gallerySitesStep},
+		{"Assistant", "Change", "Cancel", prefix + "-modal-assistant" + theme, nil},
+		{"Port forwarding", "Manage", "Cancel", prefix + "-modal-ports" + theme, nil},
+		{"Global instructions", "Manage", "Cancel", prefix + "-modal-instructions" + theme, galleryNoticeStep},
+		{"Password", "Change", "Cancel", prefix + "-modal-password" + theme, nil},
+		{"Reset to clean state", "Reset", "Cancel", prefix + "-modal-reset" + theme, nil},
+		{"Reset to clean state", "Restore a backup", "Cancel", prefix + "-modal-restore" + theme, galleryRestoreStep},
+		{"Delete sandbox", "Delete", "Cancel", prefix + "-modal-delete" + theme, nil},
+		{"Add-ons", "Manage", "Cancel", prefix + "-modal-addons" + theme, nil},
+	}
+	for _, s := range specs {
+		tab.cardAction(s.card, s.verb, s.slug+"-open")
+		tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, s.slug+"-backdrop", 10*time.Second)
+		if s.pre != nil {
+			s.pre(tab)
+		}
+		tab.settle(1200 * time.Millisecond)
+		tab.shot(s.slug)
+		tab.modalClick(s.closeVerb, s.slug+"-close")
+		tab.waitExpr(`!document.querySelector('.modal-backdrop')`, s.slug+"-closed", 10*time.Second)
+	}
+}
+
+// galleryRunServerModals walks the five System Settings dialogs (open →
+// shot → Close/Cancel). The health modal logs its prerequisite-row count and
+// the passphrase modal logs its action labels (audit Minor 4 evidence).
+func galleryRunServerModals(tab *browserTab, prefix, theme string) {
+	specs := []galleryModalSpec{
+		{"Docker images", "Manage", "Close", prefix + "-modal-docker" + theme, nil},
+		{"Health & diagnostics", "Details", "Close", prefix + "-modal-health" + theme, func(tab *browserTab) {
+			tab.t.Logf("health modal prerequisite rows: %s", tab.jsStr(`all('.modal .detail-row').length`))
+		}},
+		{"The model", "Change", "Cancel", prefix + "-modal-model" + theme, nil},
+		{"Household passphrase", "Change", "Cancel", prefix + "-modal-passphrase" + theme, func(tab *browserTab) {
+			tab.t.Logf("passphrase modal actions: %s", tab.jsStr(`Array.from(document.querySelectorAll('.modal .modal-actions button')).map(function(b){return norm(b.textContent);}).join('|')`))
+		}},
+		{"System image", "Rebuild", "Cancel", prefix + "-modal-rebuild" + theme, nil},
+	}
+	for _, s := range specs {
+		tab.cardAction(s.card, s.verb, s.slug+"-open")
+		tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, s.slug+"-backdrop", 10*time.Second)
+		if s.pre != nil {
+			s.pre(tab)
+		}
+		tab.settle(1200 * time.Millisecond)
+		tab.shot(s.slug)
+		tab.modalClick(s.closeVerb, s.slug+"-close")
+		tab.waitExpr(`!document.querySelector('.modal-backdrop')`, s.slug+"-closed", 10*time.Second)
+	}
+}
+
+// gallerySitesStep mounts the sites editor and adds one chip (draft only —
+// the modal is cancelled, never saved).
+func gallerySitesStep(tab *browserTab) {
+	tab.pickTile("Only these sites")
+	tab.waitExpr(`(function(){var m=document.querySelector('.modal');if(!m)return false;return Array.from(m.querySelectorAll('button')).some(function(b){return b.textContent==='+ add site';});})()`, "sites-editor", 5*time.Second)
+	tab.setField("Site address", "example.com")
+	tab.modalClick("+ add site", "gallery-add-site")
+	tab.waitExpr(`all('.modal .chip-item').length===1`, "site-chip", 5*time.Second)
+}
+
+// galleryNoticeStep waits for the instructions modal's lazy fixed notice.
+func galleryNoticeStep(tab *browserTab) {
+	tab.waitExpr(`(function(){var m=document.querySelector('.modal');if(!m)return false;var p=m.querySelector('pre.notice-fixed');if(!p)return false;var t=p.textContent;return t.indexOf('Reading')!==0&&t.indexOf('could not be read')!==0;})()`, "fixed-notice", 15*time.Second)
+}
+
+// galleryRestoreStep waits for the seeded backup list and chooses the first
+// radio (local draft only — Restore is never clicked).
+func galleryRestoreStep(tab *browserTab) {
+	tab.waitExpr(`(function(){var m=document.querySelector('.modal');return !!(m&&m.querySelector('.img-row input[type=radio]'));})()`, "restore-list", 15*time.Second)
+	tab.call(`(function(){var m=document.querySelector('.modal');var r=m.querySelector('.img-row input[type=radio]');r.click();return 'OK';})()`, "gallery-restore-choose")
+}
+
+// galleryAlphaPage enters alpha's running page and waits for its detail.
+func galleryAlphaPage(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/s/`+alphaID+`';return 'OK';})()`, "gallery-alpha-page")
+	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');return !!(n&&norm(n.textContent)==='alpha');})()`, "alpha page header", 20*time.Second)
+	tab.waitExpr(`!!document.querySelector('a.sb-open')`, "alpha detail loaded", 20*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+}
+
+// galleryRunStopModal captures the amber Stop modal from the running page
+// (a stopped box disables Stop honestly) and cancels it.
+func galleryRunStopModal(tab *browserTab, slug string) {
+	tab.cardAction("Stop sandbox", "Stop", slug+"-open")
+	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, slug+"-backdrop", 10*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+	tab.modalClick("Cancel", slug+"-close")
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, slug+"-closed", 10*time.Second)
+}
+
+func galleryFilesPage(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/s/`+alphaID+`/files';return 'OK';})()`, "gallery-files")
+	tab.waitExpr(`all('.file-row').length>=4`, "files listing", 20*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+}
+
+func galleryLogsPage(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/s/`+betaID+`/logs';return 'OK';})()`, "gallery-logs")
+	tab.wantText("System startup", "gallery-logs-tab")
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+}
+
+func galleryServerPage(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/server';return 'OK';})()`, "gallery-server")
+	tab.wantText("System image", "gallery-server-page")
+	tab.settle(1500 * time.Millisecond)
+	tab.shot(slug)
+}
+
+// galleryServerScrolledShot scrolls the System Settings column to the About
+// & updates card so the lower cards are actually captured (the unscrolled
+// page shot stops mid-Health at 800px). The page re-renders as its loaders
+// land and each render rebuilds the card nodes, so the scroll is retried
+// until the loaders have settled and the card holds in view.
+func galleryServerScrolledShot(tab *browserTab, slug string) {
+	const scrollExpr = `(function(){var c=all('.mgmt .card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='About & updates';});if(!c)return 'NOCARD';c.scrollIntoView({block:'end'});return 'OK';})()`
+	const viewExpr = `(function(){var c=all('.mgmt .card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='About & updates';});if(!c)return 'NOCARD';var r=c.getBoundingClientRect();return (r.top<window.innerHeight&&r.bottom>0)?'INVIEW':'OUT';})()`
+	deadline := time.Now().Add(8 * time.Second)
+	inView := "OUT"
+	for {
+		tab.call(scrollExpr, slug+"-scroll")
+		tab.jsAsync(`(function(){return new Promise(function(res){requestAnimationFrame(function(){requestAnimationFrame(function(){res(true);});});});})()`)
+		inView = tab.jsStr(viewExpr)
+		if inView == "INVIEW" {
+			break
+		}
+		if time.Now().After(deadline) {
+			tab.shot("FAILED-" + slug)
+			tab.t.Fatalf("About & updates card not in view after scroll retries (%s)", inView)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	tab.settle(800 * time.Millisecond)
+	tab.shot(slug)
+}
+
+// galleryPaletteWalk opens the palette and captures open/filtered/empty.
+func galleryPaletteWalk(tab *browserTab, prefix, theme string) {
+	tab.call(`jsClick('#command-trigger')`, prefix+"-palette-open")
+	tab.waitExpr(`!document.getElementById('command-palette-backdrop').hasAttribute('hidden')`, prefix+"-palette-backdrop", 10*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(prefix + "-palette" + theme)
+	tab.setPaletteQuery("se")
+	tab.waitExpr(`all('.palette-option').length===1`, prefix+"-palette-filtered", 5*time.Second)
+	tab.settle(600 * time.Millisecond)
+	tab.shot(prefix + "-palette-filtered" + theme)
+	tab.setPaletteQuery("zzzz")
+	tab.waitExpr(`all('.palette-option').length===0`, prefix+"-palette-empty", 5*time.Second)
+	tab.settle(600 * time.Millisecond)
+	tab.shot(prefix + "-palette-empty" + theme)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`document.getElementById('command-palette-backdrop').hasAttribute('hidden')`, prefix+"-palette-closed", 10*time.Second)
+}
+
+// galleryEnterAssistant hashes into alpha's framed assistant route and waits
+// for the frame's load event. The caller owns setAgentOrigin (before) and the
+// strict-policy return (galleryLeaveAssistant).
+func galleryEnterAssistant(tab *browserTab) {
+	tab.call(`(function(){location.hash='#/s/`+alphaID+`/assistant';return 'OK';})()`, "gallery-assistant-enter")
+	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "assistant frame loaded", 30*time.Second)
+}
+
+// galleryLeaveAssistant exits to the dashboard, settles strays, and clears
+// the agent origin (strict panel-only again).
+func galleryLeaveAssistant(tab *browserTab) {
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-assistant-exit")
+	tab.waitExpr(`location.hash==='#/'`, "dashboard hash after assistant", 20*time.Second)
+	tab.settle(2 * time.Second)
+	tab.clearAgentOrigin()
+	tab.checkAirGap()
+}
+
+// galleryDrawerShot opens the drawer from its opener — the floating pill on
+// an assistant route (focused first, so the drawer's opener capture is
+// honest), the topbar toggle on a normal/phone route — shoots, and
+// Escape-closes it.
+func galleryDrawerShot(tab *browserTab, slug, opener string) {
+	if opener == "pill" {
+		tab.call(focusClickPillExpr, slug+"-open")
+	} else {
+		tab.call(`jsClick('#sidebar-toggle')`, slug+"-open")
+	}
+	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, slug+"-visible", 5*time.Second)
+	tab.settle(1500 * time.Millisecond)
+	tab.shot(slug)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, slug+"-closed", 5*time.Second)
+}
+
+// galleryPanelTopShot opens the gear settings panel and shoots its top.
+func galleryPanelTopShot(tab *browserTab, slug string) {
+	tab.call(gearOpenExpr, slug+"-open")
+	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, slug+"-panel", 20*time.Second)
+	tab.settle(1500 * time.Millisecond)
+	tab.shot(slug)
+}
+
+// galleryPanelDangerShot scrolls the panel body to the danger group and
+// VERIFIES the scroll landed before capturing (review Minor 2): two real
+// requestAnimationFrame paints, then a readback asserting scrollTop>0 AND
+// the danger group intersecting the body's viewport — a failure shoots
+// FAILED-<slug> and fails loudly instead of silently duplicating the top shot.
+func galleryPanelDangerShot(tab *browserTab, slug string) {
+	tab.call(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');if(!b)return 'NOBODY';b.scrollTop=b.scrollHeight;return 'OK';})()`, slug+"-scroll")
+	tab.jsAsync(`(function(){return new Promise(function(res){requestAnimationFrame(function(){requestAnimationFrame(function(){res(true);});});});})()`)
+	state := tab.jsStr(`(function(){var b=document.querySelector('#sandbox-settings-panel .sandbox-panel-body');if(!b)return 'NOBODY';var d=b.querySelector('.mgmt-danger');if(!d)return 'NODANGER';var br=b.getBoundingClientRect();var dr=d.getBoundingClientRect();return [String(b.scrollTop>0),String(dr.top<br.bottom&&dr.bottom>br.top)].join('|');})()`)
+	tab.t.Logf("panel danger readback %s: %s", slug, state)
+	if state != "true|true" {
+		tab.shot("FAILED-" + slug)
+		tab.t.Fatalf("danger group not scrolled into view before %s (readback %s)", slug, state)
+	}
+	tab.settle(600 * time.Millisecond)
+	tab.shot(slug)
+}
+
+func galleryStoppedState(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/s/`+betaID+`/assistant';return 'OK';})()`, slug+"-enter")
+	tab.wantText("This sandbox is not running. Start it to open the assistant.", slug)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+}
+
+func galleryMissingState(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/s/no-such-id/assistant';return 'OK';})()`, slug+"-enter")
+	tab.wantText("That sandbox was not found.", slug)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, slug+"-home")
+	tab.waitExpr(`location.hash==='#/'`, slug+"-hash", 10*time.Second)
 }
 
 // setPaletteQuery drives the palette search input through its own input
