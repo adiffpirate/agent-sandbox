@@ -66,3 +66,32 @@ func TestMonitoringPageAndShellContract(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxUsageCardContract(t *testing.T) {
+	page := readWebFile(t, "js/views/sandboxpage.js")
+	iAddons := strings.Index(page, `title: "Add-ons"`)
+	iUsage := strings.Index(page, `title: "Usage"`)
+	iFiles := strings.Index(page, `title: "Files \u00b7 Activity & logs"`)
+	if !(iAddons >= 0 && iUsage > iAddons && iFiles > iUsage) {
+		t.Errorf("Usage card must sit after Add-ons and before Files (Add-ons=%d Usage=%d Files=%d)", iAddons, iUsage, iFiles)
+	}
+	for _, want := range []string{`"View history"`, `modals.usage()`, `"Stopped — Disk "`, `usageTimer`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("sandboxpage.js lost %q", want)
+		}
+	}
+	modals := readWebFile(t, "js/views/sandboxmodals.js")
+	for _, want := range []string{`function usage()`, `title: "Usage"`, `usage-current`, `usage-charts`, `sandboxId`, `lineChart`} {
+		if !strings.Contains(modals, want) {
+			t.Errorf("sandboxmodals.js lost %q", want)
+		}
+	}
+	for _, file := range []string{"js/views/sandboxpage.js", "js/views/sandboxmodals.js"} {
+		text := readWebFile(t, file)
+		for _, banned := range []string{"innerHTML", "insertAdjacentHTML", "http://", "https://"} {
+			if strings.Contains(text, banned) {
+				t.Errorf("%s contains banned %q", file, banned)
+			}
+		}
+	}
+}

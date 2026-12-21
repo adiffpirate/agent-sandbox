@@ -61,6 +61,7 @@
 
 import { apiFetch, getState, startJob, jobEventSource, ApiError } from "/js/api.js";
 import { el, svgIcon, clear, toast, closeAllModals } from "/js/ui.js";
+import { formatBytes, formatPercent } from "/js/format.js";
 import { createSandboxModals } from "/js/views/sandboxmodals.js";
 
 const AGENT_WORDS = { opencode: "OpenCode", hermes: "Hermes" };
@@ -97,7 +98,7 @@ const SERVER_WORDS = {
 // and does not go through here; the assistant view builds its frame URL
 // from the same rule.
 function agentUrl(port) {
-  return "http://" + location.hostname + ":" + port;
+  return location.protocol + "//" + location.hostname + ":" + port;
 }
 
 async function copyText(text) {
@@ -141,12 +142,20 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
   let detail = null; // GET detail DTO; null until the first load lands
   let notFound = false;
   let pwLine = ""; // honest password-card result line (never a secret)
+  let usageLatest = null; // latest per-sandbox sample from /api/monitor
+  let usageTimer = null; // 10s usage refresh timer
+  let usageLoading = false;
+  let usageDescNode = null; // the rendered Usage card desc node
 
   function cleanup() {
     alive = false;
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;
+    }
+    if (usageTimer) {
+      clearTimeout(usageTimer);
+      usageTimer = null;
     }
     // Security-phase-a (Task 10): modals mount on <body>, OUTSIDE this
     // view's mount — a route teardown (or a 401 swap) that only cleared the
@@ -163,6 +172,41 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
 
   function settings() {
     return (detail && detail.settings) || {};
+  }
+
+  function usageDesc() {
+    if (!usageLatest) return "Reading usage\u2026";
+    if (!usageLatest.running) return "Stopped — Disk " + formatBytes(usageLatest.diskBytes);
+    return "CPU " + formatPercent(usageLatest.cpuPct) +
+      " \u00b7 Memory " + formatBytes(usageLatest.memBytes) +
+      " \u00b7 Disk " + formatBytes(usageLatest.diskBytes);
+  }
+
+  async function loadUsage() {
+    if (!alive || usageLoading) return;
+    usageLoading = true;
+    usageTimer = null;
+    try {
+      const resp = await apiFetch("/api/monitor?window=1h");
+      if (!alive) return;
+      const row = (resp && Array.isArray(resp.sandboxes) ? resp.sandboxes : []).find((s) => s.id === id);
+      usageLatest = row ? row.latest : null;
+      if (usageDescNode && usageDescNode.isConnected) {
+        usageDescNode.textContent = usageDesc();
+      }
+    } catch {
+      // Keep the last known reading; the next poll or navigation retries.
+    } finally {
+      usageLoading = false;
+      if (alive) {
+        if (usageTimer) clearTimeout(usageTimer);
+        usageTimer = setTimeout(loadUsage, 10000);
+      }
+    }
+  }
+
+  function ensureUsagePoll() {
+    if (!usageTimer && !usageLoading) loadUsage();
   }
 
   // One re-read of both endpoints, then a full re-render — the single source
@@ -342,6 +386,7 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
   }
 
   const modals = createSandboxModals({
+    sandboxId: id,
     settings,
     isRunning,
     patch: patchSettings,
@@ -695,6 +740,16 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       actions: [actionButton("Manage", () => modals.addons(), busy || !ready)],
     }).card);
 
+    // 5b · Usage — read-only CPU/memory/disk summary + history modal.
+    const usageCard = mgmtCard({
+      icon: "cpu",
+      title: "Usage",
+      desc: usageDesc(),
+      actions: [actionButton("View history", () => modals.usage(), false)],
+    });
+    usageDescNode = usageCard.descNode;
+    cards.appendChild(usageCard.card);
+
     // 6 · Files · Activity & logs — the entry to Task 6's sub-pages
     // (#/s/<id>/files, with /logs as their sibling link).
     const filesCard = mgmtCard({
@@ -754,6 +809,7 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
 
     if (!detail) mount.appendChild(el("p", "panel-note", "Reading the sandbox\u2026"));
 
+    ensureUsagePoll();
     if (jobs.length) pollTimer = setTimeout(refresh, 5000); // the belt
   }
 

@@ -2074,11 +2074,14 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 .monitor-sandbox-name { font-weight: 600; }
 .monitor-sandbox-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .monitor-sandbox-memory { color: var(--muted); font-size: 13px; }
+.usage-current { margin: 0 0 12px; font-weight: 500; }
+.usage-charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
 
 @media (max-width: 640px) {
   .monitor-charts { grid-template-columns: 1fr; }
   .monitor-controls .field { flex: 1 1 140px; }
   .range-chip { min-height: 44px; }
+  .usage-charts { grid-template-columns: 1fr; }
 }
 
 /* ---------------------------- resource charts --------------------------- */

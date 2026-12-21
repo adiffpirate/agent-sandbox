@@ -34,6 +34,8 @@
 
 import { apiFetch, ApiError } from "/js/api.js";
 import { el, clear, openModal, toast } from "/js/ui.js";
+import { lineChart } from "/js/charts.js";
+import { formatBytes, formatPercent } from "/js/format.js";
 import { tileGroup, sitesEditor, selectField } from "/js/controls.js";
 
 // Spec §Shape internet words + the wizard step-3 descriptions, verbatim.
@@ -998,5 +1000,96 @@ export function createSandboxModals(page) {
     newField.input.focus();
   }
 
-  return { internet, assistant, addons, ports, instructions, stop, reset, backups, delete: remove, password, savedForNextStart };
+  /* ---- Card 5b: Usage history (read-only) -----------------------------
+     Charts for this sandbox over a selected range. Fetch on open and on
+     range change only (no timer to leak); a late response after close is
+     ignored via the handle.isConnected guard. */
+  function usage() {
+    const line = errorLine();
+    const current = el("p", "usage-current", "Collecting the first sample\u2026");
+    const charts = el("div", "usage-charts");
+    const rangeBox = el("div", "range-chips");
+    const ranges = [
+      { key: "1h", label: "1 hour" },
+      { key: "24h", label: "24 hours" },
+      { key: "7d", label: "7 days" },
+      { key: "30d", label: "30 days" },
+      { key: "all", label: "All" },
+    ];
+    let range = "24h";
+    let handle = null;
+    const rangeButtons = [];
+
+    function currentText(latest) {
+      if (!latest) return "Collecting the first sample\u2026";
+      if (!latest.running) return "Stopped — Disk " + formatBytes(latest.diskBytes);
+      return "CPU " + formatPercent(latest.cpuPct) +
+        " \u00b7 Memory " + formatBytes(latest.memBytes) +
+        " \u00b7 Disk " + formatBytes(latest.diskBytes);
+    }
+
+    async function load() {
+      try {
+        const resp = await apiFetch("/api/monitor?window=" + range);
+        if (!handle || !handle.node.isConnected) return;
+        line.hidden = true;
+        const row = (resp && Array.isArray(resp.sandboxes) ? resp.sandboxes : [])
+          .find((s) => s.id === page.sandboxId);
+        const latest = row ? row.latest : null;
+        current.textContent = currentText(latest);
+        const series = row && Array.isArray(row.series) ? row.series : [];
+        clear(charts);
+        charts.appendChild(lineChart({
+          points: series.map((p) => ({ t: p.t, v: typeof p.cpuPct === "number" ? p.cpuPct : null })),
+          max: 100,
+          format: formatPercent,
+          label: "CPU % history",
+        }));
+        charts.appendChild(lineChart({
+          points: series.map((p) => ({ t: p.t, v: typeof p.memBytes === "number" ? p.memBytes : null })),
+          format: formatBytes,
+          label: "Memory history",
+        }));
+        charts.appendChild(lineChart({
+          points: series.map((p) => ({ t: p.t, v: typeof p.diskBytes === "number" ? p.diskBytes : null })),
+          format: formatBytes,
+          label: "Disk history",
+        }));
+      } catch (err) {
+        if (!handle || !handle.node.isConnected) return;
+        line.textContent = err instanceof ApiError ? err.message : "Could not reach the server.";
+        line.hidden = false;
+      }
+    }
+
+    for (const r of ranges) {
+      const chip = el("button", "range-chip", r.label);
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", r.key === range ? "true" : "false");
+      if (r.key === range) chip.classList.add("is-active");
+      chip.addEventListener("click", () => {
+        range = r.key;
+        for (const entry of rangeButtons) {
+          const active = entry.key === range;
+          entry.node.classList.toggle("is-active", active);
+          entry.node.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+        load();
+      });
+      rangeButtons.push({ key: r.key, node: chip });
+      rangeBox.appendChild(chip);
+    }
+
+    const close = button("Close", "btn-outline");
+    close.addEventListener("click", () => handle.close());
+    handle = openModal({
+      title: "Usage",
+      wide: true,
+      body: [current, rangeBox, charts, line],
+      actions: [close],
+    });
+    load();
+  }
+
+  return { internet, assistant, addons, ports, instructions, usage, stop, reset, backups, delete: remove, password, savedForNextStart };
 }
