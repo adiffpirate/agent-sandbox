@@ -136,11 +136,12 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
   const base = "/api/sandboxes/" + encodeURIComponent(id);
 
   let alive = true; // route-epoch guard: late arrivals die with the view
-  const sources = []; // live EventSource handles (all closed by cleanup)
+  const followers = new Map(); // jobId -> { es, nodes } live SSE handles (deduped)
   let pollTimer = null; // 5s belt while any job runs
   let state = ctx.state || { sandboxes: [], jobs: [] }; // live GET /api/state DTO
   let detail = null; // GET detail DTO; null until the first load lands
   let notFound = false;
+  let verbError = ""; // persistent reason for the last failed verb on this page
   let pwLine = ""; // honest password-card result line (never a secret)
   let usageLatest = null; // latest per-sandbox sample from /api/monitor
   let usageTimer = null; // 10s usage refresh timer
@@ -163,8 +164,8 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     // own cleanup owns the registry: close everything, without restoring
     // focus into openers that are being replaced.
     closeAllModals({ restoreFocus: false });
-    for (const es of sources) es.close();
-    sources.length = 0;
+    for (const rec of followers.values()) rec.es.close();
+    followers.clear();
   }
 
   const thinRow = () => (state.sandboxes || []).find((sb) => sb.id === id) || null;
@@ -261,13 +262,64 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     return strip;
   }
 
+  // A job reached its terminal status. Delete ends the page's reason to
+  // exist: toast + home. Every other kind records an error sentence for the
+  // page (persistent) and a toast, or clears it on success. Review I-1: the
+  // error sentence fires for EVERY job kind, rotate-password included — a
+  // failed rotate (the bounce's boot died but the secret was already
+  // rewritten) must not be silent. The done line only rides rotate-password:
+  // the POST never carried the password, so the card points at a fresh
+  // Reveal; Reveal shows the true env either way, because it always re-GETs.
+  function handleTerminal(job, snap) {
+    if (!alive) return;
+    if (job.kind === "delete") {
+      if (snap.status === "done") {
+        toast("Sandbox deleted.");
+        location.hash = "#/"; // router runs our cleanup right after
+      } else {
+        verbError = snap.error || "The delete job failed. The sandbox is still listed.";
+        toast(verbError);
+        refresh();
+      }
+      return;
+    }
+    if (snap.status === "error") {
+      verbError = snap.error || "The server reported an error while working on this sandbox.";
+      toast(verbError);
+    } else {
+      verbError = "";
+      if (job.kind === "rotate-password") {
+        pwLine = "New password set. Reveal to see it.";
+      }
+    }
+    refresh();
+  }
+
   // Follow one job over SSE; on a terminal status close the stream (an open
   // EventSource auto-reconnects and would loop on terminal frames) and
-  // re-read the truth. Delete ends the page's reason to exist: toast + home.
+  // re-read the truth. Followers are keyed by job id so re-renders update the
+  // attached nodes (and repaint them from the latest snapshot) instead of
+  // stacking duplicate streams, and a job that already finished before we
+  // saw it (a fast memory-budget refusal) is handled from its snapshot
+  // instead of being dropped.
   function follow(job, nodes) {
-    const es = jobEventSource(job.id);
-    sources.push(es);
-    es.onmessage = (event) => {
+    if (!job || !job.id) return;
+    const existing = followers.get(job.id);
+    if (existing) {
+      if (nodes) {
+        existing.nodes = nodes;
+        paintSnapshot(existing.snap, nodes);
+      }
+      return;
+    }
+    if (job.status && job.status !== "running") {
+      handleTerminal(job, job);
+      return;
+    }
+    const rec = { es: jobEventSource(job.id), nodes: nodes || null, snap: job };
+    followers.set(job.id, rec);
+    if (rec.nodes) paintSnapshot(rec.snap, rec.nodes);
+    rec.es.onmessage = (event) => {
       if (!alive) return;
       let snap;
       try {
@@ -275,31 +327,12 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       } catch {
         return; // never act on a frame we cannot read
       }
-      if (nodes) paintSnapshot(snap, nodes);
+      rec.snap = snap;
+      if (rec.nodes) paintSnapshot(snap, rec.nodes);
       if (snap.status && snap.status !== "running") {
-        es.close();
-        if (job.kind === "delete") {
-          if (snap.status === "done") {
-            toast("Sandbox deleted.");
-            location.hash = "#/"; // router runs our cleanup right after
-          } else {
-            toast(snap.error || "The delete job failed. The sandbox is still listed.");
-            refresh();
-          }
-          return;
-        }
-        // Review I-1: the error sentence fires for EVERY job kind,
-        // rotate-password included — a failed rotate (the bounce's boot died
-        // but the secret was already rewritten) must not be silent. The
-        // done line only rides rotate-password: the POST never carried the
-        // password, so the card points at a fresh Reveal; Reveal shows the
-        // true env either way, because it always re-GETs.
-        if (snap.status === "error") {
-          toast(snap.error || "The server reported an error while working on this sandbox.");
-        } else if (job.kind === "rotate-password") {
-          pwLine = "New password set. Reveal to see it.";
-        }
-        refresh();
+        rec.es.close();
+        followers.delete(job.id);
+        handleTerminal(job, snap);
       }
     };
     // es.onerror stays unwired: EventSource reconnects, Subscribe replays
@@ -333,10 +366,12 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
      other-job-finishes). Success paths close the modal, so only the catch
      needs the re-enable. */
   async function patchSettings(body, modalHandle, line, saveButton) {
+    verbError = "";
     try {
       const data = await apiFetch(base + "/settings", { method: "PATCH", body });
       if (!alive) return;
       if (data && data.restart && data.job) {
+        follow(data.job, null); // a fast bounce failure must keep its reason
         modalHandle.close(); // the strip takes over the narration
       } else {
         modals.savedForNextStart();
@@ -356,9 +391,11 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
   // the modal, acceptance closes it and lets the strip narrate the job.
   async function runAction(button, path, body, modalHandle, line) {
     button.disabled = true;
+    verbError = "";
     try {
-      await startJob(base + path, body);
+      const job = await startJob(base + path, body);
       if (!alive) return;
+      follow(job, null); // catch a terminal failure even if refresh misses it
       modalHandle.close();
       refresh(); // state.jobs carries the job: the strip renders attached
     } catch (err) {
@@ -508,8 +545,9 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
   function render() {
     if (!alive || notFound) return;
     clear(mount);
-    for (const es of sources) es.close();
-    sources.length = 0;
+    // Followers outlive a render on purpose (old strip/log nodes go stale,
+    // the stream keeps listening); jobStrip() re-attaches the new nodes via
+    // follow()'s job-id dedupe.
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -550,9 +588,11 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     if (running) {
       const restart = actionButton("Restart", async () => {
         restart.disabled = true;
+        verbError = "";
         try {
-          await startJob(base + "/restart");
+          const job = await startJob(base + "/restart");
           if (!alive) return;
+          follow(job, null); // catch a terminal failure even if refresh misses it
           refresh(); // state.jobs carries the job: the strip takes over
         } catch (err) {
           // 409 ("A job is already running for this sandbox. Wait for it
@@ -560,7 +600,8 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
           // server's own sentence in a toast, then a re-read converges on
           // who owns the job. refresh() re-creates this button, so the
           // busy gate — not a manual re-enable — owns its next state.
-          toast(err instanceof ApiError ? err.message : "Could not reach the server.");
+          verbError = err instanceof ApiError ? err.message : "Could not reach the server.";
+          toast(verbError);
           refresh();
         }
       }, busy);
@@ -579,12 +620,15 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       start.disabled = busy || !ready;
       start.addEventListener("click", async () => {
         start.disabled = true;
+        verbError = "";
         try {
-          await startJob(base + "/start");
+          const job = await startJob(base + "/start");
           if (!alive) return;
+          follow(job, null); // a fast failure must not vanish before refresh sees it
           refresh(); // state.jobs carries the job: the strip takes over
         } catch (err) {
-          toast(err instanceof ApiError ? err.message : "Could not reach the server.");
+          verbError = err instanceof ApiError ? err.message : "Could not reach the server.";
+          toast(verbError);
           refresh();
         }
       });
@@ -602,6 +646,11 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
       head.appendChild(open);
     }
     mount.appendChild(head);
+    if (verbError) {
+      const line = el("p", "error-line", verbError);
+      line.setAttribute("role", "alert");
+      mount.appendChild(line);
+    }
 
     const jobs = state.jobs || [];
 

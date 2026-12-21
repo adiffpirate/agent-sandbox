@@ -147,7 +147,7 @@ Pinned by `cmd/agentsandboxd/mount_test.go`
   one, run the pins.
 - Never commit `docs/superpowers/` or `.superpowers/`.
 - Gates: unit `go test ./...`; browser needs `ASB_BROWSER_E2E=1`
-  (VM-free subset: `-run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestMonitoringPage|TestHomebaseAssistant|TestHomebasePalette'`;
+  (VM-free subset: `-run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestMonitoringPage|TestStartFailureReason|TestHomebaseAssistant|TestHomebasePalette'`;
   full suite adds the live create + sandbox flows and BOTH live assistant
   scenarios — the real OpenCode block inside (c) and TestAssistantHermesLive's
   own 4 GB Hermes VM — and needs a golden image via `ASB_GOLDEN_FROM` and

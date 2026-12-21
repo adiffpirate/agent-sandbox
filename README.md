@@ -259,7 +259,7 @@ installed service).
   cd tests/browser && go test ./airgap -count=1   # pure air-gap matcher (no browser, no gate)
   cd tests/browser
   ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 15m \
-    -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestMonitoringPage|TestHomebaseAssistant|TestHomebasePalette'   # VM-free subset
+    -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestMonitoringPage|TestStartFailureReason|TestHomebaseAssistant|TestHomebasePalette'   # VM-free subset
   ```
 
   The full suite also drives one real 4 GB create and BOTH live assistant

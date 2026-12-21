@@ -23,7 +23,7 @@
 */
 
 import { getState, startJob, jobEventSource, ApiError } from "/js/api.js";
-import { el, clear } from "/js/ui.js";
+import { el, clear, toast } from "/js/ui.js";
 
 /* job kind -> household words (the API's machine kinds, translated). */
 const CARD_WORDS = {
@@ -52,7 +52,8 @@ export function renderDashboard(ctx) {
   clear(view);
 
   let alive = true; // route-epoch guard: late arrivals die with the view
-  const sources = []; // live EventSource handles (all closed by cleanup)
+  const followers = new Map(); // jobId -> { es, chip } live SSE handles (deduped)
+  const failures = new Map(); // sandboxId -> server error sentence shown on the card
   let pollTimer = null;
 
   function cleanup() {
@@ -61,8 +62,8 @@ export function renderDashboard(ctx) {
       clearTimeout(pollTimer);
       pollTimer = null;
     }
-    for (const es of sources) es.close();
-    sources.length = 0;
+    for (const rec of followers.values()) rec.es.close();
+    followers.clear();
   }
 
   // One re-read of state, then a full re-render: the single source of truth
@@ -80,13 +81,57 @@ export function renderDashboard(ctx) {
     }
   }
 
+  // Finish a job that ended in error or done: a failure keeps the server's
+  // reason visible on the card and in a toast (GET /api/state lists RUNNING
+  // jobs only, so a fast failure — the memory budget refuses in milliseconds
+  // — would otherwise vanish between the POST and the next state read).
+  function finishJob(job, snap) {
+    if (!alive) return;
+    if (snap.status === "error") {
+      const msg = snap.error || "The server reported an error while working on this sandbox.";
+      if (job.sandboxId) failures.set(job.sandboxId, msg);
+      toast(msg);
+    } else if (job.sandboxId) {
+      failures.delete(job.sandboxId);
+    }
+    refresh();
+  }
+
+  function paintChip(kind, snap, chipNode) {
+    if (!chipNode || !chipNode.isConnected) return;
+    const step = snap && snap.steps && snap.steps.length
+      ? snap.steps[snap.steps.length - 1]
+      : "";
+    chipNode.textContent = cardWord(kind) + (step ? " \u00b7 " + step : "\u2026");
+  }
+
   // Follow one job over SSE, updating a chip's text from the latest step.
+  // Followers are keyed by job id so a re-render (or a click that already
+  // followed the POST's returned snapshot) never stacks duplicate streams;
+  // the latest snapshot is replayed onto a freshly rendered chip so it never
+  // waits for the next update.
   // On a terminal status the stream is closed and state is re-read, so the
   // grid re-renders from the server's truth, not from SSE leftovers.
   function follow(job, chipNode) {
-    const es = jobEventSource(job.id);
-    sources.push(es);
-    es.onmessage = (event) => {
+    if (!job || !job.id) return;
+    const existing = followers.get(job.id);
+    if (existing) {
+      if (chipNode && chipNode.isConnected) {
+        existing.chip = chipNode;
+        paintChip(job.kind, existing.snap, chipNode);
+      }
+      return;
+    }
+    // The job may already have finished before the POST response landed:
+    // handle that terminal snapshot directly instead of waiting on a stream.
+    if (job.status && job.status !== "running") {
+      finishJob(job, job);
+      return;
+    }
+    const rec = { es: jobEventSource(job.id), chip: chipNode || null, snap: job };
+    followers.set(job.id, rec);
+    paintChip(job.kind, job, rec.chip);
+    rec.es.onmessage = (event) => {
       if (!alive) return;
       let snap;
       try {
@@ -94,15 +139,12 @@ export function renderDashboard(ctx) {
       } catch {
         return; // never act on a frame we cannot read
       }
-      if (chipNode) {
-        const step = snap.steps && snap.steps.length
-          ? snap.steps[snap.steps.length - 1]
-          : "";
-        chipNode.textContent = cardWord(job.kind) + (step ? " \u00b7 " + step : "\u2026");
-      }
+      rec.snap = snap;
+      paintChip(job.kind, snap, rec.chip);
       if (snap.status && snap.status !== "running") {
-        es.close();
-        refresh();
+        rec.es.close();
+        followers.delete(job.id);
+        finishJob(job, snap);
       }
     };
     // es.onerror is deliberately unwired: EventSource reconnects on its own,
@@ -155,25 +197,36 @@ export function renderDashboard(ctx) {
       start.type = "button";
       start.addEventListener("click", async () => {
         start.disabled = true;
+        failures.delete(sb.id);
         try {
-          await startJob("/api/sandboxes/" + encodeURIComponent(sb.id) + "/start");
+          const job = await startJob("/api/sandboxes/" + encodeURIComponent(sb.id) + "/start");
+          if (!alive) return;
+          follow(job, null); // a fast failure must not vanish before refresh sees it
           refresh(); // state.jobs now carries the job: the card re-renders attached
         } catch (err) {
           // The server's honest sentence, verbatim (409: "A job is already
           // running for this sandbox. Wait for it to finish.").
+          const msg = err instanceof ApiError ? err.message : "Could not reach the server.";
+          failures.set(sb.id, msg);
+          toast(msg);
           start.disabled = false;
-          card.appendChild(el("p", "error-line",
-            err instanceof ApiError ? err.message : "Could not reach the server."));
+          // Show it immediately even if the converging re-read fails too;
+          // the re-render replaces this node with the same failure line.
+          const stale = card.querySelector(".error-line");
+          if (stale) stale.remove();
+          card.appendChild(el("p", "error-line", msg));
           // A refusal means this view's picture is stale (another tab owns
           // the job, or a server-wide job appeared): re-read state so the
-          // card converges on the truth. The re-render then clears the
-          // error line once a busy chip / busy strip carries the why; if
-          // the state is unreachable too (same network failure), the
-          // re-render never happens and the sentence stays visible.
+          // card converges on the truth.
           refresh();
         }
       });
       card.appendChild(start);
+      if (failures.has(sb.id)) {
+        const line = el("p", "error-line", failures.get(sb.id));
+        line.setAttribute("role", "alert");
+        card.appendChild(line);
+      }
     }
     return card;
   }
@@ -181,11 +234,9 @@ export function renderDashboard(ctx) {
   function render(state) {
     if (!alive) return;
     clear(view);
-    // One render, one set of followers: the previous render's streams die
-    // here (close() is idempotent, and the just-fired terminal one with
-    // them) so re-renders never stack SSE handles.
-    for (const es of sources) es.close();
-    sources.length = 0;
+    // Followers outlive a render on purpose: the card nodes change, but a
+    // started job's stream must keep listening until its terminal frame.
+    // render() re-attaches each live job's chip via follow() (deduped by id).
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;

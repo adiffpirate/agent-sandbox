@@ -92,6 +92,7 @@ type fakeSandbox struct {
 	Slot    int
 	Ports   fakePorts
 	Running bool
+	Memory  string // sandbox.Settings.Memory; empty seeds the usual 4G
 }
 
 // fakeSandboxSeed is the pair the assistant scenario seeds: alpha RUNS (a
@@ -202,6 +203,10 @@ func writeSandboxFiles(stateDir string, sb fakeSandbox) error {
 // stopped beta (Task 4.3) — ride this ONE shape.
 func registryEntry(stateDir string, sb fakeSandbox) map[string]any {
 	folder := filepath.Join(stateDir, "projects", sb.ID)
+	memory := sb.Memory
+	if memory == "" {
+		memory = "4G"
+	}
 	return map[string]any{
 		"id":     sb.ID,
 		"name":   sb.Name,
@@ -215,7 +220,7 @@ func registryEntry(stateDir string, sb fakeSandbox) map[string]any {
 		},
 		"settings": map[string]any{
 			"agent": "opencode", "model": "stub-model-a", "context_size": 0,
-			"memory": "4G", "network_mode": "model-only",
+			"memory": memory, "network_mode": "model-only",
 			"domains": []string{}, "forwards": []int{}, "forwards_lan": false,
 			"instructions": "", "workdir_ro": false, "addons": map[string]any{},
 		},
@@ -293,6 +298,14 @@ func seedFakeSandboxes(t *testing.T, stateDir string) (*fakeSandboxSeed, error) 
 // fixture's teardown (stateDir removal); seed.cleanup() is a no-op here
 // (no child to reap) and is still registered for symmetry.
 func seedStoppedSandbox(t *testing.T, stateDir, id, name string) (*fakeSandboxSeed, error) {
+	return seedStoppedSandboxWithMemory(t, stateDir, id, name, "4G")
+}
+
+// seedStoppedSandboxWithMemory is seedStoppedSandbox with an explicit
+// memory setting. The start-failure scenario seeds an absurd value so the
+// daemon's memory budget refuses the boot deterministically on every host
+// without starting a VM.
+func seedStoppedSandboxWithMemory(t *testing.T, stateDir, id, name, memory string) (*fakeSandboxSeed, error) {
 	t.Helper()
 	slots, err := reserveFreeSlots(1)
 	if err != nil {
@@ -302,6 +315,7 @@ func seedStoppedSandbox(t *testing.T, stateDir, id, name string) (*fakeSandboxSe
 	seed.Beta = fakeSandbox{
 		ID: id, Name: name, Slot: slots[0],
 		Ports: portsForSlot(slots[0]), Running: false,
+		Memory: memory,
 	}
 	if err := writeSandboxFiles(stateDir, seed.Beta); err != nil {
 		return nil, err
