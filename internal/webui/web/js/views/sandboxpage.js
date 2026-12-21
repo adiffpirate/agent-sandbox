@@ -102,11 +102,32 @@ function agentUrl(port) {
 
 async function copyText(text) {
   try {
-    if (!navigator.clipboard) throw new Error("no clipboard");
-    await navigator.clipboard.writeText(text);
-    return true;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
   } catch {
-    return false; // insecure origin or denied: the caller says so honestly
+    // denials fall through to the legacy path below
+  }
+  // Final-confirm M3: the panel is served over plain HTTP on the LAN — not
+  // a secure context, so navigator.clipboard is undefined for every real
+  // household user. The legacy execCommand copy still works inside a click
+  // gesture: a temporary off-screen textarea carries the value.
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return !!ok;
+  } catch {
+    return false; // caller says so honestly if BOTH paths refuse
   }
 }
 

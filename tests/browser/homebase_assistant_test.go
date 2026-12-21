@@ -49,6 +49,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,6 +109,19 @@ func TestHomebaseAssistant(t *testing.T) {
 		BeforeDaemon: func(stateDir string, panelPort int) error {
 			s, err := seedFakeSandboxes(t, stateDir)
 			if err != nil {
+				return err
+			}
+			// Final confirmation M4: seed a folder + file in beta's project
+			// folder so the Files page renders a real folder row and the
+			// breadcrumb trail (the phone 44px target pin below drives
+			// them; read-only listing, no lifecycle verb).
+			betaFolder := filepath.Join(stateDir, "projects", s.Beta.ID)
+			if err := os.MkdirAll(filepath.Join(betaFolder, "docs"), 0700); err != nil {
+				s.cleanup()
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(betaFolder, "docs", "readme.txt"), []byte("hello\n"), 0600); err != nil {
+				s.cleanup()
 				return err
 			}
 			seed = s
@@ -606,6 +621,28 @@ func TestHomebaseAssistant(t *testing.T) {
 	if sbOpenInfo != "A|#/s/"+alphaID+"/assistant|null|Open assistant" {
 		t.Fatalf("sandbox page Open assistant = %q, want A|#/s/%s/assistant|null|Open assistant", sbOpenInfo, alphaID)
 	}
+	// Final confirmation M3: the panel is served over plain HTTP on the LAN
+	// (not a secure context), where navigator.clipboard is undefined. Stub
+	// that environment and prove the legacy execCommand fallback still
+	// copies the Address value ("Address copied.").
+	tab.call(`(function(){window.__clipboardSaved=navigator.clipboard;try{Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true});}catch(e){}window.__execCalls=[];window.__execSaved=document.execCommand;document.execCommand=function(cmd){window.__execCalls.push(cmd);return true;};return 'OK';})()`, "h-copy-fallback-stub")
+	tab.call(`(function(){var c=all('.card.mgmt-card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='Address';});if(!c)return 'NOCARD';var b=matchEl(Array.from(c.querySelectorAll('button')),'Copy',false);if(!b)return 'NOBTN';if(b.disabled)return 'DISABLED';b.click();return 'OK';})()`, "h-copy-fallback-click")
+	tab.waitExpr(`(function(){var c=all('.card.mgmt-card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='Address';});var l=c&&c.querySelector('.result-line');return !!(l&&norm(l.textContent)==='Address copied.');})()`, "address copy fallback result", 10*time.Second)
+	if got := tab.jsStr(`(window.__execCalls||[]).join(',')`); got != "copy" {
+		t.Fatalf("quick copy fallback = %q, want one execCommand('copy') call (M3)", got)
+	}
+	tab.call(`(function(){try{Object.defineProperty(navigator,'clipboard',{value:window.__clipboardSaved,configurable:true});}catch(e){}if(window.__execSaved)document.execCommand=window.__execSaved;return 'OK';})()`, "h-copy-fallback-restore")
+
+	// Final confirmation M2: on a RUNNING box the Set-password modal says
+	// the value installs at the next start and the box restarts briefly
+	// (opened + cancelled only; no PATCH).
+	tab.cardAction("Password", "Change", "h-alpha-password-open")
+	tab.waitExpr(`!!document.querySelector('.modal')`, "running password modal open", 10*time.Second)
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=norm(m.textContent);return [t.indexOf('installed at the next start')!==-1?'next-start':'NO-NEXT',t.indexOf('restarts briefly to install it')!==-1?'restarts-briefly':'NO-RESTART'].join('|');})()`); got != "next-start|restarts-briefly" {
+		t.Fatalf("running-box password modal copy = %q, want the running-box sentences (M2)", got)
+	}
+	tab.modalClick("Cancel", "h-alpha-password-cancel")
+	tab.waitExpr(`!document.querySelector('.modal')`, "running password modal closed", 10*time.Second)
 	tab.shot("h06-sandbox-page")
 
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
@@ -762,6 +799,18 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`(function(){var d=document.querySelector('.card-desc.addr-url');if(!d)return 'NOADDR';var other=null;var ds=document.querySelectorAll('.card-desc');for(var i=0;i<ds.length;i++){if(!ds[i].classList.contains('addr-url')&&ds[i].textContent.trim()!==''){other=ds[i];break;}}if(!other)return 'NOCOMPARE';return getComputedStyle(d).color===getComputedStyle(other).color?'SAME':'DIFF';})()`); got != "DIFF" {
 		t.Fatalf("Address card URL = %q, want .addr-url ink differing from the muted .card-desc footnote color (m8/M-1)", got)
 	}
+
+	// Final confirmation M2: on a STOPPED box the Set-password modal must
+	// disclose that Set starts the sandbox to install the password and
+	// leaves it running (never "installed at the next start" there). Opened
+	// and cancelled only — no PATCH, no start verb.
+	tab.cardAction("Password", "Change", "h-beta-password-open")
+	tab.waitExpr(`!!document.querySelector('.modal')`, "stopped password modal open", 10*time.Second)
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=norm(m.textContent);return [t.indexOf('Set starts the sandbox to install this password, and it stays running')!==-1?'starts-disclosed':'NO-START-COPY',t.indexOf('installed at the next start')===-1?'no-misleading-next-start':'MISLEADING-NEXT-START',t.indexOf('leaves it running')!==-1?'stays-running':'NO-STAYS'].join('|');})()`); got != "starts-disclosed|no-misleading-next-start|stays-running" {
+		t.Fatalf("stopped-box password modal copy = %q, want the honest starts-the-sandbox disclosure (M2)", got)
+	}
+	tab.modalClick("Cancel", "h-beta-password-cancel")
+	tab.waitExpr(`!document.querySelector('.modal')`, "stopped password modal closed", 10*time.Second)
 
 	// M1 (Task 10): the Global instructions modal on a VM-free box — the
 	// editable textarea is the modal's FIRST surface, the server-rendered
@@ -969,6 +1018,26 @@ func TestHomebaseAssistant(t *testing.T) {
 	}
 	tab.call(`jsClick('#sidebar-close')`, "h-phone-drawer-close")
 	tab.waitExpr(`!document.getElementById('sidebar').classList.contains('drawer-open')`, "phone drawer closed after targets", 10*time.Second)
+
+	// Final confirmation M4: files folder rows + breadcrumbs join the 44px
+	// phone touch floor. Drive the real Files page at 390px (read-only
+	// listing; entering the folder is view state, no verb): the folder
+	// .name-btn and root .crumb a at the root, then the .crumb-btn + .crumb a
+	// inside the folder.
+	tab.call(`(function(){location.hash='#/s/`+betaID+`/files';return 'OK';})()`, "h-phone-files")
+	tab.waitExpr(`!!document.querySelector('.file-row .name-btn')`, "phone files folder row", 20*time.Second)
+	if got := tab.jsStr(`(function(){var bad=[];var els=[document.querySelector('.file-row .name-btn'),document.querySelector('.crumb a')];els.forEach(function(el,i){if(!el){bad.push('MISSING:'+i);return;}var r=el.getBoundingClientRect();if(r.height<44-0.5)bad.push((i===0?'name-btn':'crumb-a')+':'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
+		t.Fatalf("phone files root targets = %q, want OK (folder name-btn and breadcrumb link >= 44px, M4)", got)
+	}
+	tab.call(`jsClick('.file-row .name-btn')`, "h-phone-files-open-docs")
+	tab.waitExpr(`!!document.querySelector('.crumb-btn')`, "phone files breadcrumb button", 20*time.Second)
+	if got := tab.jsStr(`(function(){var bad=[];var els=[document.querySelector('.crumb-btn'),document.querySelector('.crumb a')];els.forEach(function(el,i){if(!el){bad.push('MISSING:'+i);return;}var r=el.getBoundingClientRect();if(r.height<44-0.5)bad.push((i===0?'crumb-btn':'crumb-a')+':'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
+		t.Fatalf("phone files breadcrumb targets = %q, want OK (crumb button and link >= 44px, M4)", got)
+	}
+	tab.settle(600 * time.Millisecond)
+	tab.shot("h15b-phone-files")
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "h-phone-files-back")
+	tab.waitExpr(`location.hash === '#/'`, "dashboard hash after phone files", 20*time.Second)
 	tab.setViewport(1280, 800)
 
 	// ------------------------------ step 10 -------------------------------

@@ -1867,3 +1867,54 @@ func TestPatchSettingsAgentSwitchJobFailureSurfaces(t *testing.T) {
 		t.Errorf("failed rebuild still booted the VM (runs=%d)", ops.runs)
 	}
 }
+
+// TestPatchNetworkModeWithoutDomainsPreservesWhitelist pins the server half
+// of the final-confirmation M1 fix: the Internet-access modal promises
+// "Nothing is deleted when the internet option changes." and now OMITS the
+// domains field when the operator switches away from "Only these sites".
+// patchSettings skips a nil Domains pointer, so the stored whitelist stays
+// intact and returning to sites later shows the same list; an explicit
+// domains list still replaces it.
+func TestPatchNetworkModeWithoutDomainsPreservesWhitelist(t *testing.T) {
+	svc, h, _, _ := newTestService(t)
+	sb, err := svc.reg.Create("demo", "", sandbox.Settings{
+		Agent: "opencode", Model: "code", ContextSize: 124000, Memory: "4G",
+		NetworkMode: "sites", Domains: []string{"github.com", "example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stopped box: networkMode flips persist without a restart job.
+	code, body := doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"networkMode": "all"})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH networkMode=all = %d; %s", code, body)
+	}
+	got, err := svc.reg.Get(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.NetworkMode != "all" {
+		t.Fatalf("networkMode = %q, want all", got.Settings.NetworkMode)
+	}
+	if len(got.Settings.Domains) != 2 || got.Settings.Domains[0] != "github.com" || got.Settings.Domains[1] != "example.com" {
+		t.Fatalf("domains after switching away from sites = %#v, want the stored whitelist untouched (M1)", got.Settings.Domains)
+	}
+	// Switching back to sites without domains keeps the list too.
+	code, body = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"networkMode": "sites"})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH networkMode=sites = %d; %s", code, body)
+	}
+	got, _ = svc.reg.Get(sb.ID)
+	if len(got.Settings.Domains) != 2 {
+		t.Fatalf("domains after returning to sites = %#v, want the stored whitelist untouched (M1)", got.Settings.Domains)
+	}
+	// An explicit domains list (the modal's sites-mode Save) still replaces it.
+	code, body = doRequest(t, h, http.MethodPatch, "/api/sandboxes/"+sb.ID+"/settings", map[string]any{"networkMode": "sites", "domains": []string{"go.dev"}})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH explicit domains = %d; %s", code, body)
+	}
+	got, _ = svc.reg.Get(sb.ID)
+	if len(got.Settings.Domains) != 1 || got.Settings.Domains[0] != "go.dev" {
+		t.Fatalf("domains after explicit sites save = %#v, want [go.dev]", got.Settings.Domains)
+	}
+}

@@ -265,7 +265,7 @@ export function renderWizard(ctx, root, hooks = {}) {
     // Every other field's helper sits beneath its input (final-review MIN-6):
     // the rule hint rides right under the name field, not above its label.
     field.appendChild(el("p", "panel-note",
-      "Letters, digits, spaces or hyphens. Up to 40 characters."));
+      "Letters, digits, spaces or hyphens. Up to 40 characters. Start and end with a letter or digit."));
     input.focus();
   }
 

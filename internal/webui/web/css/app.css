@@ -869,6 +869,11 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    the paper's own deeper wash: the hover reads as a warm press on the same
    paper, in both themes, and keeps every fixed ink at AA. */
 .card-red .btn-outline:hover:not(:disabled) { background: var(--red-tile); }
+/* Final confirmation: a danger-outline commit (Reset/Delete/Restore/Build)
+   hovered on the red paper must show a press wash — --red-bg equals the
+   paper itself, so the generic danger-outline hover was invisible there.
+   --red-tile keeps the red ink at AA on the fixed paper. */
+.card-red .btn-danger-outline:hover:not(:disabled) { background: var(--red-tile); }
 /* RES-3: the amber paper's hover wash. The red paper fixed this class of
    leak with --red-tile, which clears AA under the red ink; the amber tile
    wash measures 3.95:1 under the amber ink (round-3 measurement), under the
@@ -876,14 +881,15 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    ramp (that would regress the light hover's 4.9:1 white wash). What it
    MUST never do is leak the theme-flipped --surface-raised onto fixed-light
    paper in DARK (~3.38:1 under the amber ink: a dark slab under light ink,
-   the M2 class). In BOTH dark blocks the amber hover therefore rides the
-   paper's own fixed tile wash — warm on the paper, ink legible, no
-   dark-scheme surface. Pinned in color_contract_test
-   (TestAmberPaperHoverNeverLeaksDarkSurface). */
+   the M2 class). In BOTH dark blocks the amber hover rides the paper's own
+   fixed tile wash with the fixed paper ink (--red-paper-ink, 13.6:1 on the
+   tile — final confirmation m2: the amber ink on that tile measured 3.95:1
+   in dark), so the hover is warm on the paper and clears AA in every ramp.
+   Pinned in color_contract_test (TestAmberPaperHoverNeverLeaksDarkSurface). */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); }
+  :root:not([data-theme]) .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); color: var(--red-paper-ink); }
 }
-[data-theme="dark"] .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); }
+[data-theme="dark"] .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); color: var(--red-paper-ink); }
 .btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
 .btn-danger-outline:hover:not(:disabled) { background: var(--red-bg); }
 /* Quiet text action (Reset to default and friends): the hierarchy floor —
@@ -1710,7 +1716,10 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
    recoverable caution, red = destructive). */
 .modal.card-amber { background: var(--amber-bg); border-color: var(--amber-border); }
 .modal.card-red { background: var(--red-bg); border-color: var(--red-border); }
-.modal .card-desc { display: block; margin-bottom: 8px; word-break: break-all; }
+/* Final confirmation: prose in modal descriptions wraps at spaces (overflow-wrap
+   anywhere still breaks a pathologically long token) — word-break: break-all
+   split ordinary words mid-word in the password/delete dialogs. */
+.modal .card-desc { display: block; margin-bottom: 8px; overflow-wrap: anywhere; }
 
 /* --------------------- files sub-page ------------------- */
 /* Breadcrumb: sandbox name (link back) › folder trail as quiet buttons. */
@@ -1968,6 +1977,10 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .sidebar-sandbox-link { min-height: 44px; }
   .dash-name { min-height: 44px; display: inline-flex; align-items: center; }
   .pill { min-height: 44px; }
+  /* Final confirmation M4: files folder names and breadcrumb links join the
+     44px phone touch floor (they measured ~20-22px). */
+  .name-btn { min-height: 44px; }
+  .crumb a, .crumb-btn { min-height: 44px; display: inline-flex; align-items: center; padding-inline: 6px; }
   /* Final-review m9: the 44px touch floor on phones — the small button and
      the icon button grew with it (the review measured .btn-sm at 38px and
      .icon-btn at 40px; the log tab at ~29px and the palette trigger at

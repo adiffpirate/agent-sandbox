@@ -584,19 +584,26 @@ func TestAmberPaperHoverNeverLeaksDarkSurface(t *testing.T) {
 	// The two dark hover rules, parsed by their SELECTORS (unique in the
 	// file): the prefers-dark token ramp block shares the "@media
 	// (prefers-color-scheme: dark)" header, so the rule is located by its
-	// own selector, not by walking the media block.
-	darkWashes := map[string]string{}
-	darkWashes["prefers-dark"] = cssProp(t, cssBlock(t, css, ":root:not([data-theme]) .card-amber .btn-outline:hover:not(:disabled) {"), "background")
-	darkWashes["explicit dark"] = cssProp(t, cssBlock(t, css, `[data-theme="dark"] .card-amber .btn-outline:hover:not(:disabled) {`), "background")
-	for name, wash := range darkWashes {
+	// own selector, not by walking the media block. Final confirmation m2:
+	// on the tile wash the amber ink measured 3.95:1, so the dark hover ink
+	// is the fixed paper ink (--red-paper-ink) and the pair must clear AA.
+	darkHover := map[string]string{}
+	darkHover["prefers-dark"] = cssBlock(t, css, ":root:not([data-theme]) .card-amber .btn-outline:hover:not(:disabled) {")
+	darkHover["explicit dark"] = cssBlock(t, css, `[data-theme="dark"] .card-amber .btn-outline:hover:not(:disabled) {`)
+	for name, block := range darkHover {
+		wash := cssProp(t, block, "background")
+		darkInk := cssProp(t, block, "color")
 		if wash != "var(--amber-tile)" {
 			t.Errorf("%s: the amber paper's outline hover wash is %s, want var(--amber-tile) — a theme-flipped wash leaks a dark-scheme surface onto fixed-light paper (RES-3)", name, wash)
 		}
+		if darkInk != "var(--red-paper-ink)" {
+			t.Errorf("%s: the amber paper's outline hover ink is %q, want var(--red-paper-ink) — the amber ink on the tile measured 3.95:1 in dark (final confirmation m2)", name, darkInk)
+		}
 		for rampName := range ramps {
 			bg := resolveRampVar(t, ramps, rootName, rampName, wash)
-			fg := resolveRampVar(t, ramps, rootName, rampName, ink)
-			if r := contrastRatio(t, fg, bg); r < 3.0 {
-				t.Errorf("%s amber hover in the %s ramp: %s on %s = %.2f:1, below the 3:1 WCAG non-text floor — the hover must stay legible on the paper's own wash (RES-3)", name, rampName, fg, bg, r)
+			fg := resolveRampVar(t, ramps, rootName, rampName, darkInk)
+			if r := contrastRatio(t, fg, bg); r < 4.5 {
+				t.Errorf("%s amber hover in the %s ramp: %s on %s = %.2f:1, below the 4.5:1 WCAG AA floor — the hover must stay legible on the paper's own wash (final confirmation m2)", name, rampName, fg, bg, r)
 			}
 		}
 	}

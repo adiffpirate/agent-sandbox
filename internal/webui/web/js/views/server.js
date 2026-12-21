@@ -1023,7 +1023,7 @@ export function renderServer(ctx) {
 
   function dockerDialog() {
     const line = errorLine();
-    const image = field("Image name", "text", "python:3.12");
+    const image = field("Image name", "text", "e.g. python:3.12");
     const pool = el("div"); // the catalog part, redrawn when the probe lands
 
     function catalogRows() {

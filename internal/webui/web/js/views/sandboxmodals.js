@@ -147,10 +147,14 @@ export function createSandboxModals(page) {
         return;
       }
       save.disabled = true;
-      page.patch(
-        { networkMode: draft.networkMode, domains: draft.networkMode === "sites" ? draft.domains : [] },
-        handle, line, save,
-      );
+      // Final-confirm M1: "Nothing is deleted when the internet option
+      // changes." must be TRUE — switching away from "Only these sites"
+      // omits `domains` so the server keeps the stored whitelist untouched
+      // (patchSettings skips a nil field); returning to "sites" later shows
+      // the same list. Chips are only removed when the operator removes them.
+      const patch = { networkMode: draft.networkMode };
+      if (draft.networkMode === "sites") patch.domains = draft.domains;
+      page.patch(patch, handle, line, save);
     });
     handle = openModal({
       title: "Internet access",
@@ -977,17 +981,20 @@ export function createSandboxModals(page) {
       line.hidden = true;
       page.runAction(act, "/rotate-password", { password: newField.input.value }, handle, line);
     });
+    // Final-confirm M2: the route installs the value through a Stop+Run
+    // job, so on a STOPPED box Set actually starts the sandbox and leaves
+    // it running. Say exactly that — never "the next start" / "restarts
+    // briefly" on a box that was not running.
+    const running = page.isRunning();
+    const desc = running
+      ? "The assistant's own login on this box. The value is installed at the next start; Reveal on the password card is the only place it is shown again."
+      : "The assistant's own login on this box. Set starts the sandbox to install this password, and it stays running; Reveal on the password card is the only place it is shown again.";
+    const note = running
+      ? "Generate fills both fields with a random password. Nothing changes until Set, and the box restarts briefly to install it."
+      : "Generate fills both fields with a random password. Nothing changes until Set; on this stopped sandbox, Set starts it to install the password and leaves it running.";
     handle = openModal({
       title: "Set the password",
-      body: [
-        el("p", "card-desc",
-          "The assistant's own login on this box. The value is installed at the next start; Reveal on the password card is the only place it is shown again."),
-        newField.node,
-        repeatField.node,
-        el("p", "panel-note",
-          "Generate fills both fields with a random password. Nothing changes until Set, and the box restarts briefly to install it."),
-        line,
-      ],
+      body: [el("p", "card-desc", desc), newField.node, repeatField.node, el("p", "panel-note", note), line],
       actions: [cancel, gen, act],
     });
     newField.input.focus();

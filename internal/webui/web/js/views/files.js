@@ -255,7 +255,7 @@ export function renderFiles(ctx, params) {
     const nameLink = el("a", null, sandboxName());
     nameLink.href = sandboxHash;
     crumb.appendChild(nameLink);
-    const trail = [{ label: "Folder", depth: 0 }];
+    const trail = [{ label: "Project folder", depth: 0 }];
     segments.forEach((seg, i) => trail.push({ label: seg, depth: i + 1 }));
     trail.forEach((item, i) => {
       crumb.appendChild(el("span", "crumb-sep", "\u203a"));
