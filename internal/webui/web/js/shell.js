@@ -6,7 +6,7 @@
    command-palette trigger, the one primary "New sandbox" action),
    the drawer mechanics (ONE <aside id="sidebar"> that becomes an off-canvas
    drawer on phones and, in the assistant route, a fixed LEFT rail that
-   expands on hover-intent (~1.5 s rest) or keyboard focus into the exact
+   expands on hover-intent (~0.5 s rest) or keyboard focus into the exact
    homepage sidebar — never a second sidebar DOM), the backdrop, focus
    handling, and the auth-aware mode switch
    the CSS reads via #app[data-shell] / #app[data-authed].
@@ -21,7 +21,7 @@
      visible (phone drawer closed in the panel shell), so keyboard focus and
      assistive tech never land in hidden chrome. In the assistant route the
      fixed left sidebar is always visible: folded it is a narrow rail (home
-     icon + active sandbox gear), and resting the pointer on it (~1.5 s)
+     icon + active sandbox gear), and resting the pointer on it (~0.5 s)
      or focusing it with the keyboard expands it in flow into the same full
      navigation the homepage shows.
    - While a phone overlay drawer is open (authed only, panel shell), the
@@ -48,7 +48,7 @@ const MOBILE_MQ = "(max-width: 899px)";
    the rail on the way somewhere else never pops it open. Leaving cancels the
    pending timer and folds immediately; keyboard focus expands via CSS with
    no delay. */
-const ASSISTANT_HOVER_DELAY_MS = 1500;
+const ASSISTANT_HOVER_DELAY_MS = 500;
 
 let drawerOpen = false;
 let modeAuthed = false;

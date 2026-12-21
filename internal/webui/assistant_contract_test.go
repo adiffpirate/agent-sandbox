@@ -636,12 +636,12 @@ func TestAssistantRailMarkup(t *testing.T) {
 		}
 	}
 	// Desktop hover-intent: the rail expands only after the pointer rests on
-	// it for ASSISTANT_HOVER_DELAY_MS (1500 ms), never on a bare :hover — a
+	// it for ASSISTANT_HOVER_DELAY_MS (500 ms), never on a bare :hover — a
 	// pointer merely traveling across the rail leaves it folded. Leaving
 	// cancels the timer and folds; keyboard focus stays immediate (CSS
 	// :focus-visible, pinned below).
 	for _, want := range []string{
-		`const ASSISTANT_HOVER_DELAY_MS = 1500;`,
+		`const ASSISTANT_HOVER_DELAY_MS = 500;`,
 		`function cancelAssistantRailHover() {`,
 		`sidebar.classList.remove("rail-open");`,
 		`sidebar.addEventListener("mouseenter"`,
