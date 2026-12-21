@@ -373,9 +373,11 @@ What the system image and every running sandbox enforce:
   sliding expiry; sign-in is rate-limited (5 attempts/minute/IP, `429 Too
   many attempts. Wait a minute.`); every mutating API request must carry
   the `X-Requested-With` header (CSRF double-submit), enforced centrally.
-- **Honest budget**: starting a sandbox sums running VMs against the host's
-  `MemAvailable` with headroom and refuses with a sentence naming what to
-  stop; the golden build gates on ≥ 4.6 GB free before it touches anything.
+- **Honest budget**: starting a sandbox charges a 2 GB baseline per VM
+  (running + requested, with a 512 MB web-container reserve when cold)
+  against 85% of the host's `MemAvailable` and refuses with a sentence
+  naming what to stop; each VM's configured 4G/8G remains its guest
+  ceiling. The golden build gates on ≥ 4.6 GB free before it touches anything.
 
 Live proof of these guarantees on real hardware (this machine) is recorded
 in [`tests/live-matrix.md`](tests/live-matrix.md) — including the

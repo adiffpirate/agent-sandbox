@@ -477,7 +477,7 @@ func TestStartMemoryRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops.runningDirs[sandbox.PathsFor(dir, small.ID).Dir] = true
-	ops.memMB = 7700
+	ops.memMB = 4818 // two 2 GB baselines need 4819 MB at 85% headroom
 	// The budget is enforced inside the job, so the HTTP response is a job;
 	// the refusal and its message are on the job snapshot.
 	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+big.ID+"/start", nil)
@@ -817,7 +817,7 @@ func TestPatchConflictLeavesSettingsUntouched(t *testing.T) {
 // qemu's pidfile into existence.
 func TestSerializedBootsEnforceMemory(t *testing.T) {
 	svc, h, ops, _ := newTestService(t)
-	ops.memMB = 6000 // one 4G VM fits in 85%; two do not
+	ops.memMB = 3600 // one 2 GB baseline fits in 85%; two do not
 	var active, maxActive int32
 	release := make(chan struct{})
 	started := make(chan struct{}, 2)
@@ -1330,7 +1330,7 @@ func TestRestoreRefusedUnderMemoryBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops.runningDirs[sandbox.PathsFor(dir, neighbor.ID).Dir] = true
-	ops.memMB = 6000 // one 4G VM fits 85%; the neighbor plus this temp boot do not
+	ops.memMB = 3600 // one 2 GB baseline fits 85%; the neighbor plus this temp boot do not
 
 	code, body := doRequest(t, h, http.MethodPost, "/api/sandboxes/"+target.ID+"/restore-home",
 		map[string]any{"file": "home.tar.gz"})

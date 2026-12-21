@@ -254,11 +254,13 @@ func (s *sandboxService) bootJob(sb *sandbox.Sandbox, j *jobs.Job, st orchestrat
 		}
 		// The sandbox being (re)started is excluded: its old VM is being
 		// stopped or is about to fail ErrAlreadyRunning, so it adds no new
-		// demand. The web pipe's shared containers (steady RSS ~512 MB at
-		// their expected sizes; the 512+256+384 MB --memory caps stay the
-		// containers' own limits) come off the same budget ONLY when this
-		// boot faces them cold — with a running web box they are already
-		// up and their RSS is already out of MemAvailable.
+		// demand. Each counted VM is charged a 2 GB baseline, not its
+		// configured 4G/8G ceiling (see orchestrator.CanStart). The web
+		// pipe's shared containers (steady RSS ~512 MB at their expected
+		// sizes; the 512+256+384 MB --memory caps stay the containers' own
+		// limits) come off the same budget ONLY when this boot faces them
+		// cold — with a running web box they are already up and their RSS is
+		// already out of MemAvailable.
 		running := s.runningSandboxesExcept(sb.ID)
 		reserve := 0
 		if webReserveNeeded(sb, running) {

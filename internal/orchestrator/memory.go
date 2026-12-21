@@ -10,7 +10,15 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 )
 
-const memoryHeadroom = 0.85
+const (
+	memoryHeadroom = 0.85
+	// memoryBaselineMB is the per-VM figure the boot admission check charges.
+	// VMs keep their configured 4G/8G as the guest ceiling (QEMU -m), but
+	// they are lazy memfd allocations and typically sit around a 2 GB working
+	// set; admission counts that baseline per VM and overcommits the rest so
+	// several VMs can run without reserving every configured ceiling upfront.
+	memoryBaselineMB = 2048
+)
 
 var memorySizePattern = regexp.MustCompile(`^([0-9]+)[Gg]$`)
 
@@ -27,28 +35,28 @@ func parseMemoryMB(value string) (int, error) {
 }
 
 // CanStart enforces the honest budget: the requested VM plus every currently
-// running VM must fit in 85% of MemAvailable MINUS webReserveMB — the web
+// running VM is charged a 2 GB baseline (not its configured 4G/8G ceiling —
+// QEMU allocates lazily, so admission overcommits beyond the baseline), and
+// that total must fit in 85% of MemAvailable MINUS webReserveMB — the web
 // pipe's host-global reservation (the api layer passes the 512 MB expected
 // steady RSS of the three pinned containers when this boot faces them cold,
-// else 0; their --memory caps stay the containers' own limits). The refusal
-// names the sandboxes the operator would need to stop, as the panel's copy
-// promises.
+// else 0; their --memory caps stay the containers' own limits). The memory
+// setting is still validated as a QEMU ceiling. The refusal names the
+// sandboxes the operator would need to stop, as the panel's copy promises.
 func CanStart(running []*sandbox.Sandbox, want string, availMB int, webReserveMB int) error {
-	wantMB, err := parseMemoryMB(want)
-	if err != nil {
+	if _, err := parseMemoryMB(want); err != nil {
 		return err
 	}
-	total := wantMB
+	total := memoryBaselineMB
 	names := make([]string, 0, len(running))
 	for _, sb := range running {
 		if sb == nil {
 			continue
 		}
-		mb, err := parseMemoryMB(sb.Settings.Memory)
-		if err != nil {
+		if _, err := parseMemoryMB(sb.Settings.Memory); err != nil {
 			return err
 		}
-		total += mb
+		total += memoryBaselineMB
 		names = append(names, sb.Name)
 	}
 	budget := float64(availMB)*memoryHeadroom - float64(webReserveMB)
