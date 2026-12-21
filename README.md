@@ -159,7 +159,7 @@ recognises it, says so, and asks for that one rebuild.
   one filled anchor; it opens the agent's own web UI inside Homebase, in
   the same tab — no reload, no new tab. The topbar steps aside while it is
   open; the sidebar becomes a narrow fixed left-hand rail showing just the
-  home icon. Resting the pointer on the rail for about 0.5 seconds expands
+  home icon. Resting the pointer on the rail for about 0.3 seconds expands
   it into the same sidebar the homepage shows (the sandbox settings gear
   sits inside the active sandbox row's box at the far right), with the
   agent resizing beside it, while a pointer merely passing over the rail

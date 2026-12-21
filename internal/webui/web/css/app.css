@@ -20,7 +20,7 @@
    drawer behind #home-drawer-backdrop (never a second DOM); the assistant
    route (data-shell="assistant", Task 3.2) hides topbar/footer and fixes
    the SAME sidebar on the left as a narrow rail (home icon + active sandbox
-   gear): resting the pointer (~0.5 s hover-intent) or keyboard focus
+   gear): resting the pointer (~0.3 s hover-intent) or keyboard focus
    expands it in flow to the EXACT homepage sidebar and the stage shrinks
    beside it — never an overlay, no toggle arrow. Z-order:
    assistant frame (1) < loading veil (2) < drawer backdrop (45) < sidebar
@@ -520,7 +520,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    and footer out; the shared sidebar is fixed on the LEFT as a narrow
    rail (56px: the wordmark's home icon + the active sandbox row's gear),
    and the stage fills the remaining width beside it. Resting the pointer on
-   the rail for ~0.5 s adds .rail-open (shell.js hover-intent, so a pointer
+   the rail for ~0.3 s adds .rail-open (shell.js hover-intent, so a pointer
    merely crossing the rail does not pop it open); keyboard focus expands
    immediately via :focus-visible. Either way the sidebar expands in flow
    to the EXACT homepage sidebar width/layout (no arrow, no floating dock);

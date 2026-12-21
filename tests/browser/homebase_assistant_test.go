@@ -557,9 +557,9 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.parkPointerAway()
 	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-56)<0.5 && !!fr && Math.abs(fr.left-56)<=2;})()`, "assistant rail folded before hover", 5*time.Second)
 	// Hover intent: a brief pass of the pointer over the rail must NOT start
-	// the expansion — only a ~0.5 s rest expands it (pinned below).
+	// the expansion — only a ~0.3 s rest expands it (pinned below).
 	tab.hoverSelector("#sidebar", "h-rail-hover-pass")
-	tab.settle(250 * time.Millisecond)
+	tab.settle(120 * time.Millisecond)
 	if got := tab.jsStr(`String(Math.round(document.getElementById('sidebar').getBoundingClientRect().width))`); got != "56" {
 		t.Fatalf("a brief pointer pass over the rail expanded the assistant sidebar to %s px, want 56 (hover-intent delay missing)", got)
 	}
