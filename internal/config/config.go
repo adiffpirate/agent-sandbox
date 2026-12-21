@@ -23,6 +23,9 @@ type ServerConfig struct {
 	HermesWebuiPin string   `json:"hermes_webui_pin"`
 	ExtraPackages  []string `json:"extra_packages"`
 	BuildTimeout   int      `json:"build_timeout"`
+	// MonitoringRetentionDays is how many days of host/sandbox resource
+	// history the monitor keeps (presets 7/15/30/90; custom 1..365).
+	MonitoringRetentionDays int `json:"monitoring_retention_days"`
 	// The web pipe (internal/webservices) publishes these host-global ports
 	// on 127.0.0.1 only. Boot deliberately does NOT collision-check them:
 	// the pipe's own asb-* containers (restart unless-stopped) own these
@@ -41,14 +44,15 @@ type ServerConfig struct {
 
 func defaults() *ServerConfig {
 	return &ServerConfig{
-		PanelPort:      7678,
-		Accel:          "kvm",
-		ModelPort:      8080,
-		OpenCodeTarget: "cli-linux-x64",
-		BuildTimeout:   2400,
-		SearxngPort:    8888,
-		TorSocksPort:   9050,
-		ReaderPort:     8081,
+		PanelPort:               7678,
+		Accel:                   "kvm",
+		ModelPort:               8080,
+		OpenCodeTarget:          "cli-linux-x64",
+		BuildTimeout:            2400,
+		MonitoringRetentionDays: 7,
+		SearxngPort:             8888,
+		TorSocksPort:            9050,
+		ReaderPort:              8081,
 	}
 }
 

@@ -47,18 +47,19 @@ func TestConfigDefaultsOnMissingFile(t *testing.T) {
 func TestConfigSaveLoadRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "config.json")
 	want := &ServerConfig{
-		PanelPort:      8123,
-		Accel:          "tcg",
-		ModelHost:      "127.0.0.1",
-		ModelPort:      9000,
-		ModelKey:       "sk-test",
-		PassHash:       "pbkdf2$200000$salt$hash",
-		OpenCodePin:    "v1.2.3",
-		OpenCodeTarget: "cli-linux-x64",
-		HermesPin:      "abc123",
-		HermesWebuiPin: "v0.52.735",
-		ExtraPackages:  []string{"jq", "curl"},
-		BuildTimeout:   300,
+		PanelPort:               8123,
+		Accel:                   "tcg",
+		ModelHost:               "127.0.0.1",
+		ModelPort:               9000,
+		ModelKey:                "sk-test",
+		PassHash:                "pbkdf2$200000$salt$hash",
+		OpenCodePin:             "v1.2.3",
+		OpenCodeTarget:          "cli-linux-x64",
+		HermesPin:               "abc123",
+		HermesWebuiPin:          "v0.52.735",
+		ExtraPackages:           []string{"jq", "curl"},
+		BuildTimeout:            300,
+		MonitoringRetentionDays: 30,
 		// update_channel_url (Plan C Task 8) overrides the release channel;
 		// the round trip must survive it, and an unset one stays omitted.
 		UpdateChannelURL: "http://127.0.0.1:9/late.json",
@@ -81,6 +82,30 @@ func TestConfigSaveLoadRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load after Save = %+v, want %+v", got, want)
+	}
+}
+
+func TestConfigMonitoringRetentionDefaults(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MonitoringRetentionDays != 7 {
+		t.Errorf("MonitoringRetentionDays = %d, want default 7", cfg.MonitoringRetentionDays)
+	}
+}
+
+func TestConfigMonitoringRetentionOldFileDecodesDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"panel_port":7678,"accel":"kvm"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MonitoringRetentionDays != 7 {
+		t.Errorf("old config decoded MonitoringRetentionDays = %d, want default 7", cfg.MonitoringRetentionDays)
 	}
 }
 
