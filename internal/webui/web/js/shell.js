@@ -123,10 +123,11 @@ function syncToggleStates() {
 function syncBackgroundInert() {
   const main = document.querySelector(".app-main");
   if (!main) return;
-  // The assistant route's expanded sidebar is fixed IN FLOW (main shrinks
-  // beside it) — never an overlay, so the frame stays live and never goes
-  // inert. Phone panel drawers still overlay and inert the content behind.
-  const overlayOpen = drawerOpen && modeAuthed && !modeAssistant;
+  // On desktop the assistant route's hover-expanded sidebar is fixed IN FLOW
+  // (main shrinks beside it) — never an overlay, so the frame stays live and
+  // never goes inert. On phones both the panel drawer and the assistant
+  // sidebar drawer overlay their content and inert it behind the backdrop.
+  const overlayOpen = drawerOpen && modeAuthed && (!modeAssistant || isMobileViewport());
   if (overlayOpen) main.setAttribute("inert", "");
   else main.removeAttribute("inert");
 }
@@ -195,11 +196,11 @@ export function setDrawerOpen(open) {
   app.classList.toggle("drawer-open", open);
   sidebar.classList.toggle("drawer-open", open);
   if (backdrop) {
-    // The backdrop only exists where the drawer overlays content: a phone
-    // viewport in the panel shell. The assistant sidebar is fixed in flow
-    // (folded rail or expanded column), and desktop panel is static chrome,
-    // so neither ever dims or blocks the content behind.
-    const overlayDrawer = !modeAssistant && isMobileViewport();
+    // The backdrop exists where the drawer overlays content: a phone viewport
+    // in the panel shell OR the assistant route's mobile sidebar drawer.
+    // Desktop assistant expands in flow (never an overlay), and desktop panel
+    // is static chrome, so neither dims or blocks the content behind.
+    const overlayDrawer = isMobileViewport();
     if (open && overlayDrawer) backdrop.removeAttribute("hidden");
     else backdrop.setAttribute("hidden", "");
   }
@@ -315,6 +316,20 @@ export function initShell({ onPalette } = {}) {
         setDrawerOpen(false);
       }
     });
+    // On phones the assistant rail has no hover: tapping its only visible
+    // control (the home-icon wordmark) opens the sidebar as an overlay
+    // drawer. Once open, the wordmark is a normal home link again.
+    const assistantHome = sidebar.querySelector(".wordmark");
+    if (assistantHome) {
+      assistantHome.addEventListener("click", (event) => {
+        if (!modeAssistant || !isMobileViewport() || drawerOpen) return;
+        event.preventDefault();
+        // Don't let the sidebar's link-click close handler immediately shut
+        // the drawer we just opened.
+        event.stopPropagation();
+        setDrawerOpen(true);
+      });
+    }
   }
 
   // Viewport changes resync the sidebar's effective visibility: below 900px

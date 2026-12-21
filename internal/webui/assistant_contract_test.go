@@ -620,6 +620,21 @@ func TestAssistantRailMarkup(t *testing.T) {
 			t.Errorf("js/shell.js still carries removed sidebar toggle wiring %q — expansion is hover/focus CSS", gone)
 		}
 	}
+	// Phones have no hover: tapping the rail's home-icon wordmark opens the
+	// shared drawer state (overlay + backdrop), while desktop keeps the link
+	// as a normal home link.
+	for _, want := range []string{
+		`const assistantHome = sidebar.querySelector(".wordmark");`,
+		`assistantHome.addEventListener("click"`,
+		`if (!modeAssistant || !isMobileViewport() || drawerOpen) return;`,
+		`event.preventDefault();`,
+		`event.stopPropagation();`,
+		`setDrawerOpen(true);`,
+	} {
+		if !strings.Contains(shell, want) {
+			t.Errorf("js/shell.js lost the mobile assistant tap-to-open drawer contract %q", want)
+		}
+	}
 }
 
 // TestAssistantStageCSS pins the stage geometry and the z-order checklist:
@@ -730,7 +745,7 @@ func TestAssistantStageCSS(t *testing.T) {
 
 	// Folded: hide the wordmark text, the whole navigation (so the active
 	// row's gear is NOT shown), and the footer — only the home icon remains.
-	folded := `.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) `
+	folded := `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) `
 	if !strings.Contains(css, folded+`.wordmark-text {
   display: none;
 }`) {

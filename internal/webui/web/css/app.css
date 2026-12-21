@@ -573,20 +573,20 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    icon. The full navigation (including the active sandbox row's gear) is
    hidden until hover/focus expands the sidebar — expanded uses the untouched
    base sidebar styles, so it is literally the homepage sidebar. */
-.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .sidebar-head {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .sidebar-head {
   justify-content: center;
 }
-.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark {
   width: 40px; height: 40px;
   padding: 0;
   justify-content: center;
   gap: 0;
 }
-.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark-text {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark-text {
   display: none;
 }
-.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) #sidebar-nav,
-.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .sidebar-footer {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) #sidebar-nav,
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .sidebar-footer {
   display: none;
 }
 
@@ -1914,6 +1914,43 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
      content here, so the X rides the drawer head. Scoped to .sidebar so it
      outranks the base hide (same specificity, later in the file). */
   .sidebar .sidebar-close { display: inline-flex; }
+  /* On phones hover does not exist: keep the assistant rail folded at 56px
+     and open it as an overlay drawer (same width as the homepage drawer)
+     when its home-icon wordmark is tapped, leaving the framed agent at full
+     width behind the backdrop instead of squeezing it to a strip. */
+  .app-shell[data-shell="assistant"] .sidebar:hover,
+  .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
+    width: var(--assistant-rail-w);
+    padding: 12px 5px;
+  }
+  .app-shell[data-shell="assistant"]:has(.sidebar:hover) .app-main,
+  .app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {
+    margin-left: var(--assistant-rail-w);
+  }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-head {
+    justify-content: center;
+  }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .wordmark {
+    width: 40px; height: 40px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .wordmark-text {
+    display: none;
+  }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-nav,
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-footer {
+    display: none;
+  }
+  .app-shell[data-shell="assistant"].drawer-open .sidebar {
+    width: min(320px, 86vw);
+    padding: 16px 14px 14px;
+    box-shadow: var(--shadow-lg);
+  }
+  .app-shell[data-shell="assistant"] .sidebar.drawer-open .sidebar-close {
+    display: inline-flex;
+  }
   .topbar { padding: 10px 14px; gap: 8px; }
   .command-trigger { padding: 7px 9px; }
   /* Only the trigger's own label/kbd hide: the palette's Esc chip shares
@@ -2027,7 +2064,7 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   /* The in-row gear and the folded rail's home icon reach the 44px touch
      target on phones. */
   .homebase-gear { width: 44px; height: 44px; }
-  .app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark {
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark {
     width: 44px; height: 44px;
   }
   .nav-link { padding: 8px 10px; min-height: 44px; }

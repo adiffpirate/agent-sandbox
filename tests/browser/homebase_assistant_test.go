@@ -979,6 +979,30 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var r=sb.getBoundingClientRect();var bad=[];var home=document.querySelector('#sidebar .wordmark');if(!home){bad.push('MISSING:home');}else{var er=home.getBoundingClientRect();if(er.width<44-0.5||er.height<44-0.5)bad.push('home:'+Math.round(er.width)+'x'+Math.round(er.height));}var gear=document.getElementById('sandbox-settings-button');var gearState=gear&&gear.getClientRects().length===0?'gear-hidden':'gear-visible';var se=document.scrollingElement;return [String(Math.round(r.width)),String(Math.round(r.left)),String(Math.round(window.innerWidth)),String(se.scrollWidth),gearState,bad.length?bad.join(','):'OK'].join('|');})()`); got != "56|0|390|390|gear-hidden|OK" {
 		t.Fatalf("phone folded assistant rail = %q, want 56|0|390|390|gear-hidden|OK (fixed 56px left rail, no overflow, gear removed when folded, 44px home target)", got)
 	}
+	tab.shot("h15a-assistant-phone-folded")
+	// Phones have no hover: moving the pointer over the rail must not expand
+	// or squeeze the frame; tapping the home-icon wordmark opens the sidebar
+	// as an overlay drawer instead.
+	tab.js(blurActiveExpr)
+	tab.parkPointerAway()
+	tab.hoverSelector("#sidebar", "h-phone-hover-noop")
+	tab.settle(500 * time.Millisecond)
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');return [String(Math.round(sb.getBoundingClientRect().width)),String(document.getElementById('app').classList.contains('drawer-open'))].join('|');})()`); got != "56|false" {
+		t.Fatalf("phone hover must not expand the assistant rail = %q, want 56|false (hover expansion is desktop-only)", got)
+	}
+	tab.parkPointerAway()
+	tab.call(`(function(){var w=document.querySelector('#sidebar .wordmark');if(!w)return 'NOBRAND';w.focus();w.click();return 'OK';})()`, "h-phone-sidebar-open")
+	tab.waitExpr(`document.getElementById('app').classList.contains('drawer-open') && document.getElementById('sidebar').classList.contains('drawer-open')`, "phone assistant sidebar drawer open", 5*time.Second)
+	tab.waitExpr(`document.getElementById('sidebar').getBoundingClientRect().width >= 319`, "phone assistant sidebar drawer width", 5*time.Second)
+	tab.settle(600 * time.Millisecond)
+	tab.shot("h15b-assistant-phone-expanded")
+	if got := tab.jsStr(assistantRailStateExpr); got != "assistant|fixed|visible|0|320|visible|text-shown|visible|nav-shown|row-active|visible|flex|gear-in-row|visible|gear-far-right|bd-visible|true|false|null|56|334|clean" {
+		t.Fatalf("phone assistant overlay sidebar = %q, want 320px overlay drawer, frame untouched at 334px behind the backdrop, main inert, gear in active row far right", got)
+	}
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var g=document.getElementById('sandbox-settings-button');var item=sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var gr=g?g.getBoundingClientRect():null;var ir=item?item.getBoundingClientRect():null;var x=document.getElementById('sidebar-close');return [String(document.scrollingElement.scrollWidth),gr?String(Math.round(gr.width)):'NOGEAR',gr?String(Math.round(gr.height)):'NOGEAR',ir&&gr&&Math.abs(gr.right-(ir.right-6))<=2?'aligned':'misaligned',x&&getComputedStyle(x).display!=='none'&&x.getClientRects().length>0?'x-visible':'x-hidden'].join('|');})()`); got != "390|44|44|aligned|x-visible" {
+		t.Fatalf("phone overlay sidebar details = %q, want 390|44|44|aligned|x-visible (no overflow, 44px far-right gear, visible close X)", got)
+	}
+	// The expanded sidebar shows the gear; open the settings panel from it.
 	tab.call(gearOpenExpr, "h-phone-gear-open")
 	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "phone panel open", 20*time.Second)
 	fit := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');var r=s.getBoundingClientRect();var se=document.scrollingElement;return [String(Math.round(r.left)),String(Math.round(r.top)),String(Math.round(r.right)),String(Math.round(r.bottom)),String(window.innerWidth),String(window.innerHeight),String(se.scrollWidth)].join('|');})()`)
@@ -1026,20 +1050,26 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.shot("h15-phone-panel")
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "phone panel closed", 10*time.Second)
-	// Hovering the fixed left sidebar still expands it on a phone: the frame
-	// shrinks beside it in flow (no overlay backdrop, main live), and moving
-	// the pointer away folds it back to the 56px rail.
-	tab.js(blurActiveExpr)
-	tab.parkPointerAway()
-	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "phone assistant rail folded", 5*time.Second)
-	tab.hoverSelector("#sidebar", "h-phone-rail-hover")
-	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-260)<0.5`, "phone assistant sidebar hover-expanded", 5*time.Second)
-	tab.settle(600 * time.Millisecond)
-	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var main=document.querySelector('.app-main');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f.getBoundingClientRect();var g=document.getElementById('sandbox-settings-button');var gr=g?g.getBoundingClientRect():null;var item=sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var ir=item?item.getBoundingClientRect():null;var gear=gr?[String(Math.round(gr.width)),String(Math.round(gr.height)),ir&&Math.abs(gr.right-(ir.right-6))<=2?'aligned':'misaligned'].join('x'):'NOGEAR';return [String(Math.round(r.width)),String(Math.round(r.left)),String(Math.round(window.innerWidth)),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(main.hasAttribute('inert')),String(Math.round(fr.width)),String(document.scrollingElement.scrollWidth),gear].join('|');})()`); got != "260|0|390|bd-hidden|false|130|390|44x44xaligned" {
-		t.Fatalf("phone hover-expanded assistant sidebar = %q, want 260|0|390|bd-hidden|false|130|390|44x44xaligned (left in flow, frame shrunk, gear in row at far right 44px, no backdrop/overflow)", got)
+	// Closing the panel folded the mobile drawer; the rail is back to 56px.
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open') && Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "phone assistant rail folded after panel", 5*time.Second)
+	// Mobile drawer close paths: the visible X, the backdrop, and Escape each
+	// close it and restore focus to the home-icon wordmark.
+	const focusClickHomeExpr = `(function(){var w=document.querySelector('#sidebar .wordmark');if(!w)return 'NOBRAND';w.focus();w.click();return 'OK';})()`
+	tab.call(focusClickHomeExpr, "h-phone-drawer-reopen-x")
+	tab.waitExpr(`document.getElementById('app').classList.contains('drawer-open')`, "phone assistant drawer open for X", 5*time.Second)
+	tab.call(`jsClick('#sidebar-close')`, "h-phone-drawer-close-x")
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "phone assistant drawer closed via X", 5*time.Second)
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var main=document.querySelector('.app-main');var ae=document.activeElement;return [String(Math.round(sb.getBoundingClientRect().width)),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(main.hasAttribute('inert')),ae&&ae.classList&&ae.classList.contains('wordmark')?'wordmark':(ae?(ae.id||ae.tagName):'NOACTIVE')].join('|');})()`); got != "56|bd-hidden|false|wordmark" {
+		t.Fatalf("phone assistant drawer after X close = %q, want 56|bd-hidden|false|wordmark", got)
 	}
-	tab.parkPointerAway()
-	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "phone assistant sidebar hover-folded", 5*time.Second)
+	tab.call(focusClickHomeExpr, "h-phone-drawer-reopen-backdrop")
+	tab.waitExpr(`document.getElementById('app').classList.contains('drawer-open')`, "phone assistant drawer open for backdrop", 5*time.Second)
+	tab.call(`(function(){var b=document.getElementById('home-drawer-backdrop');if(!b)return 'NOBACKDROP';b.click();return 'OK';})()`, "h-phone-drawer-close-backdrop")
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "phone assistant drawer closed via backdrop", 5*time.Second)
+	tab.call(focusClickHomeExpr, "h-phone-drawer-reopen-escape")
+	tab.waitExpr(`document.getElementById('app').classList.contains('drawer-open')`, "phone assistant drawer open for Escape", 5*time.Second)
+	tab.call(escapeKeyExpr, "h-phone-drawer-close-escape")
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "phone assistant drawer closed via Escape", 5*time.Second)
 	tab.setViewport(1280, 800)
 	// Leave the framed window, settle any strays, then back to the strict
 	// panel-only policy.

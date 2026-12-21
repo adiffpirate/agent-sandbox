@@ -53,17 +53,18 @@ func TestKeyboardInertFocusHardening(t *testing.T) {
 	/* ------------------------- shell.js: drawer -------------------------- */
 
 	// The background-inert helper exists, looks the column up by class, and
-	// carries BOTH branches gated on drawerOpen && modeAuthed && !modeAssistant:
-	// the guest strip is never inert, and the assistant route's hover-expanded
-	// left sidebar is fixed IN FLOW (never an overlay), so the framed agent
-	// stays live beside it. The phone panel drawer still overlays + inerts.
+	// carries BOTH branches gated on overlay state: the guest strip is never
+	// inert; on desktop the assistant route's hover-expanded left sidebar is
+	// fixed IN FLOW (never an overlay), so the framed agent stays live beside
+	// it; on phones both the panel drawer and the assistant sidebar drawer
+	// overlay their content and inert it behind the backdrop.
 	if !strings.Contains(shell, "function syncBackgroundInert() {") {
 		t.Errorf("js/shell.js has no syncBackgroundInert() helper — while the drawer is open the background must go inert, or focus leaks behind the drawer/backdrop")
 	} else {
 		sync := jsSlice(t, shell, "function syncBackgroundInert() {", "\n}")
 		for _, want := range []string{
 			`const main = document.querySelector(".app-main");`,
-			`const overlayOpen = drawerOpen && modeAuthed && !modeAssistant;`,
+			`const overlayOpen = drawerOpen && modeAuthed && (!modeAssistant || isMobileViewport());`,
 			`if (overlayOpen) main.setAttribute("inert", "");`,
 			`else main.removeAttribute("inert");`,
 		} {
@@ -453,6 +454,29 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	if re := regexp.MustCompile(`(?m)^\s*\.command-kbd\s*\{[^}]*display\s*:\s*none`); re.MatchString(m899) {
 		t.Errorf("the 899px block hides ALL .command-kbd chips — an unscoped rule kills the palette's visible Escape hint on phones; scope it to .command-trigger .command-kbd")
 	}
+	// Phone assistant sidebar: hover is disabled (the rail stays 56px), the
+	// wordmark tap opens the same 320px/86vw overlay drawer as the homepage,
+	// main stays at the rail margin behind the backdrop, and the drawer's X
+	// (the touch Escape) becomes visible.
+	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar:hover,
+  .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
+    width: var(--assistant-rail-w);
+    padding: 12px 5px;
+  }`) {
+		t.Errorf("the 899px block does not disable the assistant sidebar's hover expansion — phones need the tap-opened overlay drawer, not hover-squeezing the frame")
+	}
+	if !strings.Contains(m899, `.app-shell[data-shell="assistant"].drawer-open .sidebar {
+    width: min(320px, 86vw);
+    padding: 16px 14px 14px;
+    box-shadow: var(--shadow-lg);
+  }`) {
+		t.Errorf("the 899px block does not give the assistant mobile drawer the homepage drawer's min(320px, 86vw) overlay width")
+	}
+	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar.drawer-open .sidebar-close {
+    display: inline-flex;
+  }`) {
+		t.Errorf("the 899px block does not show the X close button in the expanded assistant mobile drawer")
+	}
 
 	// The assistant sidebar is the shared homepage sidebar fixed LEFT: a
 	// 56px folded rail whose hover/focus expansion returns to the exact base
@@ -494,13 +518,13 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 
 	// Folded: only the home icon remains (the full nav, including the active
 	// row's gear, returns when hovered/focused).
-	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark-text {
+	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark-text {
   display: none;
 }`) {
 		t.Errorf("the folded assistant sidebar does not hide the wordmark text — folded must show just the home icon")
 	}
-	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) #sidebar-nav,
-.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .sidebar-footer {
+	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) #sidebar-nav,
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .sidebar-footer {
   display: none;
 }`) {
 		t.Errorf("the folded assistant sidebar does not hide the navigation/footer — folded shows only the home icon (no gear icon)")
@@ -524,7 +548,7 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	if !strings.Contains(m640, ".homebase-gear {") {
 		t.Errorf("the 640px block has no .homebase-gear rule — the gear must reach the 44px touch target on phones")
 	}
-	if !strings.Contains(m640, `.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark`) {
+	if !strings.Contains(m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark {`) {
 		t.Errorf("the 640px block has no folded-rail home-icon 44px rule")
 	}
 
