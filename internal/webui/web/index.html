@@ -120,10 +120,11 @@ try {
         <svg class="icon"><use href="#icon-x"></use></svg>
       </button>
     </div>
-    <!-- Wayfinding (spec): the two real destinations in the words a
+    <!-- Wayfinding (spec): the real destinations in the words a
          non-technical person recognises — Sandboxes (the day-to-day home,
-         with every sandbox listed beneath it) and System Settings (the
-         operator's configuration). -->
+         with every sandbox listed beneath it), Monitoring (health and
+         resource history), and System Settings (the operator's
+         configuration). -->
     <nav id="sidebar-nav" class="sidebar-nav" aria-label="Primary">
       <a class="nav-link" href="#/">Sandboxes</a>
       <!-- The live sandbox list (design §2.1): one row per sandbox under
@@ -131,6 +132,7 @@ try {
            shell.js renders the rows (keyed by id, focus-safe); the list
            ships hidden and empty — no sandboxes or no session. -->
       <ul id="sidebar-sandboxes" class="sidebar-sandboxes" hidden></ul>
+      <a class="nav-link" href="#/monitoring">Monitoring</a>
       <a class="nav-link" href="#/server">System Settings</a>
     </nav>
     <div class="sidebar-footer">

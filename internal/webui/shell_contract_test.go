@@ -56,7 +56,8 @@ func TestShellBrandAndNavigation(t *testing.T) {
 		`aria-label="Homebase"`,                       // accessible brand name stays Homebase
 		`aria-label="Primary"`,                        // the sidebar nav is labelled
 		`>Sandboxes</a>`,                              // nav destination 1
-		`>System Settings</a>`,                        // nav destination 2
+		`>Monitoring</a>`,                             // nav destination 2
+		`>System Settings</a>`,                        // nav destination 3
 		`>New sandbox</button>`,                       // the one primary action
 		`aria-live="polite"`,                          // the status digest announces honestly
 	} {
@@ -74,6 +75,12 @@ func TestShellBrandAndNavigation(t *testing.T) {
 	// Nav links keep their hash destinations.
 	if !strings.Contains(html, `href="#/"`) || !strings.Contains(html, `href="#/server"`) {
 		t.Errorf("index.html: sidebar nav lost the #/ or #/server destinations")
+	}
+	iSandboxes := strings.Index(html, `class="nav-link" href="#/"`)
+	iMonitoring := strings.Index(html, `href="#/monitoring"`)
+	iServer := strings.Index(html, `class="nav-link" href="#/server"`)
+	if !(iSandboxes >= 0 && iSandboxes < iMonitoring && iMonitoring < iServer) {
+		t.Errorf("sidebar nav order must be Sandboxes, Monitoring, System Settings")
 	}
 }
 

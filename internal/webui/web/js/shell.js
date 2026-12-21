@@ -350,6 +350,7 @@ export function setActiveNav(hash) {
       const href = link.getAttribute("href");
       let active = false;
       if (href === "#/") active = h === "#/" || h.indexOf("#/s/") === 0;
+      else if (href === "#/monitoring") active = h === "#/monitoring";
       else if (href === "#/server") active = h === "#/server";
       link.classList.toggle("is-active", active);
       if (active) link.setAttribute("aria-current", "page");

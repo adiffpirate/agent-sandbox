@@ -150,6 +150,7 @@ function buildActions() {
   const state = deps.getState();
   const actions = [
     { group: "Navigation", label: "Go to Sandboxes", run: () => deps.navigate("#/") },
+    { group: "Navigation", label: "Go to Monitoring", run: () => deps.navigate("#/monitoring") },
     { group: "Navigation", label: "Go to System Settings", run: () => deps.navigate("#/server") },
     { group: "Actions", label: "New sandbox", run: () => deps.openCreate() },
     { group: "Actions", label: "Theme: " + deps.getTheme(), run: () => deps.cycleTheme() },

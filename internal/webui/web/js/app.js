@@ -76,6 +76,7 @@ import { renderFirstRun } from "/js/views/first-run.js";
 import { renderDashboard } from "/js/views/dashboard.js";
 import { renderWizard } from "/js/views/wizard.js";
 import { renderSandbox } from "/js/views/sandbox.js";
+import { renderMonitor } from "/js/views/monitor.js";
 import { renderServer } from "/js/views/server.js";
 
 /* --------------------------- theme toggle ------------------------------ */
@@ -196,6 +197,7 @@ let currentSandboxId = null;
 
 const ROUTES = {
   "#/": { view: renderDashboard },
+  "#/monitoring": { view: renderMonitor },
   "#/server": { view: renderServer },
   "#/signin": { view: renderSignIn, guest: true },
   "#/setup": { view: renderFirstRun, guest: true },
@@ -308,6 +310,7 @@ function contextTitleFor(route, params) {
     const sb = sandboxInState(params.id);
     return sb && sb.name ? sb.name : "Sandbox";
   }
+  if (route === ROUTES["#/monitoring"]) return "Monitoring";
   if (route === ROUTES["#/server"]) return "System Settings";
   return "Sandboxes";
 }

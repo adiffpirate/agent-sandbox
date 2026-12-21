@@ -2042,6 +2042,45 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .palette-search .palette-input { font-size: 16px; }
 }
 
+/* ----------------------------- monitoring page -------------------------- */
+.monitor-layout { display: flex; flex-direction: column; min-width: 0; }
+.monitor-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin: 12px 0 16px; }
+.monitor-controls .field { min-width: 160px; }
+.monitor-health { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); margin-bottom: 14px; }
+.health-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--status-stopped); }
+.health-dot.is-ok { background: var(--status-live); }
+.health-dot.is-warning { background: var(--amber-outline); }
+.health-dot.is-critical { background: var(--danger); }
+.health-dot.is-unknown { background: var(--status-stopped); }
+.health-word { font-weight: 600; }
+.health-detail { color: var(--muted); }
+.range-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.range-chip { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; }
+.range-chip.is-active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.monitor-card { display: block; padding: 18px 20px; }
+.monitor-card .card-title { display: block; margin-bottom: 10px; }
+.monitor-values { display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 14px; }
+.monitor-value { display: flex; flex-direction: column; gap: 2px; min-width: 90px; }
+.monitor-value-label { color: var(--muted); font-size: 13px; }
+.monitor-value-number { font-size: 18px; font-weight: 600; }
+.monitor-charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.monitor-chart { min-width: 0; }
+.monitor-chart-caption { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+.monitor-sandboxes { margin-top: 18px; }
+.monitor-sandboxes > .card-title { display: block; margin-bottom: 10px; }
+.monitor-cards { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.monitor-sandbox { padding: 16px 18px; }
+.monitor-sandbox-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.monitor-sandbox-name { font-weight: 600; }
+.monitor-sandbox-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.monitor-sandbox-memory { color: var(--muted); font-size: 13px; }
+
+@media (max-width: 640px) {
+  .monitor-charts { grid-template-columns: 1fr; }
+  .monitor-controls .field { flex: 1 1 140px; }
+  .range-chip { min-height: 44px; }
+}
+
 /* ---------------------------- resource charts --------------------------- */
 .chart-frame { width: 100%; min-width: 0; }
 .chart-svg { width: 100%; height: auto; display: block; }

@@ -156,7 +156,7 @@ func TestHomebasePalette(t *testing.T) {
 	}
 	// The grouped action list, verbatim and in order; the STOPPED beta has
 	// NO assistant entry (the buildActions truth gate).
-	if got := tab.jsStr(paletteOptionsExpr); got != "Go to Sandboxes|Go to System Settings|New sandbox|Theme: auto|Open beta" {
+	if got := tab.jsStr(paletteOptionsExpr); got != "Go to Sandboxes|Go to Monitoring|Go to System Settings|New sandbox|Theme: auto|Open beta" {
 		t.Fatalf("palette options = %q, want the full grouped list with Open beta and no assistant entry", got)
 	}
 	if got := tab.jsStr(`String(document.getElementById('command-palette').textContent.indexOf('Open assistant for beta')>=0)`); got != "false" {
