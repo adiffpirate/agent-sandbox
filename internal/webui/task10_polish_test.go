@@ -274,9 +274,10 @@ func TestModalVerbWeights(t *testing.T) {
 	// Cancel is outline everywhere (never primary, never quiet) — EXACT
 	// census (review M-3: the old n<9 tolerated one Cancel regressing to
 	// btn-primary/btn-quiet and the mutation passed every test). Ten
-	// Cancels: 7 plain outline + the 3 danger-card ones carrying the
-	// neutral override (M-5; interim D-2 moved Restore's Cancel onto it —
-	// inside a red card only the commit verb wears red).
+	// Cancels: 6 plain outline + the 4 fixed-paper ones (Reset, Delete,
+	// Restore, Stop) carrying the neutral override (M-5; interim D-2 moved
+	// Restore's Cancel onto it, final-gate D1 moved Stop's — inside a
+	// fixed-paper card only the commit verb wears its colour).
 	if n := strings.Count(mod, `button("Cancel"`); n != 10 {
 		t.Errorf("sandboxmodals.js has %d x button(\"Cancel\", …), want exactly 10 — the Cancel census is a contract (M-3)", n)
 	}

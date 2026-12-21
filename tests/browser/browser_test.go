@@ -1161,7 +1161,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	// Add-ons modal, web-ON state — the carry-over from (b)'s wizard (the
 	// box was CREATED web-on; nothing here has toggled it yet). The web row's
 	// pressed toggle reads "On" (aria-pressed true), the docker row keeps its
-	// own disclosure pill "Off ▾", and NO provider tiles exist anywhere in the modal — the
+	// own pressed toggle pill "Off" (aria-pressed), and NO provider tiles exist anywhere in the modal — the
 	// pipe era's web row is a plain {enabled} toggle with no catalog. The
 	// save verb is the plain "Save": no gate/confirm shape exists in the
 	// app any more at all (the provider era's two-step verbs were deleted
@@ -2155,6 +2155,29 @@ func TestServerChromeAndDialogs(t *testing.T) {
 			t.Fatalf("System image card has no Rebuild button (got %s)", rb)
 		}
 	}
+	// Coverage I-2: the Build/Rebuild system-image dialog body (changed in
+	// this branch) is pinned in the acceptance suite in BOTH regimes —
+	// OPENED and CANCELLED only, NEVER committed (a build is 15-25 minutes
+	// and needs a golden/VM budget this VM-free scenario does not spend).
+	if os.Getenv("ASB_GOLDEN_FROM") == "" {
+		// First build: neutral paper, builds-first copy, filled primary commit.
+		tab.cardAction("System image", "Build", "e-build-open")
+		tab.waitExpr(`!!document.querySelector('.modal')`, "build dialog open", 10*time.Second)
+		if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=m.querySelector('.card-title');var txt=norm(m.textContent);var acts=Array.from(m.querySelectorAll('.modal-actions button'));var cancel=matchEl(acts,'Cancel',false);var go=matchEl(acts,'Build',false);if(!t||!cancel||!go)return 'MISSING';var cs=getComputedStyle(cancel);var gs=getComputedStyle(go);return [norm(t.textContent),txt.indexOf('Builds the system image every sandbox starts from.')!==-1?'lead-ok':'NO-LEAD',txt.indexOf('Every sandbox starts fresh')===-1?'no-replace-copy':'REPLACE-COPY',m.classList.contains('card-red')?'red-paper':'neutral-paper',String(cs.borderColor!==gs.borderColor),String(cancel.className.indexOf('btn-cancel-neutral')!==-1),go.className.indexOf('btn-primary')!==-1?'primary-commit':'BAD-COMMIT'].join('|');})()`); got != "Build the system image|lead-ok|no-replace-copy|neutral-paper|true|true|primary-commit" {
+			t.Fatalf("first-build dialog = %q, want neutral first-build framing with neutral Cancel + primary Build (I-2)", got)
+		}
+		tab.modalClick("Cancel", "e-build-cancel")
+		tab.waitExpr(`!document.querySelector('.modal')`, "build dialog closed", 10*time.Second)
+	} else {
+		// Rebuild over a seeded golden: red paper, replacement warning, neutral Cancel.
+		tab.cardAction("System image", "Rebuild", "e-rebuild-open")
+		tab.waitExpr(`!!document.querySelector('.modal')`, "rebuild dialog open", 10*time.Second)
+		if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=m.querySelector('.card-title');var txt=norm(m.textContent);var acts=Array.from(m.querySelectorAll('.modal-actions button'));var cancel=matchEl(acts,'Cancel',false);var go=matchEl(acts,'Rebuild',false);if(!t||!cancel||!go)return 'MISSING';var cs=getComputedStyle(cancel);var gs=getComputedStyle(go);return [norm(t.textContent),txt.indexOf('Every sandbox starts fresh from the new image on its next start.')!==-1?'replace-copy-ok':'NO-REPLACE-COPY',m.classList.contains('card-red')?'red-paper':'NOT-RED',String(cs.borderColor!==gs.borderColor),String(cancel.className.indexOf('btn-cancel-neutral')!==-1),go.className.indexOf('btn-danger-outline')!==-1?'danger-commit':'BAD-COMMIT'].join('|');})()`); got != "Rebuild the system image|replace-copy-ok|red-paper|true|true|danger-commit" {
+			t.Fatalf("rebuild dialog = %q, want red paper + replacement warning + neutral Cancel vs danger Rebuild (I-2)", got)
+		}
+		tab.modalClick("Cancel", "e-rebuild-cancel")
+		tab.waitExpr(`!document.querySelector('.modal')`, "rebuild dialog closed", 10*time.Second)
+	}
 
 	// Docker images card: the same two-branch honesty contract as (d)'s
 	// web browse pin — route answer first, then the card matches it.
@@ -2250,6 +2273,11 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	// reach what is behind an open drawer).
 	if got := tab.jsStr(`(function(){var bd=document.getElementById('home-drawer-backdrop');if(!bd)return 'NOBACKDROP';if(bd.hasAttribute('hidden'))return 'HIDDEN';var s=getComputedStyle(bd);if(s.display==='none')return 'DISPLAY-NONE';if(s.visibility==='hidden')return 'VIS-HIDDEN';if(bd.getClientRects().length===0)return 'NO-RECTS';return 'visible';})()`); got != "visible" {
 		t.Fatalf("open phone drawer backdrop = %q, want visible", got)
+	}
+	// Coverage I-1: the 44px phone touch floor on the drawer chrome (toggle,
+	// visible close X, nav links).
+	if got := tab.jsStr(`(function(){var bad=[];var els=document.querySelectorAll('#sidebar-toggle, #sidebar-close, .nav-link');Array.from(els).forEach(function(el){var r=el.getBoundingClientRect();if(r.width===0&&r.height===0)return;var needW=(el.id==='sidebar-toggle'||el.id==='sidebar-close');if(r.height<44-0.5||(needW&&r.width<44-0.5))bad.push((el.id||el.className)+':'+Math.round(r.width)+'x'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
+		t.Fatalf("phone drawer touch targets below 44px: %s (coverage I-1)", got)
 	}
 	tab.shot("e07b-phone-drawer")
 	// Escape closes it again, restoring the hidden state honestly: inert +

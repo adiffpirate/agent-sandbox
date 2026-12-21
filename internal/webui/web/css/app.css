@@ -1963,6 +1963,11 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .btn { min-height: 44px; }
   .palette-option { min-height: 44px; }
   .img-row, .field-check { min-height: 44px; }
+  /* Coverage I-1 / gate A D1: the remaining interactive rows/links join the
+     44px phone touch floor alongside the buttons, tabs and icon buttons. */
+  .sidebar-sandbox-link { min-height: 44px; }
+  .dash-name { min-height: 44px; display: inline-flex; align-items: center; }
+  .pill { min-height: 44px; }
   /* Final-review m9: the 44px touch floor on phones — the small button and
      the icon button grew with it (the review measured .btn-sm at 38px and
      .icon-btn at 40px; the log tab at ~29px and the palette trigger at

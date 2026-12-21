@@ -130,6 +130,9 @@ func TestFinalGateCSSPolish(t *testing.T) {
 		{".chip-x {", "min-width", "44px"},
 		{".chip-x {", "min-height", "44px"},
 		{".img-row, .field-check {", "min-height", "44px"},
+		{".sidebar-sandbox-link {", "min-height", "44px"},
+		{".dash-name {", "min-height", "44px"},
+		{".pill {", "min-height", "44px"},
 	} {
 		if got := cssToken(t, cssBlock(t, m640, pin.sel), pin.prop); got != pin.want {
 			t.Errorf("the 640px %s %s = %q, want %s — the phone touch floor is 44px (A MIN-3/B6)", pin.sel, pin.prop, got, pin.want)

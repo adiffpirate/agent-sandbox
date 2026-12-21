@@ -782,6 +782,20 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var d=m.querySelector('details.notice-details');var s=d&&d.querySelector('summary');var acts=Array.from(m.querySelectorAll('.modal-actions button'));var save=matchEl(acts,'Save',false);var reset=matchEl(acts,'Reset to default',false);return [String(d.open),s?norm(s.textContent):'NOSUMMARY',save?save.className:'NOSAVE',reset?reset.className:'NORESET',String(m.className.indexOf('modal-wide')!==-1)].join('|');})()`); got != "false|What the agent always receives (fixed)|btn btn-primary|btn btn-quiet|true" {
 		t.Fatalf("instructions modal structure = %q, want closed details + pinned summary + primary Save + quiet Reset + wide", got)
 	}
+	// Review I-3: the "Right now" status line is a real browser-asserted
+	// sentence, read from the live SAVED settings — it names the standard
+	// notice on this instructions-less fixture, and typing a draft must NOT
+	// claim the agent already receives it.
+	rightNow := func() string {
+		return tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var n=Array.from(m.querySelectorAll('p.panel-note')).find(function(p){return norm(p.textContent).indexOf('Right now the agent receives')===0;});return n?norm(n.textContent):'NOLINE';})()`)
+	}
+	if got := rightNow(); got != "Right now the agent receives the standard notice." {
+		t.Fatalf("instructions modal status line = %q, want the standard-notice sentence (review I-3)", got)
+	}
+	tab.call(`(function(){var m=document.querySelector('.modal');var ta=m.querySelector('textarea');ta.value='Keep answers short.';ta.dispatchEvent(new Event('input',{bubbles:true}));return 'OK';})()`, "h-beta-instructions-type")
+	if got := rightNow(); got != "Right now the agent receives the standard notice." {
+		t.Fatalf("instructions modal status line after typing = %q, want it to stay on the SAVED settings (never the draft)", got)
+	}
 	tab.modalClick("Cancel", "h-beta-instructions-cancel")
 
 	// Review M-5: in the danger modals ONLY the commit verb is red — the
@@ -791,11 +805,27 @@ func TestHomebaseAssistant(t *testing.T) {
 	// Opened + Cancelled like the gallery walk: NO lifecycle verb POSTed.
 	tab.cardAction("Delete sandbox", "Delete", "h-beta-delete-open")
 	tab.waitExpr(`!!document.querySelector('.modal')`, "delete modal open", 10*time.Second)
+	// Coverage I-2 / minor 1: the folder question's two radios exist, default
+	// to "Keep the folder", and carry the exact dangerous copy (never clicked).
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var rs=Array.from(m.querySelectorAll('input[type="radio"]'));if(rs.length!==2)return 'RADIOS:'+rs.length;var labels=rs.map(function(r){var l=r.closest('label');return l?norm(l.textContent):'';});return [String(rs[0].checked),String(rs[1].checked),labels[0]==='Keep the folder \u2014 its files stay on the server.'?'keep':'BAD1',labels[1]==='Delete the folder too \u2014 the files inside it are removed as well. This cannot be undone.'?'del':'BAD2'].join('|');})()`); got != "true|false|keep|del" {
+		t.Fatalf("Delete modal folder question = %q, want two radios with Keep default-checked and the exact dangerous copy (I-2)", got)
+	}
 	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var acts=Array.from(m.querySelectorAll('.modal-actions button'));var cancel=matchEl(acts,'Cancel',false);var del=matchEl(acts,'Delete',false);if(!cancel||!del)return 'NOBTNS';var cs=getComputedStyle(cancel);var ds=getComputedStyle(del);return [cs.borderColor===ds.borderColor?'SAME':'DIFF',String(cancel.className.indexOf('btn-cancel-neutral')!==-1)].join('|');})()`); got != "DIFF|true" {
 		t.Fatalf("Delete modal Cancel vs commit = %q, want a neutral Cancel differing from the red Delete commit and carrying btn-cancel-neutral (M-5)", got)
 	}
 	tab.modalClick("Cancel", "h-beta-delete-cancel")
 	tab.waitExpr(`!document.querySelector('.modal')`, "delete modal closed", 10*time.Second)
+
+	// Coverage I-2: the Reset-to-clean-state confirmation (changed in this
+	// branch: neutral Cancel, danger-outline Reset, backup-first checkbox)
+	// opened and cancelled in the real browser — NO reset verb POSTed.
+	tab.cardAction("Reset to clean state", "Reset", "h-beta-reset-open")
+	tab.waitExpr(`!!document.querySelector('.modal')`, "reset modal open", 10*time.Second)
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=m.querySelector('.card-title');var d=m.querySelector('.card-desc');var chk=m.querySelector('input[type="checkbox"]');var lbl=chk&&chk.closest('label');var acts=Array.from(m.querySelectorAll('.modal-actions button'));var cancel=matchEl(acts,'Cancel',false);var reset=matchEl(acts,'Reset',false);if(!t||!d||!chk||!cancel||!reset)return 'MISSING';var cs=getComputedStyle(cancel);var rs=getComputedStyle(reset);return [norm(t.textContent),norm(d.textContent),String(chk.checked),lbl?norm(lbl.textContent):'NOLABEL',m.className.indexOf('card-red')!==-1?'red-paper':'NO-PAPER',String(cs.borderColor!==rs.borderColor),String(cancel.className.indexOf('btn-cancel-neutral')!==-1),reset.className.indexOf('btn-danger-outline')!==-1?'danger-commit':'BAD-COMMIT'].join('|');})()`); got != "Reset to clean state|Your folder stays. The sandbox's working state starts over.|true|Back up the assistant's home first|red-paper|true|true|danger-commit" {
+		t.Fatalf("Reset modal = %q, want the pinned copy + checked backup + neutral Cancel vs danger Reset commit (I-2)", got)
+	}
+	tab.modalClick("Cancel", "h-beta-reset-cancel")
+	tab.waitExpr(`!document.querySelector('.modal')`, "reset modal closed", 10*time.Second)
 
 	// Security-phase-a (Task 10): a modal opened over the sandbox page must
 	// NOT survive route teardown — the view's cleanup closes the modal
@@ -824,6 +854,11 @@ func TestHomebaseAssistant(t *testing.T) {
 	}
 	if got := tab.jsStr(`String(document.getElementById('assistant-frame')===null)`); got != "true" {
 		t.Fatal("the missing assistant route mounted an iframe")
+	}
+	// Design §6 / coverage minor 4: a missing sandbox does not resolve — the
+	// dock carries NO gear (there is no sandbox to configure).
+	if got := tab.jsStr(`String(document.getElementById('sandbox-settings-button')===null)`); got != "true" {
+		t.Fatalf("missing assistant route gear = %q, want absent (the sandbox does not resolve)", got)
 	}
 	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
 		t.Fatalf("no-reload sentinel lost on the synthetic missing hash (%q)", got)
@@ -896,9 +931,21 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("phone Password card action group contract = %q, want OK (three verbs in one flush-right group)", got)
 	}
 	tab.settle(1500 * time.Millisecond)
+	// Coverage I-1: the 44px phone touch floor on the settings panel — every
+	// visible button/link inside the sheet plus the gear meets the floor
+	// (the pinned CSS rules plus a real computed-rect assertion; measured
+	// after the sheet's entrance animation settles).
+	if got := tab.jsStr(`(function(){var bad=[];var s=document.getElementById('sandbox-settings-panel');Array.from(s.querySelectorAll('button, a.btn')).forEach(function(b){if(b.getClientRects().length===0)return;var r=b.getBoundingClientRect();if(r.height<44-0.5||r.width<44-0.5)bad.push(norm(b.textContent)+':'+Math.round(r.width)+'x'+Math.round(r.height));});var g=document.getElementById('sandbox-settings-button').getBoundingClientRect();if(g.width<44-0.5||g.height<44-0.5)bad.push('gear:'+Math.round(g.width)+'x'+Math.round(g.height));return bad.length?bad.join(','):'OK';})()`); got != "OK" {
+		t.Fatalf("phone panel touch targets below 44px: %s (coverage I-1)", got)
+	}
 	tab.shot("h15-phone-panel")
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "phone panel closed", 10*time.Second)
+	// Coverage I-1: the 44px phone touch floor on the dashboard + shell rows
+	// (dash links, drawer toggle, palette trigger, sidebar nav/sandbox rows).
+	if got := tab.jsStr(`(function(){var bad=[];var els=document.querySelectorAll('#new-sandbox, #sidebar-toggle, .command-trigger, .dash-name, .nav-link, .sidebar-sandbox-link');Array.from(els).forEach(function(el){var r=el.getBoundingClientRect();if(r.width===0&&r.height===0)return;var needW=(el.id==='sidebar-toggle'||el.classList.contains('command-trigger'));if(r.height<44-0.5||(needW&&r.width<44-0.5))bad.push((el.id||el.className.split(' ')[0])+':'+Math.round(r.width)+'x'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
+		t.Fatalf("phone shell/dashboard touch targets below 44px: %s (coverage I-1)", got)
+	}
 	tab.setViewport(1280, 800)
 	// Leave the framed window, settle any strays, then back to the strict
 	// panel-only policy.

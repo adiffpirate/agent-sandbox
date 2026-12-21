@@ -386,6 +386,13 @@ func TestHomebasePalette(t *testing.T) {
 		t.Fatalf("palette list overflow-y = %q, want auto (the list scrolls)", got)
 	}
 	tab.settle(2 * time.Second)
+	// Coverage I-1: the 44px phone touch floor — the palette options and the
+	// trigger meet the same floor as the rest of the phone UI. Measured
+	// after the entrance animation settles (mid-scale the dialog reads ~2%
+	// short of its rest size).
+	if got := tab.jsStr(`(function(){var bad=[];var t=document.getElementById('command-trigger');var tr=t.getBoundingClientRect();if(tr.width<44-0.5||tr.height<44-0.5)bad.push('trigger:'+Math.round(tr.width)+'x'+Math.round(tr.height));Array.from(document.querySelectorAll('.palette-option')).forEach(function(o){var r=o.getBoundingClientRect();if(r.height<44-0.5)bad.push('option:'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
+		t.Fatalf("phone palette touch targets below 44px: %s (coverage I-1)", got)
+	}
 	tab.shot("p05-phone-palette")
 	tab.pressKey(kb.Escape)
 	if got := tab.jsStr(paletteClosedExpr); got != "bd-hidden|false|false" {
