@@ -7,6 +7,7 @@ import (
 
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
+	"github.com/adiffpirate/agent-sandbox/internal/monitor"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 	"github.com/adiffpirate/agent-sandbox/internal/webservices"
 )
@@ -57,6 +58,9 @@ type Deps struct {
 	// bind-time state). Nil means this daemon has no proxy; every call is
 	// then a tolerated no-op.
 	AgentProxies AgentProxyManager
+	// Monitor is the daemon's resource-history sampler. Nil is tolerated (the
+	// route serves an honest empty/unknown history; unit-test default).
+	Monitor *monitor.Monitor
 	// service overrides the sandbox service (tests inject hermetic seams).
 	service *sandboxService
 	// server overrides the server-wide service (tests inject build/diagnostic
@@ -117,6 +121,9 @@ var routes = map[string]routeBuilder{
 	"POST   /api/server/build":                   func(h *handler) http.HandlerFunc { return h.buildGolden },
 	"POST   /api/server/update":                  func(h *handler) http.HandlerFunc { return h.updateServer },
 	"GET    /api/server/diagnostics":             func(h *handler) http.HandlerFunc { return h.diagnostics },
+	"GET    /api/monitor":                        func(h *handler) http.HandlerFunc { return h.monitorView },
+	"GET    /api/server/monitoring":              func(h *handler) http.HandlerFunc { return h.getMonitoring },
+	"POST   /api/server/monitoring":              func(h *handler) http.HandlerFunc { return h.setMonitoring },
 	"GET    /api/server/web-service":             func(h *handler) http.HandlerFunc { return h.webService },
 	"GET    /api/server/docker/images":           func(h *handler) http.HandlerFunc { return h.dockerImages },
 	"POST   /api/server/docker/pull":             func(h *handler) http.HandlerFunc { return h.dockerPull },

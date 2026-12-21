@@ -19,6 +19,7 @@ import (
 	"github.com/adiffpirate/agent-sandbox/internal/api"
 	"github.com/adiffpirate/agent-sandbox/internal/config"
 	"github.com/adiffpirate/agent-sandbox/internal/jobs"
+	"github.com/adiffpirate/agent-sandbox/internal/monitor"
 	"github.com/adiffpirate/agent-sandbox/internal/orchestrator"
 	"github.com/adiffpirate/agent-sandbox/internal/sandbox"
 	"github.com/adiffpirate/agent-sandbox/internal/webservices"
@@ -178,6 +179,29 @@ func run(args []string) error {
 	// backup/restore temporary boots never touch them — only the delete job
 	// releases one.
 	logf := daemonLogf()
+	// The resource-history sampler starts before serving and compacts/flushes
+	// on shutdown. Its sandbox list is read live from the registry each tick.
+	mon := monitor.New(monitor.Config{
+		StateDir:      *stateDir,
+		RetentionDays: cfg.MonitoringRetentionDays,
+		Logf:          logf,
+		Sandboxes: func() []monitor.SandboxInfo {
+			sandboxes := reg.List()
+			out := make([]monitor.SandboxInfo, 0, len(sandboxes))
+			for _, sb := range sandboxes {
+				p := sandbox.PathsFor(*stateDir, sb.ID)
+				out = append(out, monitor.SandboxInfo{
+					ID:           sb.ID,
+					Folder:       sb.Folder,
+					SessionImage: p.SessionImage,
+					QEMUPID:      p.QEMUPID,
+				})
+			}
+			return out
+		},
+	})
+	mon.Start()
+	defer mon.Stop()
 	// Fail-closed startup order (task 1.9): retire any legacy haproxy that
 	// still publishes the raw agent frontend BEFORE the proxies sync and the
 	// panel serves. Any retirement error exits nonzero here — never call Sync
@@ -220,6 +244,7 @@ func run(args []string) error {
 		Jobs:         jobs.NewManager(),
 		Web:          web,
 		AgentProxies: proxies,
+		Monitor:      mon,
 	}))
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
