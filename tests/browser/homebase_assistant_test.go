@@ -941,11 +941,6 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.shot("h15-phone-panel")
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "phone panel closed", 10*time.Second)
-	// Coverage I-1: the 44px phone touch floor on the dashboard + shell rows
-	// (dash links, drawer toggle, palette trigger, sidebar nav/sandbox rows).
-	if got := tab.jsStr(`(function(){var bad=[];var els=document.querySelectorAll('#new-sandbox, #sidebar-toggle, .command-trigger, .dash-name, .nav-link, .sidebar-sandbox-link');Array.from(els).forEach(function(el){var r=el.getBoundingClientRect();if(r.width===0&&r.height===0)return;var needW=(el.id==='sidebar-toggle'||el.classList.contains('command-trigger'));if(r.height<44-0.5||(needW&&r.width<44-0.5))bad.push((el.id||el.className.split(' ')[0])+':'+Math.round(r.width)+'x'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
-		t.Fatalf("phone shell/dashboard touch targets below 44px: %s (coverage I-1)", got)
-	}
 	tab.setViewport(1280, 800)
 	// Leave the framed window, settle any strays, then back to the strict
 	// panel-only policy.
@@ -958,6 +953,23 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.clearAgentOrigin()
 	tab.checkAirGap()
 	tab.checkNoDialogs()
+
+	// Coverage I-1: the 44px phone touch floor on the DASHBOARD + shell rows.
+	// Measured on the dashboard at 390x844 with the drawer open — the
+	// autohidden assistant shell has no topbar or dashboard cards, so this
+	// block must run HERE (after leaving the framed window, strict policy
+	// restored). Every expected selector must MATCH at least one element
+	// (no silent zero-match skips) and every matched target clears 44px.
+	tab.setViewport(390, 844)
+	tab.waitExpr(`all('.dash-name').length >= 2 && getComputedStyle(document.getElementById('sidebar-toggle')).display !== 'none'`, "phone dashboard controls", 10*time.Second)
+	tab.call(`jsClick('#sidebar-toggle')`, "h-phone-drawer-open")
+	tab.waitExpr(`document.getElementById('sidebar').classList.contains('drawer-open')`, "phone drawer open for targets", 10*time.Second)
+	if got := tab.jsStr(`(function(){var groups=['#new-sandbox','#sidebar-toggle','.command-trigger','.dash-name','.nav-link','.sidebar-sandbox-link'];var bad=[];var seen=0;groups.forEach(function(sel){var els=document.querySelectorAll(sel);if(els.length===0){bad.push('MISSING:'+sel);return;}Array.from(els).forEach(function(el){var r=el.getBoundingClientRect();if(r.width===0&&r.height===0){bad.push('ZERO:'+sel);return;}seen++;var needW=(el.id==='sidebar-toggle'||el.classList.contains('command-trigger'));if(r.height<44-0.5||(needW&&r.width<44-0.5))bad.push((el.id||el.className.split(' ')[0])+':'+Math.round(r.width)+'x'+Math.round(r.height));});});return bad.length?bad.join(','):('OK:'+seen);})()`); !strings.HasPrefix(got, "OK:") {
+		t.Fatalf("phone shell/dashboard touch targets = %q, want OK:<count> with every expected selector matched and >= 44px (coverage I-1)", got)
+	}
+	tab.call(`jsClick('#sidebar-close')`, "h-phone-drawer-close")
+	tab.waitExpr(`!document.getElementById('sidebar').classList.contains('drawer-open')`, "phone drawer closed after targets", 10*time.Second)
+	tab.setViewport(1280, 800)
 
 	// ------------------------------ step 10 -------------------------------
 	// The real daemon gate, driven from Go outside the iframe.

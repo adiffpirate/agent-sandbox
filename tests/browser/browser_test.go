@@ -1891,7 +1891,8 @@ func (b *browserTab) overlayOpen() bool {
 // TestServerChromeAndDialogs (e) pins the surfaces (a)-(d) never opened:
 // the shell's digest chip and header nav, the server page's card census
 // (seven cards in render order), the System image card's built line and
-// Rebuild affordance (NEVER clicked — a rebuild is 15–25 minutes), the
+// Build/Rebuild door (the dialog is opened and cancelled, NEVER committed —
+// a build/rebuild is 15–25 minutes), the
 // Docker card's honest branch plus the Manage dialog (including its
 // empty-name Pull refusal, which must not queue a job), and the Health
 // card's honest line with the Details dialog's full report and Close.
@@ -2144,8 +2145,9 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.shot("e02-card-census")
 
 	// System image built state (only when a real golden was seeded): the
-	// stamp line and the Rebuild affordance, presence-checked, never
-	// clicked. The never-built branch is (a)'s territory.
+	// stamp line and the Rebuild door. The dialog is opened-and-cancelled
+	// below (coverage I-2), NEVER committed. The never-built door is (a)'s
+	// territory.
 	if os.Getenv("ASB_GOLDEN_FROM") != "" {
 		txt := tab.jsStr(`cardText('System image')`)
 		if !strings.Contains(txt, "Built ") {

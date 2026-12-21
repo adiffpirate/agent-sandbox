@@ -267,8 +267,8 @@ func TestModalVerbWeights(t *testing.T) {
 		`button("Delete", "btn-danger-outline")`:  1,
 		`button("Reset to default", "btn-quiet")`: 1,
 	} {
-		if n := strings.Count(mod, label); n < count {
-			t.Errorf("sandboxmodals.js has %d x %s, want >= %d — affirmative commits are filled, destructive confirms stay danger-outline, the draft-clearing verb stays quiet (M3)", n, label, count)
+		if n := strings.Count(mod, label); n != count {
+			t.Errorf("sandboxmodals.js has %d x %s, want exactly %d — affirmative commits are filled, destructive confirms stay danger-outline, the draft-clearing verb stays quiet (M3)", n, label, count)
 		}
 	}
 	// Cancel is outline everywhere (never primary, never quiet) — EXACT
