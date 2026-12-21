@@ -814,6 +814,10 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 .card-red .card-desc { color: var(--red-desc); }
 .card-red .icon-tile { background: var(--red-tile); border-color: transparent; color: var(--red-title); }
 .card-red .btn-outline { border-color: var(--red-outline); color: var(--red-outline); }
+/* Fixed-paper danger commits keep the fixed red outline ink (the base
+   danger-outline rule is theme-aware for normal dark surfaces — final
+   confirmation M1). */
+.card-red .btn-danger-outline { border-color: var(--red-outline); color: var(--red-outline); }
 /* Review M-5 (Task 10): inside a red card the danger outline belongs to the
    commit verb ONLY — a Cancel wearing it renders identically to Reset/Delete
    and reads as destructive. Cancel keeps a NEUTRAL outline (the fixed paper
@@ -890,8 +894,16 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   :root:not([data-theme]) .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); color: var(--red-paper-ink); }
 }
 [data-theme="dark"] .card-amber .btn-outline:hover:not(:disabled) { background: var(--amber-tile); color: var(--red-paper-ink); }
-.btn-danger-outline { border: var(--outline-width) solid var(--red-outline); color: var(--red-outline); background: transparent; }
-.btn-danger-outline:hover:not(:disabled) { background: var(--red-bg); }
+/* Final confirmation M1: on NORMAL surfaces the danger-outline verb must
+   follow the theme ramp — the fixed light-paper --red-outline (#AA3333)
+   measured 2.95:1 on the dark page and its --red-bg hover painted a
+   near-white chip on dark rows. --danger is the theme-aware red token
+   (6.23:1 on the dark page); the hover wash is a subtle color-mix of the
+   same token (color-mix floor: modern browsers, already used by the wizard
+   tile wash). Inside the fixed-light .card-red paper the rule above
+   re-asserts the fixed --red-outline + --red-tile pair (pinned AA). */
+.btn-danger-outline { border: var(--outline-width) solid var(--danger); color: var(--danger); background: transparent; }
+.btn-danger-outline:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 /* Quiet text action (Reset to default and friends): the hierarchy floor —
    no border, muted ink, same geometry as every .btn so it sits in a row
    without disturbing it. The pointer acknowledges with ink on a wash. */
@@ -1289,6 +1301,7 @@ textarea {
 }
 textarea:focus { border-color: var(--accent); }
 textarea::placeholder { color: var(--muted); }
+input::placeholder { color: var(--muted); opacity: 1; }
 /* Subtle hover acknowledgement on form controls (focus ring stays global). */
 input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 /* Error coupling (Task 11, audit m2; rule MOVED here in the Task 11 fix
@@ -1981,6 +1994,9 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
      44px phone touch floor (they measured ~20-22px). */
   .name-btn { min-height: 44px; }
   .crumb a, .crumb-btn { min-height: 44px; display: inline-flex; align-items: center; padding-inline: 6px; }
+  /* Final confirmation m5: the Global instructions disclosure summary joins
+     the 44px phone touch floor. */
+  .notice-details summary { min-height: 44px; }
   /* Final-review m9: the 44px touch floor on phones — the small button and
      the icon button grew with it (the review measured .btn-sm at 38px and
      .icon-btn at 40px; the log tab at ~29px and the palette trigger at

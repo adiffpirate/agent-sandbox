@@ -398,7 +398,7 @@ export function renderWizard(ctx, root, hooks = {}) {
     ));
 
     panel.appendChild(el("p", "panel-note",
-      "All of this can be changed later without losing anything."));
+      "The model, context window and assistant can be changed later; Memory and Folder writes are fixed for this sandbox."));
   }
 
   function loadModels() {

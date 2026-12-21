@@ -2230,6 +2230,14 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.modalClick("Close", "e-health-close")
 	tab.wantAbsent("Only the Docker add-on needs Docker", "e-health-closed", 10*time.Second)
 
+	// Final confirmation M2: a System Settings dialog (Health Details opens
+	// the widest one) must NOT survive a route change — the router's central
+	// cleanup closes every tracked modal on route teardown / 401 swap.
+	tab.cardAction("Health & diagnostics", "Details", "e-health-teardown-open")
+	tab.waitExpr(`!!document.querySelector('.modal-backdrop')`, "server modal open for teardown", 10*time.Second)
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "e-modal-teardown-nav")
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "server modal gone after route change", 10*time.Second)
+
 	// Responsive (Task 8 + the Task 3.1 shell): at a phone viewport the
 	// sidebar leaves the layout and becomes an off-canvas drawer behind the
 	// topbar menu button; the nav and the primary action stay present, the

@@ -613,11 +613,20 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
     // it by hand" only works while the address itself stays rendered.
     const addrLine = el("p", "result-line is-muted");
     addrLine.hidden = true;
+    const addrExtra = el("div");
+    addrExtra.appendChild(addrLine);
+    // Final confirmation m1: a stopped box's address/Copy is only useful
+    // once the sandbox runs — say so on the card instead of leaving the URL
+    // silent about its state.
+    if (!running && port) {
+      const addrHint = el("p", "panel-note", "Available while the sandbox is running.");
+      addrExtra.appendChild(addrHint);
+    }
     const addressCard = mgmtCard({
       icon: "plug",
       title: "Address",
       desc: port ? agentUrl(port) : "",
-      extra: addrLine,
+      extra: addrExtra,
     });
     // m8 (Task 10): the URL is the card's CONTENT, not a muted footnote —
     // ink, and it wraps token-safe so a long host/port never forces scroll.

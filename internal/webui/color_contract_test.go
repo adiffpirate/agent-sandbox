@@ -637,3 +637,28 @@ func TestReducedMotionBlockDisablesMotion(t *testing.T) {
 		}
 	}
 }
+
+// TestDangerOutlineThemeAwareContrast pins final-confirmation M1: the base
+// danger-outline button (e.g. the Files row's Delete verb) must clear WCAG AA
+// on the normal surfaces of EVERY theme ramp; the fixed-light paper keeps its
+// own pinned pair (.card-red override). Mutation-confirmed: pointing the base
+// rule back at --red-outline fails the dark ramps (2.95:1 on --bg).
+func TestDangerOutlineThemeAwareContrast(t *testing.T) {
+	css := mustReadCSS(t)
+	ramps := themeRamps(t)
+	const rootName = "light (default :root)"
+	base := cssBlock(t, css, "\n.btn-danger-outline {")
+	ink := cssProp(t, base, "color")
+	if ink != "var(--danger)" {
+		t.Fatalf(".btn-danger-outline ink = %q, want var(--danger) (theme-aware)", ink)
+	}
+	for _, surface := range []string{"--bg", "--surface", "--surface-raised"} {
+		for rampName := range ramps {
+			fg := resolveRampVar(t, ramps, rootName, rampName, ink)
+			bg := resolveRampVar(t, ramps, rootName, rampName, "var("+surface+")")
+			if r := contrastRatio(t, fg, bg); r < 4.5 {
+				t.Errorf("danger-outline ink in the %s ramp on %s = %.2f:1, below 4.5:1 — the base rule must stay theme-aware (M1)", rampName, surface, r)
+			}
+		}
+	}
+}

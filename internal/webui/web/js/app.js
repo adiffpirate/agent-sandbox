@@ -60,7 +60,7 @@
 */
 
 import { getState, ApiError } from "/js/api.js";
-import { el, svgIcon, clear, openOverlay } from "/js/ui.js";
+import { el, svgIcon, clear, openOverlay, closeAllModals } from "/js/ui.js";
 import {
   initShell,
   setShellMode,
@@ -281,6 +281,11 @@ function dismissActiveOverlay() {
 
 function cleanupView() {
   dismissActiveOverlay();
+  // Final confirmation M2: every body-level modal (Files delete confirm,
+  // System Settings dialogs, sandbox modals) dies with the view too. A live
+  // destructive dialog must never survive a route change or the 401
+  // sign-in swap — the central cleanup covers every view.
+  closeAllModals({ restoreFocus: false });
   const fn = viewCleanup;
   viewCleanup = null;
   if (fn) fn();

@@ -987,11 +987,9 @@ export function createSandboxModals(page) {
     // briefly" on a box that was not running.
     const running = page.isRunning();
     const desc = running
-      ? "The assistant's own login on this box. The value is installed at the next start; Reveal on the password card is the only place it is shown again."
-      : "The assistant's own login on this box. Set starts the sandbox to install this password, and it stays running; Reveal on the password card is the only place it is shown again.";
-    const note = running
-      ? "Generate fills both fields with a random password. Nothing changes until Set, and the box restarts briefly to install it."
-      : "Generate fills both fields with a random password. Nothing changes until Set; on this stopped sandbox, Set starts it to install the password and leaves it running.";
+      ? "The assistant's own login on this box. Set restarts the box briefly to install the value; Reveal on the password card is the only place it is shown again."
+      : "The assistant's own login on this box. Set starts the sandbox to install this password and leaves it running; Reveal on the password card is the only place it is shown again.";
+    const note = "Generate fills both fields with a random password. Nothing changes until Set.";
     handle = openModal({
       title: "Set the password",
       body: [el("p", "card-desc", desc), newField.node, repeatField.node, el("p", "panel-note", note), line],

@@ -124,6 +124,10 @@ func TestHomebaseAssistant(t *testing.T) {
 				s.cleanup()
 				return err
 			}
+			if err := os.WriteFile(filepath.Join(betaFolder, "notes.txt"), []byte("hello\n"), 0600); err != nil {
+				s.cleanup()
+				return err
+			}
 			seed = s
 			return nil
 		},
@@ -638,8 +642,8 @@ func TestHomebaseAssistant(t *testing.T) {
 	// (opened + cancelled only; no PATCH).
 	tab.cardAction("Password", "Change", "h-alpha-password-open")
 	tab.waitExpr(`!!document.querySelector('.modal')`, "running password modal open", 10*time.Second)
-	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=norm(m.textContent);return [t.indexOf('installed at the next start')!==-1?'next-start':'NO-NEXT',t.indexOf('restarts briefly to install it')!==-1?'restarts-briefly':'NO-RESTART'].join('|');})()`); got != "next-start|restarts-briefly" {
-		t.Fatalf("running-box password modal copy = %q, want the running-box sentences (M2)", got)
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=norm(m.textContent);return [t.indexOf('Set restarts the box briefly to install the value')!==-1?'restarts-briefly':'NO-RESTART',t.indexOf('installed at the next start')===-1?'no-next-start':'MISLEADING-NEXT-START'].join('|');})()`); got != "restarts-briefly|no-next-start" {
+		t.Fatalf("running-box password modal copy = %q, want the single running-box disclosure (M2)", got)
 	}
 	tab.modalClick("Cancel", "h-alpha-password-cancel")
 	tab.waitExpr(`!document.querySelector('.modal')`, "running password modal closed", 10*time.Second)
@@ -768,11 +772,25 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.settle(1500 * time.Millisecond)
 	tab.shot("h14-files-from-panel")
 
+	// Final confirmation M2: a Files delete-file dialog must NOT survive a
+	// route change — the router's central cleanup is now the single owner
+	// (the same cleanup the 401 swap calls). Open the dialog for the seeded
+	// notes.txt (never click Delete), then navigate away via the existing
+	// synthetic-hash step below and assert the modal is gone.
+	tab.call(`(function(){var row=Array.from(document.querySelectorAll('.file-row')).find(function(r){return norm(r.textContent).indexOf('notes.txt')!==-1;});if(!row)return 'NOROW';var b=matchEl(Array.from(row.querySelectorAll('button')),'Delete',false);if(!b)return 'NOBTN';b.click();return 'OK';})()`, "h-files-delete-open")
+	tab.waitExpr(`!!document.querySelector('.modal')`, "delete file modal open", 10*time.Second)
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=m.querySelector('.card-title');var acts=Array.from(m.querySelectorAll('.modal-actions button'));var cancel=matchEl(acts,'Cancel',false);var del=matchEl(acts,'Delete',false);if(!t||!cancel||!del)return 'MISSING';return [norm(t.textContent),m.classList.contains('card-red')?'red-paper':'NO-PAPER',String(cancel.className.indexOf('btn-cancel-neutral')!==-1)].join('|');})()`); got != "Delete file|red-paper|true" {
+		t.Fatalf("Delete file modal = %q, want Delete file + red paper + neutral Cancel (M2)", got)
+	}
+
 	// Back to the stopped assistant route (synthetic hash — the sentinel
 	// survives) and the panel REOPENS successfully: the route teardown
-	// released everything the panel owned.
+	// released everything the panel owned, including that delete dialog.
 	tab.call(`(function(){location.hash='#/s/`+betaID+`/assistant';return 'OK';})()`, "h-beta-assistant-again")
 	tab.wantText("This sandbox is not running. Start it to open the assistant.", "h-stopped-copy-again")
+	if got := tab.jsStr(`(function(){return [document.querySelector('.modal-backdrop')?'MODAL-STILL-THERE':'modal-gone',String(document.getElementById('app').hasAttribute('inert'))].join('|');})()`); got != "modal-gone|false" {
+		t.Fatalf("Files delete dialog after route change = %q, want modal-gone|false (central cleanup, M2)", got)
+	}
 	tab.call(gearOpenExpr, "h-beta-gear-reopen")
 	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "stopped panel reopened", 20*time.Second)
 	tab.pressKey(kb.Escape)
@@ -799,6 +817,11 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`(function(){var d=document.querySelector('.card-desc.addr-url');if(!d)return 'NOADDR';var other=null;var ds=document.querySelectorAll('.card-desc');for(var i=0;i<ds.length;i++){if(!ds[i].classList.contains('addr-url')&&ds[i].textContent.trim()!==''){other=ds[i];break;}}if(!other)return 'NOCOMPARE';return getComputedStyle(d).color===getComputedStyle(other).color?'SAME':'DIFF';})()`); got != "DIFF" {
 		t.Fatalf("Address card URL = %q, want .addr-url ink differing from the muted .card-desc footnote color (m8/M-1)", got)
 	}
+	// Final confirmation m1: the stopped box's Address card warns that the
+	// URL/Copy only works while the sandbox is running.
+	if got := tab.jsStr(`(function(){var c=all('.card.mgmt-card').find(function(x){var t=x.querySelector('.card-title');return t&&norm(t.textContent)==='Address';});return c&&norm(c.textContent).indexOf('Available while the sandbox is running.')!==-1?'hint':'NOHINT';})()`); got != "hint" {
+		t.Fatalf("stopped Address card caveat = %q, want the while-running hint (m1)", got)
+	}
 
 	// Final confirmation M2: on a STOPPED box the Set-password modal must
 	// disclose that Set starts the sandbox to install the password and
@@ -806,8 +829,8 @@ func TestHomebaseAssistant(t *testing.T) {
 	// and cancelled only — no PATCH, no start verb.
 	tab.cardAction("Password", "Change", "h-beta-password-open")
 	tab.waitExpr(`!!document.querySelector('.modal')`, "stopped password modal open", 10*time.Second)
-	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=norm(m.textContent);return [t.indexOf('Set starts the sandbox to install this password, and it stays running')!==-1?'starts-disclosed':'NO-START-COPY',t.indexOf('installed at the next start')===-1?'no-misleading-next-start':'MISLEADING-NEXT-START',t.indexOf('leaves it running')!==-1?'stays-running':'NO-STAYS'].join('|');})()`); got != "starts-disclosed|no-misleading-next-start|stays-running" {
-		t.Fatalf("stopped-box password modal copy = %q, want the honest starts-the-sandbox disclosure (M2)", got)
+	if got := tab.jsStr(`(function(){var m=document.querySelector('.modal');if(!m)return 'NOMODAL';var t=norm(m.textContent);return [t.indexOf('Set starts the sandbox to install this password and leaves it running')!==-1?'starts-disclosed':'NO-START-COPY',t.indexOf('installed at the next start')===-1?'no-misleading-next-start':'MISLEADING-NEXT-START',t.indexOf('Nothing changes until Set.')!==-1?'generate-note':'NO-NOTE'].join('|');})()`); got != "starts-disclosed|no-misleading-next-start|generate-note" {
+		t.Fatalf("stopped-box password modal copy = %q, want the honest single starts-the-sandbox disclosure (M2)", got)
 	}
 	tab.modalClick("Cancel", "h-beta-password-cancel")
 	tab.waitExpr(`!document.querySelector('.modal')`, "stopped password modal closed", 10*time.Second)
