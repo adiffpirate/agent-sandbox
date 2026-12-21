@@ -1550,6 +1550,44 @@ func (b *browserTab) parkPointer() {
 	}
 }
 
+// hoverSelector moves the REAL pointer (CDP mouseMoved) to the centre of the
+// first element matching sel, so :hover is genuine Chrome state (never a JS
+// synthesis). Callers parkPointer() afterwards when rest state is needed.
+func (b *browserTab) hoverSelector(sel, slug string) {
+	b.t.Helper()
+	posExpr := fmt.Sprintf(`(function(){var el=document.querySelector(%s);if(!el)return 'NOEL';var r=el.getBoundingClientRect();if(r.width===0||r.height===0)return 'NORECT';return Math.round(r.left+r.width/2)+','+Math.round(r.top+r.height/2);})()`, q(sel))
+	pos := b.jsStr(posExpr)
+	var x, y float64
+	if _, err := fmt.Sscanf(pos, "%f,%f", &x, &y); err != nil {
+		b.shot("FAILED-" + slug)
+		b.t.Fatalf("hover target %q not located: %s", sel, pos)
+	}
+	if err := chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		return input.DispatchMouseEvent(input.MouseMoved, x, y).Do(ctx)
+	})); err != nil {
+		b.shot("FAILED-" + slug)
+		b.t.Fatalf("hover %q: mouseMoved: %v", sel, err)
+	}
+}
+
+// parkPointerAway moves the real pointer to the top-right corner of the
+// viewport — safely outside the fixed LEFT sidebar so a hover-expanded
+// assistant rail folds back to its rest state.
+func (b *browserTab) parkPointerAway() {
+	b.t.Helper()
+	pos := b.jsStr(`String(window.innerWidth-5)+','+String(5)`)
+	var x, y float64
+	if _, err := fmt.Sscanf(pos, "%f,%f", &x, &y); err != nil {
+		b.t.Fatalf("parkPointerAway: bad position %q", pos)
+	}
+	if err := chromedp.Run(b.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		return input.DispatchMouseEvent(input.MouseMoved, x, y).Do(ctx)
+	})); err != nil {
+		b.shot("FAILED-parkpointeraway")
+		b.t.Fatalf("parkPointerAway: %v", err)
+	}
+}
+
 // hoverModalButton moves the REAL pointer onto the open modal's button with
 // the given label — a CDP mouseMoved at the element's centre, so :hover is
 // genuine Chrome state, never a JS synthesis — and VERIFIES the hover landed

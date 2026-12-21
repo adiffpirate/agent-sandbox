@@ -14,19 +14,25 @@
 //  4. the proxied agent round trip: injected Basic auth, stripped Cookie,
 //     no X-Forwarded-*/Proxy-Auth, same-origin POST proof, SSE, upstream
 //     framing bait neutralized, upstream Set-Cookie stripped from the panel
-//  5. the floating dock + the sandbox settings panel (Phase A): pill + gear
-//     before the frame in DOM order, the gear's dialog ARIA contract, the
-//     full card roster over the assistant (embedded mode: no back arrow, no
-//     Open assistant), the iframe expando marker surviving every open/close,
-//     #app inert, focus inside the sheet, the three close paths (X, real
-//     Escape, backdrop press) each restoring focus to the CURRENT gear, the
-//     nested Internet-access modal layering over the panel (one Escape per
-//     layer), the Files card's Open link navigating with clean teardown, and
-//     the exclusivity pins (palette refuses Ctrl+K over the panel; the
-//     drawer cannot open over it)
-//  6. the pill drawer WITHOUT unmounting the iframe (expando marker),
-//     Escape focus restore, backdrop close, nav-link close (the dock hides
-//     while the drawer is open)
+//  5. the fixed left sidebar rail + the sandbox settings panel (Phase A):
+//     the shared sidebar fixed on the left with the stage reserving the
+//     rail width; folded rail shows just the home-icon wordmark + the active
+//     sandbox row's gear (no arrow/quick rail/floating dock), gear inside
+//     the active row box aligned far right and before the frame in DOM
+//     order, the gear's dialog ARIA contract, the full card roster over the
+//     assistant (embedded mode: no back arrow, no Open assistant), the
+//     iframe expando marker surviving every open/close, #app inert, focus
+//     inside the sheet, the close paths (X, real Escape, backdrop press)
+//     each restoring focus to the CURRENT gear, the nested Internet-access
+//     modal layering over the panel (one Escape per layer), the Files
+//     card's Open link navigating with clean teardown, and the exclusivity
+//     pins (palette refuses Ctrl+K over the panel; the sidebar gear sits
+//     in #app's inert subtree behind the overlay backdrop)
+//  6. hover-expanding the sidebar WITHOUT unmounting the iframe (expando
+//     marker): the fixed left sidebar widens in flow to the EXACT homepage
+//     sidebar style and the framed agent shrinks beside it (no overlay
+//     backdrop, main stays live); moving the pointer away folds it back;
+//     the wordmark home icon navigates home
 //  7. the sandbox page's Open assistant + exactly one new document hit;
 //     the sidebar marks the route's sandbox row active
 //  8. honest stopped / missing assistant states (synthetic hash, no reload):
@@ -74,7 +80,7 @@ const (
 	noReloadSentinel = "hb-no-reload"
 )
 
-// gearOpenExpr focuses the assistant dock's gear (a programmatic .click()
+// gearOpenExpr focuses the assistant rail's gear (a programmatic .click()
 // does not move focus, and the panel captures the opener for its fallback
 // restore) and clicks it. Every panel open in this scenario rides it.
 const gearOpenExpr = `(function(){var g=document.getElementById('sandbox-settings-button');if(!g)return 'NOGEAR';g.focus();g.click();return 'OK';})()`
@@ -82,9 +88,9 @@ const gearOpenExpr = `(function(){var g=document.getElementById('sandbox-setting
 // panelClosedExpr reports the panel's closed-state contract in one string:
 // the sheet is gone, #app lost inert, focus sits on the CURRENT gear, the
 // gear says "false", and the framed document's expando marker is untouched.
-const panelClosedExpr = `(function(){var s=document.getElementById('sandbox-settings-panel');var ae=document.activeElement;var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');return [s?'PANEL-STILL-THERE':'gone',String(document.getElementById('app').hasAttribute('inert')),ae?(ae.id||ae.tagName):'NOACTIVE',g?String(g.getAttribute('aria-expanded')):'NOGEAR',f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`
+const panelClosedExpr = `(function(){var s=document.getElementById('sandbox-settings-panel');var ae=document.activeElement;var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');var who=ae?(ae.classList&&ae.classList.contains('wordmark')?'wordmark':(ae.id||ae.tagName)):'NOACTIVE';return [s?'PANEL-STILL-THERE':'gone',String(document.getElementById('app').hasAttribute('inert')),who,g?String(g.getAttribute('aria-expanded')):'NOGEAR',f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`
 
-const panelClosedWant = "gone|false|sandbox-settings-button|false|marker-kept"
+const panelClosedWant = "gone|false|wordmark|false|marker-kept"
 
 // sidebarRowsExpr reports both seeded rows' active state + aria-current in
 // nav order (alpha first — state order is slot order): "active/page;idle/null"
@@ -200,6 +206,13 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`(function(){return all('a.sidebar-sandbox-link').map(function(a){var d=a.querySelector('.status-dot');var n=a.querySelector('.sidebar-sandbox-name');return [norm(n?n.textContent:''),a.getAttribute('href'),String(a.getAttribute('target')),d?d.className:'NODOT',a.classList.contains('is-active')?'active':'idle',String(a.getAttribute('aria-current'))].join('|');}).join(';');})()`); got != "alpha|#/s/"+alphaID+"/assistant|null|status-dot is-live|idle|null;beta|#/s/"+betaID+"/assistant|null|status-dot is-stopped|idle|null" {
 		t.Fatalf("dashboard sidebar sandbox rows = %q, want alpha live row then beta stopped row (same-tab hrefs, no target, no active row)", got)
 	}
+	// The homepage sidebar is the canonical sidebar: home-icon wordmark, no
+	// diamond, and its geometry/type is captured for the expanded-assistant
+	// equality pin in step 6 ("exactly the same sidebar").
+	if got := tab.jsStr(`(function(){var w=document.querySelector('#sidebar .wordmark');return [w?w.getAttribute('href'):'NOBRAND',w&&w.querySelector('.wordmark-home')?'has-home-icon':'NO-HOME-ICON',w?norm(w.textContent):'',String(document.documentElement.innerHTML.indexOf('◆')>=0)].join('|');})()`); got != "#/|has-home-icon|Homebase|false" {
+		t.Fatalf("homepage sidebar wordmark = %q, want #/|has-home-icon|Homebase|false (home icon replaces the old diamond)", got)
+	}
+	tab.call(`(function(){var sb=document.getElementById('sidebar');var cs=getComputedStyle(sb);var w=document.querySelector('#sidebar .wordmark');var ws=getComputedStyle(w);var nav=document.querySelector('#sidebar-nav .nav-link');var ns=getComputedStyle(nav);var foot=document.querySelector('.sidebar-footer');window.__homeSidebarStyle=[cs.width,cs.paddingTop,cs.paddingRight,cs.paddingBottom,cs.paddingLeft,cs.backgroundColor,cs.borderRightWidth,ws.fontSize,ws.fontWeight,ns.fontSize,ns.paddingTop,getComputedStyle(foot).display].join('|');return 'OK';})()`, "h-home-sidebar-style")
 	// Settle the staggered card-in entrance before the evidence shot, so it
 	// never catches the dashboard mid-fade (a rendering-bug look that is
 	// really animation timing).
@@ -257,30 +270,21 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := pageTargetCount(t, tab.ctx); got != targetsBefore {
 		t.Fatalf("top-level page target count = %d, want %d (Open assistant opened a new tab)", got, targetsBefore)
 	}
-	// Shell autohide: assistant data-shell, topbar gone, sidebar inert +
-	// aria-hidden (drawer closed), the pill visible with its contract, and
-	// the iframe carrying the exact src/title/sandbox/referrerpolicy and
-	// filling the viewport.
+	// Shell autohide + the shared LEFT sidebar: assistant data-shell, topbar
+	// gone, the sidebar fixed on the left folded to its 56px rail (home-icon
+	// wordmark + the active sandbox row's gear, full nav hidden, live and
+	// never inert), no arrow/quick-rail/floating dock, and the iframe
+	// carrying the exact src/title/sandbox/referrerpolicy and filling the
+	// viewport MINUS the folded rail.
 	if got := tab.jsStr(`String(document.getElementById('app').getAttribute('data-shell'))`); got != "assistant" {
 		t.Fatalf(`data-shell = %q, want "assistant"`, got)
 	}
 	if got := tab.jsStr(`(function(){var s=getComputedStyle(document.getElementById('topbar'));return s.display==='none'?'display-none':(s.visibility==='hidden'?'vis-hidden':'visible');})()`); got != "display-none" {
 		t.Fatalf("assistant topbar visibility = %q, want display-none", got)
 	}
-	if got := tab.jsStr(sidebarInertExpr()); got != "true" {
-		t.Fatalf("assistant sidebar inert = %q, want true (drawer closed)", got)
-	}
-	if got := tab.jsStr(sidebarAriaHiddenExpr()); got != "true" {
-		t.Fatalf("assistant sidebar aria-hidden = %q, want true (drawer closed)", got)
-	}
-	// The pill is position:fixed, so offsetParent is null by CSSOM design:
-	// computed style + client rects are the honest visibility test.
-	if got := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');if(!p)return 'NOPILL';var s=getComputedStyle(p);if(s.display==='none')return 'display-none';if(s.visibility==='hidden')return 'vis-hidden';return p.getClientRects().length>0?'visible':'no-rects';})()`); got != "visible" {
-		t.Fatalf("Homebase pill visibility = %q, want visible", got)
-	}
-	pillMeta := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');if(!p)return 'NOPILL';return String(p.getAttribute('aria-controls'))+'|'+(norm(p.textContent).indexOf('Homebase')>=0?'has-label':'no-label')+'|'+String(p.getAttribute('aria-expanded'));})()`)
-	if pillMeta != "sidebar|has-label|false" {
-		t.Fatalf("pill aria-controls/label/aria-expanded = %q, want sidebar|has-label|false", pillMeta)
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-56)<0.5 && !!fr && Math.abs(fr.left-56)<=2 && Math.abs(fr.width-(window.innerWidth-56))<=2;})()`, "folded rail settled", 5*time.Second)
+	if got := tab.jsStr(assistantRailStateExpr); got != "assistant|fixed|visible|0|56|visible|text-hidden|visible|nav-hidden|row-active|hidden|none|gear-in-row|hidden|gear-hidden|bd-hidden|false|false|null|56|1224|clean" {
+		t.Fatalf("folded assistant sidebar rail = %q, want fixed left 56px rail with home icon + active-row gear, full nav hidden, no backdrop, no arrow/quick rail/dock", got)
 	}
 	frameInfo := tab.jsStr(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';var r=f.getBoundingClientRect();return [f.getAttribute('src'),f.title,f.getAttribute('sandbox'),f.getAttribute('referrerpolicy'),String(Math.round(r.width)),String(Math.round(r.height)),String(window.innerWidth),String(window.innerHeight)].join('|');})()`)
 	if frameInfo == "NOFRAME" {
@@ -306,11 +310,10 @@ func TestHomebaseAssistant(t *testing.T) {
 	h, _ := strconv.Atoi(fields[5])
 	iw, _ := strconv.Atoi(fields[6])
 	ih, _ := strconv.Atoi(fields[7])
-	if abs(w-iw) > 2 || abs(h-ih) > 2 {
-		t.Fatalf("iframe rect %dx%d does not fill the viewport %dx%d (2px tolerance)", w, h, iw, ih)
+	if abs(w-(iw-56)) > 2 || abs(h-ih) > 2 {
+		t.Fatalf("iframe rect %dx%d does not fill the viewport %dx%d minus the 56px folded rail (2px tolerance)", w, h, iw, ih)
 	}
-	// Let the assistant sidebar slide-out transition finish so the evidence
-	// shot shows the settled shell, not a half-slid sidebar.
+	// Let the rail settle before the evidence shot.
 	tab.settle(2 * time.Second)
 	tab.shot("h03-assistant-framed")
 
@@ -425,18 +428,20 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.checkNoDialogs()
 
 	// ------------------------------ step 5 --------------------------------
-	// The floating dock + the sandbox settings panel (Phase A). The expando
-	// marker goes on the frame NOW: it must survive every panel open/close
-	// below AND the drawer walk in step 6 — the framed document is never
-	// unmounted by either.
+	// The fixed left sidebar rail + the sandbox settings panel (Phase A).
+	// The expando marker goes on the frame NOW: it must survive every panel
+	// open/close below AND the hover-expand walk in step 6 — the framed
+	// document is never unmounted by either.
 	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "h-expando-panel")
-	// Dock DOM order: the pill AND the gear sit in .assistant-dock BEFORE the
-	// frame stage (the iframe's Tab trap strands anything appended after it),
-	// pill before gear, and the gear carries its dialog ARIA contract plus
-	// the Task 12 title tooltip alongside the aria-label.
-	dockOrder := tab.jsStr(`(function(){var d=document.querySelector('.assistant-dock');var p=document.getElementById('homebase-pill');var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');if(!d||!p||!g||!f)return 'MISSING';var follows=function(a,b){return !!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING);};return [d.contains(p)?'dock-has-pill':'dock-no-pill',d.contains(g)?'dock-has-gear':'dock-no-gear',follows(p,g)?'pill-before-gear':'gear-before-pill',follows(d,f)?'dock-before-frame':'frame-before-dock',String(g.getAttribute('aria-expanded')),String(g.getAttribute('aria-haspopup')),String(g.getAttribute('aria-controls')),String(g.getAttribute('aria-label')),String(g.getAttribute('title'))].join('|');})()`)
-	if want := "dock-has-pill|dock-has-gear|pill-before-gear|dock-before-frame|false|dialog|sandbox-settings-panel|Open sandbox settings|Sandbox settings"; dockOrder != want {
-		t.Fatalf("assistant dock = %q, want %q", dockOrder, want)
+	// Gear DOM placement: the gear sits inside the ACTIVE sandbox row's box
+	// (after the sandbox link, inside .sidebar-sandbox-action aligned far
+	// right), and the sidebar sits before .app-main/the frame in DOM order
+	// (the iframe's Tab trap strands anything appended after it). The gear
+	// carries its dialog ARIA contract plus the Task 12 title tooltip
+	// alongside the aria-label.
+	railOrder := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var item=document.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var link=item?item.querySelector('.sidebar-sandbox-link'):null;var action=item?item.querySelector('.sidebar-sandbox-action'):null;var g=document.getElementById('sandbox-settings-button');var f=document.getElementById('assistant-frame');if(!sb||!item||!link||!action||!g||!f)return 'MISSING';var follows=function(a,b){return !!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING);};return [item.classList.contains('is-active')?'active-row':'not-active',item.contains(link)?'row-has-link':'row-no-link',action.contains(g)?'action-has-gear':'action-no-gear',follows(link,g)?'link-before-gear':'gear-before-link',follows(sb,f)?'sidebar-before-frame':'frame-before-sidebar',String(g.getAttribute('aria-expanded')),String(g.getAttribute('aria-haspopup')),String(g.getAttribute('aria-controls')),String(g.getAttribute('aria-label')),String(g.getAttribute('title'))].join('|');})()`)
+	if want := "active-row|row-has-link|action-has-gear|link-before-gear|sidebar-before-frame|false|dialog|sandbox-settings-panel|Open sandbox settings|Sandbox settings"; railOrder != want {
+		t.Fatalf("assistant rail order = %q, want %q", railOrder, want)
 	}
 
 	// The gear opens the FULL sandbox settings panel over the assistant: the
@@ -521,9 +526,9 @@ func TestHomebaseAssistant(t *testing.T) {
 	}
 
 	// Exclusivity: the palette refuses the Ctrl+K chord while the panel is
-	// open (command.js's modal/overlay gate), and the drawer cannot open
-	// over the panel — the pill sits inside #app's inert subtree and the
-	// overlay backdrop covers its point, so a real tap can never reach it.
+	// open (command.js's modal/overlay gate), and the sidebar gear sits
+	// inside #app's inert subtree with the overlay backdrop covering its
+	// point, so a real tap can never reach it behind the panel.
 	tab.call(gearOpenExpr, "h-gear-reopen-excl")
 	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "panel reopened for exclusivity", 10*time.Second)
 	tab.js(blurActiveExpr)
@@ -531,8 +536,8 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`String(document.getElementById('command-palette-backdrop').hasAttribute('hidden'))`); got != "true" {
 		t.Fatal("Ctrl+K opened the command palette while the settings panel was open")
 	}
-	if got := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');var app=document.getElementById('app');var r=p.getBoundingClientRect();var hit=document.elementFromPoint(Math.round(r.left+r.width/2),Math.round(r.top+r.height/2));return [(p.closest('[inert]')===app?'pill-inert':'pill-live'),(hit&&hit.closest('.overlay-backdrop')?'backdrop-covers-pill':'point-not-covered')].join('|');})()`); got != "pill-inert|backdrop-covers-pill" {
-		t.Fatalf("pill reachability while the panel is open = %q, want pill-inert|backdrop-covers-pill (the drawer cannot open over the panel)", got)
+	if got := tab.jsStr(`(function(){var g=document.getElementById('sandbox-settings-button');var app=document.getElementById('app');var r=g.getBoundingClientRect();var hit=document.elementFromPoint(Math.round(r.left+r.width/2),Math.round(r.top+r.height/2));return [(g.closest('[inert]')===app?'gear-inert':'gear-live'),(hit&&hit.closest('.overlay-backdrop')?'backdrop-covers-gear':'point-not-covered')].join('|');})()`); got != "gear-inert|backdrop-covers-gear" {
+		t.Fatalf("sidebar gear reachability while the panel is open = %q, want gear-inert|backdrop-covers-gear (the sidebar cannot be reached over the panel)", got)
 	}
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "panel closed after exclusivity", 10*time.Second)
@@ -541,53 +546,48 @@ func TestHomebaseAssistant(t *testing.T) {
 	}
 
 	// ------------------------------ step 6 --------------------------------
-	// The drawer must NOT unmount the iframe: an expando marker on the frame
-	// node proves the same DOM node survives opening it.
+	// The fixed LEFT sidebar expands on genuine hover in flow WITHOUT
+	// unmounting the iframe: an expando marker on the frame node proves the
+	// same DOM node survives, the frame shrinks beside the sidebar, and the
+	// expanded sidebar matches the homepage sidebar's geometry/type exactly.
 	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "h-expando")
 	docBefore := fake.docHits()
-	// Focus the pill first: a programmatic .click() does not move focus, and
-	// the drawer captures document.activeElement as its opener — without the
-	// focus the "Escape returns focus to the pill" pin cannot hold.
-	tab.call(focusClickPillExpr, "h-pill-open")
-	// The drawer's sidebar visibility is ANIMATED (hidden->visible over
-	// --dur-slow); a synchronous read of a transitioning `visibility` races
-	// the transition (progress 0 still reads "hidden"). Wait for it to land on
-	// "visible" so the open-state pin is deterministic, not a coin flip.
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "drawer sidebar visible", 5*time.Second)
-	drawerState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var main=document.querySelector('.app-main');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var f=document.getElementById('assistant-frame');var sbs=getComputedStyle(sb);return [app.classList.contains('drawer-open')?'app-open':'app-closed',sb.classList.contains('drawer-open')?'sb-open':'sb-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),sbs.visibility,bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),String(main.hasAttribute('inert')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`)
-	if want := "app-open|sb-open|false|null|visible|bd-visible|true|true|marker-kept"; drawerState != want {
-		t.Fatalf("drawer-open state = %q, want %q", drawerState, want)
+	// Reset keyboard/pointer state so the rail starts folded before hover.
+	tab.js(blurActiveExpr)
+	tab.parkPointerAway()
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-56)<0.5 && !!fr && Math.abs(fr.left-56)<=2;})()`, "assistant rail folded before hover", 5*time.Second)
+	tab.hoverSelector("#sidebar", "h-rail-hover")
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-260)<0.5 && !!fr && Math.abs(fr.left-260)<=2 && Math.abs(fr.width-1020)<=2;})()`, "assistant sidebar hover-expanded", 5*time.Second)
+	// Let the width/margin transition settle before the geometry readback.
+	tab.settle(600 * time.Millisecond)
+	if got := tab.jsStr(assistantRailStateExpr); got != "assistant|fixed|visible|0|260|visible|text-shown|visible|nav-shown|row-active|visible|flex|gear-in-row|visible|gear-far-right|bd-hidden|false|false|null|260|1020|clean" {
+		t.Fatalf("hover-expanded assistant sidebar = %q, want fixed left 260px sidebar matching the homepage sidebar, gear in active row far right, frame shrunk to 1020px, no backdrop, main live", got)
 	}
-	// Exclusivity (Phase A): while the drawer covers the route, the floating
-	// dock hides — nothing peeks out from under the drawer edge and no tap
-	// can reach the pill or the gear through the backdrop.
-	if got := tab.jsStr(`(function(){var d=document.querySelector('.assistant-dock');if(!d)return 'NODOCK';var s=getComputedStyle(d);return s.visibility+'|'+s.pointerEvents;})()`); got != "hidden|none" {
-		t.Fatalf("assistant dock while the drawer is open = %q, want hidden|none", got)
+	// The expanded sidebar must be EXACTLY the homepage sidebar's shell.
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var cs=getComputedStyle(sb);var w=document.querySelector('#sidebar .wordmark');var ws=getComputedStyle(w);var nav=document.querySelector('#sidebar-nav .nav-link');var ns=getComputedStyle(nav);var foot=document.querySelector('.sidebar-footer');return [cs.width,cs.paddingTop,cs.paddingRight,cs.paddingBottom,cs.paddingLeft,cs.backgroundColor,cs.borderRightWidth,ws.fontSize,ws.fontWeight,ns.fontSize,ns.paddingTop,getComputedStyle(foot).display].join('|');})()`); got != tab.jsStr(`window.__homeSidebarStyle || ''`) {
+		t.Fatalf("expanded assistant sidebar style = %q, want the exact homepage sidebar style %q", got, tab.jsStr(`window.__homeSidebarStyle || ''`))
+	}
+	if got := tab.jsStr(`(function(){var f=document.getElementById('assistant-frame');return f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME';})()`); got != "marker-kept" {
+		t.Fatalf("hover-expanding the sidebar replaced the iframe (%q)", got)
 	}
 	if got := fake.docHits(); got != docBefore {
-		t.Fatalf("opening the drawer reloaded the iframe document (docHits %d -> %d)", docBefore, got)
+		t.Fatalf("hover-expanding the sidebar reloaded the iframe document (docHits %d -> %d)", docBefore, got)
 	}
-	tab.settle(2 * time.Second)
-	tab.shot("h04-drawer-open")
+	tab.shot("h04-sidebar-expanded")
 
-	// Escape closes the drawer and returns focus to the pill.
-	tab.call(escapeKeyExpr, "h-escape")
-	escapeState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var ae=document.activeElement;return [app.classList.contains('drawer-open')?'app-open':'app-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),ae?(ae.id||ae.tagName):'NOACTIVE'].join('|');})()`)
-	if want := "app-closed|true|true|bd-hidden|false|homebase-pill"; escapeState != want {
-		t.Fatalf("after Escape = %q, want %q (focus must return to the pill)", escapeState, want)
+	// Moving the pointer away folds the sidebar back to the 56px rail.
+	tab.parkPointerAway()
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-56)<0.5 && !!fr && Math.abs(fr.left-56)<=2 && Math.abs(fr.width-(window.innerWidth-56))<=2;})()`, "assistant sidebar hover-folded", 5*time.Second)
+	tab.settle(600 * time.Millisecond)
+	if got := tab.jsStr(assistantRailStateExpr); got != "assistant|fixed|visible|0|56|visible|text-hidden|visible|nav-hidden|row-active|hidden|none|gear-in-row|hidden|gear-hidden|bd-hidden|false|false|null|56|1224|clean" {
+		t.Fatalf("hover-folded assistant sidebar = %q, want the 56px left rail again (home icon + active-row gear), live and no backdrop", got)
 	}
-	// Reopen, then the backdrop closes it.
-	tab.call(focusClickPillExpr, "h-pill-reopen-1")
-	tab.call(`(function(){var b=document.getElementById('home-drawer-backdrop');if(!b)return 'NOBACKDROP';if(b.hasAttribute('hidden'))return 'HIDDEN';b.click();return 'OK';})()`, "h-backdrop-close")
-	if got := tab.jsStr(`String(document.getElementById('app').classList.contains('drawer-open'))`); got != "false" {
-		t.Fatalf("drawer still open after the backdrop click (%q)", got)
-	}
-	// Reopen, then the drawer's Sandboxes link navigates home and restores
-	// the normal shell — the iframe gone, the pill gone, sidebar live.
-	tab.call(focusClickPillExpr, "h-pill-reopen-2")
-	tab.call(`(function(){var a=document.querySelector('#sidebar-nav a[href="#/"]');if(!a)return 'NOLINK';a.click();return 'OK';})()`, "h-drawer-sandboxes")
+	// The folded rail's Home door is the shared wordmark home icon: clicking
+	// it navigates home and restores the normal panel shell — the iframe
+	// gone, the row gear gone, no arrow/quick rail left behind.
+	tab.call(`(function(){var a=document.querySelector('#sidebar .wordmark');if(!a)return 'NOBRAND';a.click();return 'OK';})()`, "h-sidebar-home")
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash", 20*time.Second)
-	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill')&&!document.getElementById('assistant-frame');})()`, "normal shell restored", 20*time.Second)
+	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&document.getElementById('sandbox-settings-button')===null&&!document.getElementById('assistant-frame');})()`, "normal shell restored", 20*time.Second)
 	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
 		t.Fatalf("no-reload sentinel lost on the way home (%q)", got)
 	}
@@ -688,11 +688,14 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("alpha assistant sidebar rows = %q, want alpha active / beta idle", got)
 	}
 
-	// Pill -> drawer -> Sandboxes back home, then back to the strict policy.
-	tab.call(focusClickPillExpr, "h-pill-open-sb")
+	// Hover-expand the fixed left sidebar, then its Sandboxes nav link goes
+	// home and restores the panel shell; back to the strict air-gap policy.
+	tab.hoverSelector("#sidebar", "h-rail-hover-sb")
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-260)<0.5`, "assistant sidebar hover-expanded (sandbox page entry)", 5*time.Second)
 	tab.call(`(function(){var a=document.querySelector('#sidebar-nav a[href="#/"]');if(!a)return 'NOLINK';a.click();return 'OK';})()`, "h-drawer-sandboxes-sb")
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash 2", 20*time.Second)
-	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill')&&!document.getElementById('assistant-frame');})()`, "normal shell restored 2", 20*time.Second)
+	tab.parkPointerAway()
+	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&document.getElementById('sandbox-settings-button')===null&&!document.getElementById('assistant-frame');})()`, "normal shell restored 2", 20*time.Second)
 	tab.settle(2 * time.Second)
 	tab.clearAgentOrigin()
 	tab.checkAirGap()
@@ -723,8 +726,12 @@ func TestHomebaseAssistant(t *testing.T) {
 	if got := tab.jsStr(`String(document.getElementById('assistant-frame')===null)`); got != "true" {
 		t.Fatal("the stopped assistant route mounted an iframe")
 	}
-	if got := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');if(!p)return 'NOPILL';var s=getComputedStyle(p);if(s.display==='none')return 'display-none';if(s.visibility==='hidden')return 'vis-hidden';return p.getClientRects().length>0?'visible':'no-rects';})()`); got != "visible" {
-		t.Fatalf("pill on the stopped assistant route = %q, want visible", got)
+	if got := tab.jsStr(`(function(){var w=document.querySelector('#sidebar .wordmark');var i=w&&w.querySelector('.wordmark-home');var s=w?getComputedStyle(w):null;return [w?'has-wordmark':'NOWORDMARK',i?'has-home-icon':'NO-HOME-ICON',s&&s.display!=='none'&&w.getClientRects().length>0?'visible':'hidden'].join('|');})()`); got != "has-wordmark|has-home-icon|visible" {
+		t.Fatalf("home-icon wordmark on the stopped assistant route = %q, want has-wordmark|has-home-icon|visible", got)
+	}
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "stopped assistant rail settled", 5*time.Second)
+	if got := tab.jsStr(assistantRailStateExpr); got != "assistant|fixed|visible|0|56|visible|text-hidden|visible|nav-hidden|row-active|hidden|none|gear-in-row|hidden|gear-hidden|bd-hidden|false|false|null|noframe|nowidth|clean" {
+		t.Fatalf("stopped assistant fixed left rail = %q, want fixed|56px left rail with home icon + beta row gear, no frame, clean", got)
 	}
 	time.Sleep(1500 * time.Millisecond) // let any stray request land
 	if got := fake.total(); got != totalBefore {
@@ -736,7 +743,7 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.settle(2 * time.Second)
 	tab.shot("h08-stopped-assistant")
 
-	// The stopped route's dock still carries the gear (the sandbox RESOLVES —
+	// The stopped route's rail still carries the gear (the sandbox RESOLVES —
 	// only the frame is missing), the sidebar marks the BETA row active, and
 	// the panel opens showing the honest Stopped status — no iframe anywhere.
 	if got := tab.jsStr(sidebarRowsExpr()); got != "idle/null;active/page" {
@@ -799,10 +806,10 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatalf("#app stayed inert after the stopped panel closed (%q)", got)
 	}
 
-	// Back to the stopped sandbox's page: normal shell, no pill.
+	// Back to the stopped sandbox's page: normal panel shell, no rail gear.
 	tab.call(`(function(){var a=matchEl(all('a'),'Back to sandbox',false);if(!a)return 'NOLINK';a.click();return 'OK';})()`, "h-stopped-back")
 	tab.waitExpr(`location.hash === '#/s/`+betaID+`'`, "beta sandbox page", 20*time.Second)
-	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill');})()`, "normal shell after stopped back", 20*time.Second)
+	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&document.getElementById('sandbox-settings-button')===null;})()`, "normal shell after stopped back", 20*time.Second)
 
 	// M2 (Task 10): the stopped sandbox page answers "how do I get it back?"
 	// with a Start in the header band — enabled once the detail DTO lands.
@@ -928,7 +935,7 @@ func TestHomebaseAssistant(t *testing.T) {
 		t.Fatal("the missing assistant route mounted an iframe")
 	}
 	// Design §6 / coverage minor 4: a missing sandbox does not resolve — the
-	// dock carries NO gear (there is no sandbox to configure).
+	// rail carries NO gear (there is no sandbox to configure).
 	if got := tab.jsStr(`String(document.getElementById('sandbox-settings-button')===null)`); got != "true" {
 		t.Fatalf("missing assistant route gear = %q, want absent (the sandbox does not resolve)", got)
 	}
@@ -965,7 +972,13 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.call(`(function(){location.hash='#/s/`+alphaID+`/assistant';return 'OK';})()`, "h-phone-assistant")
 	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "phone assistant frame loaded", 30*time.Second)
 	tab.setViewport(390, 844)
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar-toggle')).display !== 'none'`, "phone drawer toggle visible", 10*time.Second)
+	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');var r=f&&f.getBoundingClientRect();var sb=document.getElementById('sidebar').getBoundingClientRect();return !!(r&&Math.abs(Math.round(r.width)-(window.innerWidth-56))<=2&&Math.abs(sb.width-56)<0.5&&Math.abs(sb.left)<1);})()`, "phone assistant frame reserves the folded rail", 10*time.Second)
+	// The folded assistant rail on a 390px phone: fixed left 56px, only the
+	// wordmark home icon (gear hidden until expanded) at the 44px touch floor,
+	// no arrow, no floating dock, no horizontal overflow.
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var r=sb.getBoundingClientRect();var bad=[];var home=document.querySelector('#sidebar .wordmark');if(!home){bad.push('MISSING:home');}else{var er=home.getBoundingClientRect();if(er.width<44-0.5||er.height<44-0.5)bad.push('home:'+Math.round(er.width)+'x'+Math.round(er.height));}var gear=document.getElementById('sandbox-settings-button');var gearState=gear&&gear.getClientRects().length===0?'gear-hidden':'gear-visible';var se=document.scrollingElement;return [String(Math.round(r.width)),String(Math.round(r.left)),String(Math.round(window.innerWidth)),String(se.scrollWidth),gearState,bad.length?bad.join(','):'OK'].join('|');})()`); got != "56|0|390|390|gear-hidden|OK" {
+		t.Fatalf("phone folded assistant rail = %q, want 56|0|390|390|gear-hidden|OK (fixed 56px left rail, no overflow, gear removed when folded, 44px home target)", got)
+	}
 	tab.call(gearOpenExpr, "h-phone-gear-open")
 	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "phone panel open", 20*time.Second)
 	fit := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');var r=s.getBoundingClientRect();var se=document.scrollingElement;return [String(Math.round(r.left)),String(Math.round(r.top)),String(Math.round(r.right)),String(Math.round(r.bottom)),String(window.innerWidth),String(window.innerHeight),String(se.scrollWidth)].join('|');})()`)
@@ -1007,12 +1020,26 @@ func TestHomebaseAssistant(t *testing.T) {
 	// visible button/link inside the sheet plus the gear meets the floor
 	// (the pinned CSS rules plus a real computed-rect assertion; measured
 	// after the sheet's entrance animation settles).
-	if got := tab.jsStr(`(function(){var bad=[];var s=document.getElementById('sandbox-settings-panel');Array.from(s.querySelectorAll('button, a.btn')).forEach(function(b){if(b.getClientRects().length===0)return;var r=b.getBoundingClientRect();if(r.height<44-0.5||r.width<44-0.5)bad.push(norm(b.textContent)+':'+Math.round(r.width)+'x'+Math.round(r.height));});var g=document.getElementById('sandbox-settings-button').getBoundingClientRect();if(g.width<44-0.5||g.height<44-0.5)bad.push('gear:'+Math.round(g.width)+'x'+Math.round(g.height));return bad.length?bad.join(','):'OK';})()`); got != "OK" {
+	if got := tab.jsStr(`(function(){var bad=[];var s=document.getElementById('sandbox-settings-panel');Array.from(s.querySelectorAll('button, a.btn')).forEach(function(b){if(b.getClientRects().length===0)return;var r=b.getBoundingClientRect();if(r.height<44-0.5||r.width<44-0.5)bad.push(norm(b.textContent)+':'+Math.round(r.width)+'x'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
 		t.Fatalf("phone panel touch targets below 44px: %s (coverage I-1)", got)
 	}
 	tab.shot("h15-phone-panel")
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('sandbox-settings-panel')`, "phone panel closed", 10*time.Second)
+	// Hovering the fixed left sidebar still expands it on a phone: the frame
+	// shrinks beside it in flow (no overlay backdrop, main live), and moving
+	// the pointer away folds it back to the 56px rail.
+	tab.js(blurActiveExpr)
+	tab.parkPointerAway()
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "phone assistant rail folded", 5*time.Second)
+	tab.hoverSelector("#sidebar", "h-phone-rail-hover")
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-260)<0.5`, "phone assistant sidebar hover-expanded", 5*time.Second)
+	tab.settle(600 * time.Millisecond)
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var main=document.querySelector('.app-main');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f.getBoundingClientRect();var g=document.getElementById('sandbox-settings-button');var gr=g?g.getBoundingClientRect():null;var item=sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var ir=item?item.getBoundingClientRect():null;var gear=gr?[String(Math.round(gr.width)),String(Math.round(gr.height)),ir&&Math.abs(gr.right-(ir.right-6))<=2?'aligned':'misaligned'].join('x'):'NOGEAR';return [String(Math.round(r.width)),String(Math.round(r.left)),String(Math.round(window.innerWidth)),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(main.hasAttribute('inert')),String(Math.round(fr.width)),String(document.scrollingElement.scrollWidth),gear].join('|');})()`); got != "260|0|390|bd-hidden|false|130|390|44x44xaligned" {
+		t.Fatalf("phone hover-expanded assistant sidebar = %q, want 260|0|390|bd-hidden|false|130|390|44x44xaligned (left in flow, frame shrunk, gear in row at far right 44px, no backdrop/overflow)", got)
+	}
+	tab.parkPointerAway()
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "phone assistant sidebar hover-folded", 5*time.Second)
 	tab.setViewport(1280, 800)
 	// Leave the framed window, settle any strays, then back to the strict
 	// panel-only policy.

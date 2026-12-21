@@ -48,14 +48,27 @@ export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {})
   let cleanupPage = null; // the shared renderer's sync cleanup
   let openAnnounced = false; // the onOpenChange(true) edge has fired
 
-  /* The gear focus can land on: the CURRENT #sandbox-settings-button (the
-     dock re-renders on live state, so the opener node may be gone), falling
-     back to the opener captured at open while it is still connected. */
+  /* The gear node (for the aria-expanded sync): the CURRENT
+     #sandbox-settings-button (the sidebar row re-renders on live state, so
+     the opener node may be gone), falling back to the opener captured at
+     open while it is still connected. */
   function currentGear() {
     const byId = document.getElementById("sandbox-settings-button");
     if (byId && byId.isConnected) return byId;
     if (opener && opener.isConnected) return opener;
     return null;
+  }
+
+  /* Focus restore target: the CURRENT gear when the expanded sidebar (or
+     the rail's visible active row) actually renders it; when the assistant
+     sidebar is folded the gear sits in the hidden nav, so focus lands on
+     the visible home-icon wordmark instead of being stranded on <body>. */
+  function restoreTarget() {
+    const gear = currentGear();
+    if (gear && gear.getClientRects().length > 0) return gear;
+    const home = document.querySelector("#sidebar .wordmark");
+    if (home && home.isConnected && home.getClientRects().length > 0) return home;
+    return gear;
   }
 
   /* Runs inside openOverlay's close, BEFORE its focus restore: the page
@@ -82,8 +95,9 @@ export function openSandboxSettingsPanel(ctx, id, { opener, onOpenChange } = {})
     className: "sandbox-panel-sheet",
     onDismiss,
     // Resolve at close time: the built-in restore must never land on a
-    // stale gear node (or the pill behind it).
-    restoreFocusTo: () => currentGear(),
+    // stale gear node; when the folded rail hides the gear, it falls back to
+    // the visible home-icon wordmark.
+    restoreFocusTo: () => restoreTarget(),
   });
 
   /* The caller's handle. close() delegates to openOverlay's idempotent

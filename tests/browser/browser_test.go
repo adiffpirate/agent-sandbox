@@ -14,7 +14,7 @@
 //	(c) TestSandboxPageFlows   — drives (b)'s still-running sandbox (same fixture, same process);
 //	                      includes the LIVE OpenCode assistant block
 //	                      (Task 4.4: real UI through the real proxy, terminal
-//	                      WS carry-over, drawer over the live frame)
+//	                      WS carry-over, hover-expanded sidebar over the live frame)
 //	(d) TestServerPageFlows    — VM-free  (I run it myself)
 //	(e) TestServerChromeAndDialogs — VM-free (card census + dialogs the (a)/(d) flows never opened)
 //
@@ -26,8 +26,9 @@
 //	                         copied sleep whose /proc cmdline satisfies
 //	                         vm.Running) + a stopped beta + a recording
 //	                         loopback fake agent; the assistant route story
-//	                         end-to-end (framing, proxy auth, drawer, honest
-//	                         stopped/missing states, daemon gate).
+//	                         end-to-end (framing, proxy auth, fixed-left
+//	                         sidebar rail, honest stopped/missing states,
+//	                         daemon gate).
 //	TestHomebasePalette   — VM-free: a seeded STOPPED beta (files only, no
 //	                         process at all) drives the command palette, the
 //	                         phone palette fit, and the shell's guest/authed
@@ -480,8 +481,8 @@ func TestCreateWizardLive(t *testing.T) {
 // real UI mounted with no credential prompt, sanitized document headers
 // (inline sha256 hash preserved + separate frame-ancestors policy), the
 // fetch-streamed /api/event SSE channel, the terminal pane's WebSocket
-// THROUGH the proxy (upgrade 101 — spike 0.1 carry-over), and the pill
-// drawer over the live frame without unmounting it), then the header
+// THROUGH the proxy (upgrade 101 — spike 0.1 carry-over), and the
+// hover-expanded left sidebar over the live frame without unmounting it), then the header
 // Restart verb (running-only) early in the walk,
 // password reveal/hide, the file name XSS pin end-to-end, download href
 // encoding, delete-confirm copy, the log tails, and the Stop/Start verbs
@@ -535,9 +536,10 @@ func TestSandboxPageFlows(t *testing.T) {
 	//   - the carry-over pin (spike 0.1 §5/§9 caveat 3): opening the
 	//     terminal pane creates the UI's lazy WebSocket THROUGH the proxy —
 	//     upgrade 101 observed on the agent origin;
-	//   - the pill drawer opens over the live frame WITHOUT unmounting it
-	//     (expando marker, no new document response), Escape closes, the
-	//     drawer's Sandboxes link restores the normal shell;
+	//   - the fixed left sidebar expands on hover beside the live frame
+	//     WITHOUT unmounting it (expando marker, no new document response,
+	//     frame shrinks in flow), hover-away folds it, the expanded
+	//     Sandboxes nav link restores the normal shell;
 	//   - then the walk RE-ENTERS the sandbox page via the dashboard card
 	//     and continues with every existing pin below unchanged.
 	//
@@ -587,14 +589,9 @@ func TestSandboxPageFlows(t *testing.T) {
 	if got := tab.jsStr(`(function(){var s=getComputedStyle(document.getElementById('topbar'));return s.display==='none'?'display-none':(s.visibility==='hidden'?'vis-hidden':'visible');})()`); got != "display-none" {
 		t.Fatalf("assistant topbar visibility = %q, want display-none", got)
 	}
-	if got := tab.jsStr(sidebarInertExpr()); got != "true" {
-		t.Fatalf("assistant sidebar inert = %q, want true (drawer closed)", got)
-	}
-	if got := tab.jsStr(sidebarAriaHiddenExpr()); got != "true" {
-		t.Fatalf("assistant sidebar aria-hidden = %q, want true (drawer closed)", got)
-	}
-	if got := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');if(!p)return 'NOPILL';var s=getComputedStyle(p);if(s.display==='none')return 'display-none';if(s.visibility==='hidden')return 'vis-hidden';return p.getClientRects().length>0?'visible':'no-rects';})()`); got != "visible" {
-		t.Fatalf("Homebase pill visibility = %q, want visible", got)
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-56)<0.5&&Math.abs(r.left)<1&&!!fr&&Math.abs(fr.left-56)<=2;})()`, "folded assistant rail settled (live)", 5*time.Second)
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var w=sb.querySelector('.wordmark');var text=sb.querySelector('.wordmark-text');var nav=sb.querySelector('#sidebar-nav .nav-link');var item=sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var g=document.getElementById('sandbox-settings-button');var r=sb.getBoundingClientRect();return [String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),getComputedStyle(sb).position,getComputedStyle(sb).visibility,String(Math.round(r.left)),String(Math.round(r.width)),w&&w.querySelector('.wordmark-home')?'home-icon':'BAD',getComputedStyle(text).display==='none'?'text-hidden':'text-shown',getComputedStyle(sb.querySelector('#sidebar-nav')).display==='none'?'nav-hidden':'nav-shown',item&&item.contains(g)?'gear-in-row':'gear-missing',String(document.getElementById('assistant-sidebar-toggle')===null),String(document.getElementById('homebase-pill')===null),String(document.querySelector('.assistant-dock')===null),String(document.querySelector('.sidebar-quick')===null)].join('|');})()`); got != "false|null|fixed|visible|0|56|home-icon|text-hidden|nav-hidden|gear-in-row|true|true|true|true" {
+		t.Fatalf("folded assistant rail on the live route = %q, want false|null|fixed|visible|0|56|home-icon|text-hidden|nav-hidden|gear-in-row|true|true|true|true", got)
 	}
 	frameInfo := tab.jsStr(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';return [f.getAttribute('src'),f.title,f.getAttribute('sandbox'),f.getAttribute('referrerpolicy')].join('|');})()`)
 	if frameInfo == "NOFRAME" {
@@ -787,7 +784,7 @@ func TestSandboxPageFlows(t *testing.T) {
 	}
 	tab.shot("c01c-terminal-ws")
 
-	// ---- the pill drawer over the LIVE frame (never unmounts it) ----------
+	// ---- the fixed LEFT sidebar expands on hover beside the LIVE frame ----
 	ocDocCount := func() int {
 		n := 0
 		for _, r := range tab.responseFor(ocOrigin, "") {
@@ -799,30 +796,33 @@ func TestSandboxPageFlows(t *testing.T) {
 	}
 	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "c-expando")
 	ocDocBefore := ocDocCount()
-	tab.call(focusClickPillExpr, "c-pill-open")
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "drawer visible (live)", 5*time.Second)
-	drawerState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var f=document.getElementById('assistant-frame');var sbs=getComputedStyle(sb);return [app.classList.contains('drawer-open')?'app-open':'app-closed',sb.classList.contains('drawer-open')?'sb-open':'sb-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),sbs.visibility,bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`)
-	if want := "app-open|sb-open|false|null|visible|bd-visible|true|marker-kept"; drawerState != want {
-		t.Fatalf("drawer-open state = %q, want %q", drawerState, want)
+	tab.hoverSelector("#sidebar", "c-rail-hover")
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-260)<0.5&&!!fr&&Math.abs(fr.left-260)<=2;})()`, "assistant sidebar hover-expanded (live)", 5*time.Second)
+	drawerState := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var main=document.querySelector('.app-main');var bd=document.getElementById('home-drawer-backdrop');var f=document.getElementById('assistant-frame');var item=sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var g=document.getElementById('sandbox-settings-button');var r=sb.getBoundingClientRect();var fr=f?f.getBoundingClientRect():null;return [String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),getComputedStyle(sb).visibility,bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(main.hasAttribute('inert')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME',String(Math.round(r.width)),fr&&Math.abs(Math.round(fr.left)-Math.round(r.left))<=2?'frame-beside-sidebar':'frame-covered',item&&item.contains(g)?'gear-in-row':'gear-missing',getComputedStyle(sb.querySelector('.wordmark-text')).display==='none'?'text-hidden':'text-shown',getComputedStyle(sb.querySelector('#sidebar-nav')).display==='none'?'nav-hidden':'nav-shown'].join('|');})()`)
+	if want := "false|null|visible|bd-hidden|false|marker-kept|260|frame-beside-sidebar|gear-in-row|text-shown|nav-shown"; drawerState != want {
+		t.Fatalf("hover-expanded assistant sidebar state = %q, want %q", drawerState, want)
 	}
 	if got := ocDocCount(); got != ocDocBefore {
-		t.Fatalf("opening the drawer reloaded the iframe document (document responses %d -> %d)", ocDocBefore, got)
+		t.Fatalf("expanding the sidebar reloaded the iframe document (document responses %d -> %d)", ocDocBefore, got)
 	}
 	tab.settle(2 * time.Second)
-	tab.shot("c01d-drawer-open-live")
+	tab.shot("c01d-sidebar-expanded-live")
 
-	// Escape closes the drawer and returns focus to the pill.
-	tab.call(escapeKeyExpr, "c-escape")
-	escapeState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var ae=document.activeElement;return [app.classList.contains('drawer-open')?'app-open':'app-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),ae?(ae.id||ae.tagName):'NOACTIVE'].join('|');})()`)
-	if want := "app-closed|true|true|bd-hidden|false|homebase-pill"; escapeState != want {
-		t.Fatalf("after Escape = %q, want %q (focus must return to the pill)", escapeState, want)
+	// Moving the pointer away folds the sidebar back to the 56px left rail.
+	tab.parkPointerAway()
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "assistant sidebar hover-folded (live)", 5*time.Second)
+	foldedState := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var main=document.querySelector('.app-main');var bd=document.getElementById('home-drawer-backdrop');return [String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(main.hasAttribute('inert')),String(Math.round(sb.getBoundingClientRect().width)),getComputedStyle(sb.querySelector('.wordmark-text')).display==='none'?'text-hidden':'text-shown'].join('|');})()`)
+	if want := "false|null|bd-hidden|false|56|text-hidden"; foldedState != want {
+		t.Fatalf("hover-folded assistant sidebar state = %q, want %q", foldedState, want)
 	}
 
-	// Reopen, then the drawer's Sandboxes link restores the normal shell.
-	tab.call(focusClickPillExpr, "c-pill-reopen")
+	// Hover open again, then the expanded Sandboxes link restores the normal shell.
+	tab.hoverSelector("#sidebar", "c-rail-hover-exit")
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-260)<0.5`, "assistant sidebar hover-expanded (live exit)", 5*time.Second)
 	tab.call(`(function(){var a=document.querySelector('#sidebar-nav a[href="#/"]');if(!a)return 'NOLINK';a.click();return 'OK';})()`, "c-drawer-sandboxes")
+	tab.parkPointerAway()
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash (live assistant exit)", 20*time.Second)
-	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill')&&!document.getElementById('assistant-frame');})()`, "normal shell restored (live)", 20*time.Second)
+	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&document.getElementById('sandbox-settings-button')===null&&!document.getElementById('assistant-frame');})()`, "normal shell restored (live)", 20*time.Second)
 	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
 		t.Fatalf("no-reload sentinel lost leaving the live assistant (%q)", got)
 	}

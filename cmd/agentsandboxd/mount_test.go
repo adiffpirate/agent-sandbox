@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -74,6 +75,23 @@ func TestUnknownAPIPathStaysJSONFourOhFour(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "sign_in_required") {
 		t.Errorf("body %q is not the auth JSON envelope", rec.Body.String())
+	}
+}
+
+// The human reviews the panel from another device on the LAN (AGENTS.md:
+// running instances are always LAN-accessible). The daemon must bind the
+// panel listener on all interfaces, never loopback-only.
+func TestPanelBindsAllInterfacesForLANAccess(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	text := string(src)
+	if !strings.Contains(text, `fmt.Sprintf("0.0.0.0:%d", cfg.PanelPort)`) {
+		t.Errorf(`main.go panel bind lost fmt.Sprintf("0.0.0.0:%%d", cfg.PanelPort) — the panel must always listen on all interfaces for LAN access (AGENTS.md)`)
+	}
+	if strings.Contains(text, `newPanelServer(fmt.Sprintf("127.0.0.1:`) {
+		t.Errorf("main.go binds the panel to loopback only — the human needs LAN access (AGENTS.md)")
 	}
 }
 

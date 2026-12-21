@@ -210,17 +210,17 @@ func TestAssistantVeilCalmLoading(t *testing.T) {
 	}
 }
 
-// TestAssistantDockPolish pins the dock half: the gear's title tooltip
-// alongside (never replacing) its aria contract, the pill/gear alignment +
-// graphite press feedback on both chips, and the phone touch-target match.
-// No contract string moves.
-func TestAssistantDockPolish(t *testing.T) {
+// TestAssistantRailPolish pins the assistant sidebar rail half: the gear's
+// title tooltip alongside (never replacing) its aria contract, graphite
+// press feedback on the in-row gear, the home-icon wordmark, and the phone
+// touch-target match. No contract string moves.
+func TestAssistantRailPolish(t *testing.T) {
 	js := readWebFile(t, "js/views/assistant.js")
 
 	if !strings.Contains(js, "function renderGear() {") {
 		t.Fatalf("js/views/assistant.js lost renderGear() (the pin anchor for the gear contract)")
 	}
-	gear := jsSlice(t, js, "function renderGear() {", "dock.appendChild(gear)")
+	gear := jsSlice(t, js, "function renderGear() {", "host.appendChild(gear)")
 
 	// The title tooltip rides ALONGSIDE the aria-label: the accessible name
 	// stays the pinned sentence; the tooltip makes the affordance
@@ -232,41 +232,45 @@ func TestAssistantDockPolish(t *testing.T) {
 		t.Errorf("renderGear lost the aria-label contract — the tooltip must ride ALONGSIDE it, never replace it")
 	}
 
-	// The pill's min-height aligns it with the 38px gear chip on desktop;
-	// both chips answer a press with the graphite lift color (hover keeps
-	// the bright cobalt border).
+	// The gear answers a press with the graphite lift color.
 	css := mustReadCSS(t)
-	pill := cssBlock(t, css, ".homebase-pill {")
-	if !strings.Contains(pill, "min-height: 38px") {
-		t.Errorf(".homebase-pill has no min-height aligned with the 38px gear chip — the dock row must read as one aligned bar (Task 12)")
-	}
-	pillActive := cssBlock(t, css, ".homebase-pill:active {")
 	gearActive := cssBlock(t, css, ".homebase-gear:active {")
-	for name, block := range map[string]string{
-		".homebase-pill:active": pillActive,
-		".homebase-gear:active": gearActive,
-	} {
-		if !strings.Contains(block, "background: var(--sidebar-line)") {
-			t.Errorf("%s lost the graphite press feedback — the dock chips must answer a click (Task 12)", name)
-		}
+	if !strings.Contains(gearActive, "background: var(--sidebar-line)") {
+		t.Errorf(".homebase-gear:active lost the graphite press feedback — the gear must answer a click (Task 12)")
 	}
 
-	// The 640px block matches the pill to the gear's 44px phone touch
-	// target (the pill's max-width already reserves this width).
+	// The wordmark's home glyph replaces the old diamond mark (same brand
+	// accent) on both homepage and assistant sidebar.
+	home := cssBlock(t, css, ".wordmark-home {")
+	if !strings.Contains(home, "color: var(--accent-bright)") {
+		t.Errorf(".wordmark-home lost the brand accent color")
+	}
+	html := readWebFile(t, "index.html")
+	if strings.Contains(html, "◆") || !strings.Contains(html, `<use href="#icon-home"></use>`) {
+		t.Errorf("index.html wordmark is not using the home icon in place of the old ◆ mark")
+	}
+
+	// The 640px block grows the gear and folded rail home icon to the 44px
+	// phone touch target.
 	m640 := braceBlock(t, css, "@media (max-width: 640px)")
-	pillPhone := cssBlock(t, m640, ".homebase-pill {")
-	if !strings.Contains(pillPhone, "min-height: 44px") {
-		t.Errorf("the 640px .homebase-pill has no min-height: 44px — the pill must match the gear's phone touch target (Task 12)")
+	gearPhone := cssBlock(t, m640, ".homebase-gear {")
+	if !strings.Contains(gearPhone, "width: 44px") || !strings.Contains(gearPhone, "height: 44px") {
+		t.Errorf("the 640px .homebase-gear is not 44px — the gear must reach the phone touch target (Task 12)")
+	}
+	foldedHomePhone := cssBlock(t, m640, `.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark {`)
+	if !strings.Contains(foldedHomePhone, "width: 44px") || !strings.Contains(foldedHomePhone, "height: 44px") {
+		t.Errorf("the 640px folded-rail home icon is not 44px — the home door must reach the phone touch target (Task 12)")
 	}
 
 	// Tokens only in every new/changed block.
 	for name, block := range map[string]string{
-		".homebase-pill:active":  pillActive,
 		".homebase-gear:active":  gearActive,
-		".homebase-pill (640px)": pillPhone,
+		".wordmark-home":         home,
+		".homebase-gear (640px)": gearPhone,
+		".folded home (640px)":   foldedHomePhone,
 	} {
 		if strings.Contains(block, "#") {
-			t.Errorf("%s uses a raw hex color — the Task 12 dock polish stays on the token ramp", name)
+			t.Errorf("%s uses a raw hex color — the Task 12 rail polish stays on the token ramp", name)
 		}
 	}
 }

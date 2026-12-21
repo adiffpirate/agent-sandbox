@@ -5,9 +5,10 @@
    toggle), the topbar (mobile drawer toggle, contextual title,
    command-palette trigger, the one primary "New sandbox" action),
    the drawer mechanics (ONE <aside id="sidebar"> that becomes an off-canvas
-   drawer on phones and an overlay drawer in the assistant route — never a
-   second sidebar DOM), the backdrop, focus handling, and the auth-aware
-   mode switch the CSS reads via #app[data-shell] / #app[data-authed].
+   drawer on phones and, in the assistant route, a fixed LEFT rail that
+   expands on hover/focus into the exact homepage sidebar — never a second
+   sidebar DOM), the backdrop, focus handling, and the auth-aware mode switch
+   the CSS reads via #app[data-shell] / #app[data-authed].
 
    Mode contract:
    - data-shell="panel" (default) | "assistant" — Task 3.2 sets assistant
@@ -16,13 +17,17 @@
      toggle only); the drawer REFUSES to open for guests: a link that goes
      nowhere is a fake affordance (spec decision).
    - The sidebar is inert + aria-hidden whenever it is not effectively
-     visible (phone drawer closed, assistant route with the drawer closed),
-     so keyboard focus and assistive tech never land in hidden chrome.
-   - While the drawer is open (authed only), the .app-main column goes
-     inert too — the topbar, the view (with the assistant iframe and the
-     pill), and the footer cannot take focus behind the drawer; the
-     backdrop sits OUTSIDE .app-main and stays clickable. Guests never
-     get the drawer, so they are never inert.
+     visible (phone drawer closed in the panel shell), so keyboard focus and
+     assistive tech never land in hidden chrome. In the assistant route the
+     fixed left sidebar is always visible: folded it is a narrow rail (home
+     icon + active sandbox gear), and hover/focus expands it in flow into
+     the same full navigation the homepage shows.
+   - While a phone overlay drawer is open (authed only, panel shell), the
+     .app-main column goes inert too — the topbar, the view, and the footer
+     cannot take focus behind the drawer; the backdrop sits OUTSIDE .app-main
+     and stays clickable. The assistant route's hover-expanded sidebar is in
+     flow, so main stays live beside it. Guests never get the drawer, so
+     they are never inert.
 
    House rules (AGENTS.md): the DOM is built only through
    createElement/textContent/classList/attribute setters — no HTML-string
@@ -30,9 +35,10 @@
 
 import { el, clear } from "/js/ui.js";
 
-/* The drawer exists only when the sidebar is NOT static chrome: a phone
-   viewport or the assistant route. Keep this in lockstep with the CSS
-   breakpoint (@media max-width: 899px). */
+/* The off-canvas drawer exists only when the sidebar is NOT static chrome:
+   a phone viewport in the panel shell. The assistant route expands its fixed
+   left rail with CSS hover/focus-within (no drawer state). Keep this in
+   lockstep with the CSS breakpoint (@media max-width: 899px). */
 const MOBILE_MQ = "(max-width: 899px)";
 
 let drawerOpen = false;
@@ -54,26 +60,26 @@ function isMobileViewport() {
    - GUEST: the minimal strip (brand + theme toggle) is always visible
      chrome — never inert, never aria-hidden, or the sign-in screen's only
      live controls die to taps and to assistive tech.
-   - ASSISTANT: only the overlay drawer (opened by the Homebase pill).
+   - ASSISTANT: the fixed left sidebar in both states — folded it is a rail
+     (home icon + active sandbox gear) that must stay live to taps and AT;
+     hover/focus expands it in flow into the full homepage sidebar.
    - PANEL: the desktop's fixed sidebar; on a phone viewport only while
      the drawer is open.
    The drawer-open term is what keeps an OPEN phone drawer live: a visibly
    sliding drawer that stays inert is dead to taps and to AT end-to-end. */
 function sidebarEffectivelyVisible() {
   if (!modeAuthed) return true;
-  if (modeAssistant) return drawerOpen;
+  if (modeAssistant) return true;
   return drawerOpen || !isMobileViewport();
 }
 
-/* Fixed-safe visibility for focus restore (Task 3.5 review): the drawer
-   opener on the assistant route is the Homebase pill, which is
-   position:fixed — and per CSSOM offsetParent is null for fixed elements,
-   so gating on it would refuse the pill and strand focus on <body>. The
-   check is: connected, focusable, not inside an inert subtree, computed
-   style not hidden (display:none, visibility:hidden/collapse), and still
-   owning client rects (display:none leaves none; visibility:hidden keeps
-   them, so the computed-style term is required). getComputedStyle is
-   guarded for environments without it. */
+/* Fixed-safe visibility for focus restore (Task 3.5 review): a position:
+   fixed opener reports offsetParent null per CSSOM, so gating on it would
+   refuse it and strand focus on <body>. The check is: connected, focusable,
+   not inside an inert subtree, computed style not hidden (display:none,
+   visibility:hidden/collapse), and still owning client rects (display:none
+   leaves none; visibility:hidden keeps them, so the computed-style term is
+   required). getComputedStyle is guarded for environments without it. */
 function isVisibleFocusTarget(node) {
   if (!node || !node.isConnected || typeof node.focus !== "function") return false;
   if (typeof node.closest === "function" && node.closest("[inert]")) return false;
@@ -96,9 +102,9 @@ function focusablesInSidebar() {
   ).filter((node) => !node.hidden && node.offsetParent !== null);
 }
 
-/* Every drawer control announces the same state: the topbar toggle today,
-   the assistant pill (Task 3.2) once it exists — both carry
-   aria-controls="sidebar". */
+/* Every drawer control announces the same state: the topbar toggle carries
+   aria-controls="sidebar". The assistant route expands by hover/focus CSS
+   (there is no toggle button). */
 function syncToggleStates() {
   const expanded = drawerOpen && modeAuthed ? "true" : "false";
   for (const node of document.querySelectorAll('[aria-controls="sidebar"]')) {
@@ -106,10 +112,10 @@ function syncToggleStates() {
   }
 }
 
-/* Background inert (Task 3.5): while the drawer is open for an authed
-   visitor, EVERYTHING inside .app-main — the topbar (menu toggle + palette
-   trigger), the view (dashboard, sandbox page, the assistant iframe, the
-   pill), and the footer — is inert: keyboard focus and taps cannot leak
+/* Background inert (Task 3.5): while a phone overlay drawer is open for an
+   authed visitor, EVERYTHING inside .app-main — the topbar (menu toggle +
+   palette trigger), the view (dashboard, sandbox page, the assistant
+   iframe), and the footer — is inert: keyboard focus and taps cannot leak
    behind the drawer or its backdrop. The backdrop itself sits OUTSIDE
    .app-main and stays clickable (tabindex="-1"). Guests never get the
    drawer, so they are never inert; the drawer/mode/viewport syncs all ride
@@ -117,7 +123,11 @@ function syncToggleStates() {
 function syncBackgroundInert() {
   const main = document.querySelector(".app-main");
   if (!main) return;
-  if (drawerOpen && modeAuthed) main.setAttribute("inert", "");
+  // The assistant route's expanded sidebar is fixed IN FLOW (main shrinks
+  // beside it) — never an overlay, so the frame stays live and never goes
+  // inert. Phone panel drawers still overlay and inert the content behind.
+  const overlayOpen = drawerOpen && modeAuthed && !modeAssistant;
+  if (overlayOpen) main.setAttribute("inert", "");
   else main.removeAttribute("inert");
 }
 
@@ -186,8 +196,10 @@ export function setDrawerOpen(open) {
   sidebar.classList.toggle("drawer-open", open);
   if (backdrop) {
     // The backdrop only exists where the drawer overlays content: a phone
-    // viewport or the assistant route. Desktop panel never needs it.
-    const overlayDrawer = modeAssistant || isMobileViewport();
+    // viewport in the panel shell. The assistant sidebar is fixed in flow
+    // (folded rail or expanded column), and desktop panel is static chrome,
+    // so neither ever dims or blocks the content behind.
+    const overlayDrawer = !modeAssistant && isMobileViewport();
     if (open && overlayDrawer) backdrop.removeAttribute("hidden");
     else backdrop.setAttribute("hidden", "");
   }
@@ -201,11 +213,11 @@ export function setDrawerOpen(open) {
   evacuateFocus();
   const opener = drawerOpener;
   drawerOpener = null;
-  // Fixed-safe restore: on the assistant route the opener is the pill
-  // (position:fixed), so a plain offset-parent gate would report it hidden
-  // and strand focus on <body>. The .drawer-open class and the background
-  // inert are already gone by this point (the sync above), so the pill is
-  // visible and focusable again.
+  // Fixed-safe restore: a fixed-position opener reports an offset-parent of
+  // null, so gating on it would treat the opener as hidden and strand focus
+  // on <body>. The .drawer-open class and any background inert are already
+  // gone by this point (the sync above), so the opener is visible and
+  // focusable again.
   if (isVisibleFocusTarget(opener)) {
     opener.focus();
   }
@@ -435,6 +447,10 @@ export function setSidebarSandboxes(sandboxes, activeId) {
       node.appendChild(dot);
       node.appendChild(name);
       item.appendChild(node);
+      // The route-specific action slot (the assistant route mounts the
+      // sandbox settings gear here, inside the row's box at the far right).
+      const action = el("span", "sidebar-sandbox-action");
+      item.appendChild(action);
       row = { item, node, dot, name, active: false };
       sidebarRows.set(id, row);
     }

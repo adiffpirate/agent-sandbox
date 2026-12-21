@@ -157,8 +157,11 @@ recognises it, says so, and asks for that one rebuild.
   Creating runs as a live job and lands on the sandbox's card.
 - **Open assistant** — on a running card and in the sandbox page header,
   one filled anchor; it opens the agent's own web UI inside Homebase, in
-  the same tab — no reload, no new tab. The sidebar and topbar step aside
-  while it is open; the `◆ Homebase` pill brings them back as a drawer.
+  the same tab — no reload, no new tab. The topbar steps aside while it is
+  open; the sidebar becomes a narrow fixed left-hand rail showing just the
+  home icon and the sandbox settings gear (inside the active sandbox row's
+  box at the far right). Hovering expands it into the same sidebar the
+  homepage shows, with the agent resizing beside it.
   No agent password prompt: the household session plus the daemon's
   server-side proxy authenticate OpenCode/Hermes for you, and the sandbox
   page's agent password card still reveals/changes the per-sandbox

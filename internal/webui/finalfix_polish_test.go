@@ -307,7 +307,8 @@ func TestFinalReviewM9PhoneTouchTargets(t *testing.T) {
 // TestFinalReviewM10DrawerClose pins the phone drawer's visible close
 // (final-review m10, shot 87-m02): the X button exists exactly once in the
 // drawer head, is wired to the same close transition, shows where the drawer
-// overlays content (phones + the assistant route), and hides on desktop and
+// overlays content (phones), and hides on desktop, in the assistant route
+// (its fixed left sidebar expands on hover, never an overlay drawer), and
 // for guests (a dead close on the guest strip is a fake affordance).
 func TestFinalReviewM10DrawerClose(t *testing.T) {
 	html := readWebFile(t, "index.html")
@@ -346,8 +347,8 @@ func TestFinalReviewM10DrawerClose(t *testing.T) {
 	if strings.Contains(m899, "\n  .sidebar-close {") {
 		t.Errorf("the 899px block shows the close with an unscoped selector — it must outrank the base hide via the .sidebar scope")
 	}
-	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar-close { display: inline-flex; }`) {
-		t.Errorf("the assistant route does not show the drawer close — the overlay drawer there has no Escape either (final-review m10)")
+	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar .sidebar-close { display: none; }`) {
+		t.Errorf("the assistant route still paints the overlay-drawer X — its fixed left sidebar expands on hover, never an overlay drawer (final-review m10)")
 	}
 	if !strings.Contains(css, `#app[data-authed="false"] .sidebar-close`) {
 		t.Errorf("the guest chrome does not hide the drawer close — a dead X on the guest strip is a fake affordance (final-review m10)")

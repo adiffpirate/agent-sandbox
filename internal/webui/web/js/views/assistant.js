@@ -3,8 +3,9 @@
    The same-tab destination behind every "Open assistant" anchor: the
    router hands this view (ctx, params) like any other, and the shell is
    already in autohide mode (data-shell="assistant": topbar/footer hidden,
-   the sidebar an overlay drawer, main a full-viewport stage). What lives
-   here:
+   the shared sidebar fixed on the left as a narrow rail that expands on
+   hover/focus into the exact homepage sidebar, main the remaining stage).
+   What lives here:
 
    - A full-bleed <iframe> of the agent's web UI at
      http://<location.hostname>:<agentWebPort>/ — the port comes from
@@ -20,16 +21,15 @@
      carries the shared Start door (interim MIN-1/D-4: the card names
      "Start it to open the assistant", so it offers it — the page header's
      handler shape, paired with the Back link).
-   - The floating dock (Task 5): the Homebase pill — the only door to
-     navigation while the topbar is hidden — plus, when this route's sandbox
-     resolves, the gear that opens the FULL sandbox settings panel over the
-     assistant. The pill toggles the shell's ONE drawer — shell.js owns the
-     state, the backdrop, focus, Escape, and the aria-expanded sync on every
-     [aria-controls="sidebar"] node (the pill included). The gear closes the
-     drawer and opens the panel owned by js/views/sandboxpanel.js (the
-     shared sandbox page renderer in embedded mode, inside an openOverlay
-     sheet); this view only opens it and closes it on teardown or when its
-     sandbox goes missing.
+   - The assistant rail (shell/CSS own the narrow left rail: the wordmark's
+     home icon and the active sandbox's row box, expanding on hover/focus
+     into the same full sidebar the homepage shows): when this route's
+     sandbox resolves, this view mounts the settings gear into the ACTIVE
+     sandbox row's far-right action slot, inside the row's box. The gear
+     opens the FULL sandbox settings panel over the assistant (the panel is
+     owned by js/views/sandboxpanel.js: the shared sandbox page renderer in
+     embedded mode, inside an openOverlay sheet). The panel is closed on
+     teardown or when its sandbox goes missing.
    - Reconciliation: the router's ctx.setState dispatches "asb:state" on
      every live-state refresh; this view re-resolves its sandbox and
      re-renders ONLY when the classification changed — a still-running
@@ -45,9 +45,9 @@
    Cleanup contract (plan decision 2): renderAssistant is SYNC and returns
    its cleanup directly; the router runs it before the next view. Cleanup
    is idempotent: it closes the settings panel (no focus restore — the
-   route is going away), removes the state listener, closes the drawer
-   (focus returns to the pill while it still exists), stops the frame
-   (about:blank, then the node), and removes the dock.
+   route is going away), removes the state listener, folds the sidebar
+   (focus returns to its toggle while it still exists), stops the frame
+   (about:blank, then the node), and clears the rail gear.
 
    XSS house rule: el()/textContent/attribute setters only — the sandbox
    name (a server string) enters the frame title through a property
@@ -58,7 +58,7 @@
 import { el, clear, svgIcon, toast } from "/js/ui.js";
 import { getState, startJob, jobEventSource, ApiError } from "/js/api.js";
 import { openSandboxSettingsPanel } from "/js/views/sandboxpanel.js";
-import { closeDrawer, toggleDrawer } from "/js/shell.js";
+import { closeDrawer } from "/js/shell.js";
 
 /* The exact iframe sandbox token list (plan §1.8): the agent UI may run
    scripts and forms within its own origin and open downloads, popups, and
@@ -92,9 +92,7 @@ export function renderAssistant(ctx, params) {
   let kind = null; // the last rendered classification (reconcile compares)
   let frame = null; // the framed agent node (null in state-card mode)
   let veil = null; // its loading veil (null once loaded or not framed)
-  let dock = null; // the floating dock (pill + conditional gear)
-  let pill = null; // the floating Homebase button (always present in the dock)
-  let gear = null; // the settings gear (null when the sandbox is missing)
+  let gear = null; // the settings gear mounted in the active sandbox row (or null)
   let panel = null; // the open sandbox settings panel handle (or null)
   let onLoad = null; // the frame's load listener (removed on teardown)
   const sources = []; // live job streams the Start door follows (interim MIN-1)
@@ -319,30 +317,27 @@ export function renderAssistant(ctx, params) {
     return stage;
   }
 
-  /* The floating Homebase pill — rendered in BOTH modes (the topbar is
-     hidden, so even the state cards need this door to navigation), inside
-     the dock. aria-expanded is shell.js's to sync (it walks every
-     [aria-controls="sidebar"] node); this view only toggles. */
-  function renderPill() {
-    pill = el("button", "homebase-pill");
-    pill.id = "homebase-pill";
-    pill.type = "button";
-    pill.setAttribute("aria-controls", "sidebar");
-    pill.setAttribute("aria-expanded", "false");
-    pill.setAttribute("aria-label", "Open Homebase menu");
-    const mark = el("span", "wordmark-mark", "◆");
-    mark.setAttribute("aria-hidden", "true");
-    pill.appendChild(mark);
-    pill.appendChild(document.createTextNode("Homebase"));
-    pill.addEventListener("click", () => toggleDrawer());
-    dock.appendChild(pill);
-  }
-
-  /* The settings gear (Task 5): opens the FULL sandbox settings panel over
-     the assistant route (js/views/sandboxpanel.js owns the dialog; the
-     panel syncs this gear's aria-expanded). Rendered ONLY when this
-     route's sandbox resolves — a missing sandbox has no settings to open. */
+  /* The settings gear: opens the FULL sandbox settings panel over the
+     assistant route (js/views/sandboxpanel.js owns the dialog; the panel
+     syncs this gear's aria-expanded). Mounted inside the ACTIVE sandbox
+     row's box at the far right — the same row box the homepage sidebar
+     shows when a sandbox route is active. Rendered ONLY when this route's
+     sandbox resolves and its row exists; a missing sandbox has no settings
+     to open, and the folded rail carries just the home icon. */
   function renderGear() {
+    if (gear) {
+      gear.remove();
+      gear = null;
+    }
+    if (!resolveSandbox()) return;
+    // shell.js feeds the sidebar list before mounting the view, so the
+    // route's active row (and its action slot) is present here. In the
+    // folded rail CSS shows this gear as the second icon; on hover/focus
+    // expansion it sits inside the active row box aligned far right.
+    const host = document.querySelector(
+      "#sidebar-sandboxes .sidebar-sandbox-item.is-active .sidebar-sandbox-action"
+    );
+    if (!host) return;
     gear = el("button", "homebase-gear");
     gear.id = "sandbox-settings-button";
     gear.type = "button";
@@ -353,7 +348,7 @@ export function renderAssistant(ctx, params) {
     // The hover tooltip makes the gear's purpose unmistakable for pointer
     // users too; aria-label remains the accessible name (Task 12).
     gear.title = "Sandbox settings";
-    // The dock re-renders on live-state changes while the panel can stay
+    // The rail re-renders on live-state changes while the panel can stay
     // open (a panel verb stopped/restarted the sandbox — Review Focus #3):
     // a rebuilt gear must announce the panel that is already open, or the
     // honest aria-expanded contract would silently drift until the next
@@ -361,25 +356,14 @@ export function renderAssistant(ctx, params) {
     if (panel && panel.isOpen()) gear.setAttribute("aria-expanded", "true");
     gear.appendChild(svgIcon("gear"));
     gear.addEventListener("click", () => {
-      // One overlay at a time: the drawer never rides the panel. The opener
-      // is the fallback focus target — the panel resolves the CURRENT gear
-      // at close (the dock re-renders on live state).
+      // One overlay at a time: any phone drawer folds first, then the panel
+      // opens. The opener is the fallback focus target — the panel resolves
+      // the CURRENT gear at close (the sidebar row/gear re-renders on live
+      // state).
       closeDrawer();
       panel = openSandboxSettingsPanel(ctx, params.id, { opener: gear });
     });
-    dock.appendChild(gear);
-  }
-
-  /* The floating dock: the pill plus the conditional gear, rendered in
-     BOTH modes and appended BEFORE the stage in renderAll (the iframe
-     Tab-trap ordering, pinned in a11y_polish_test.go). */
-  function renderDock() {
-    dock = el("div", "assistant-dock");
-    renderPill();
-    if (resolveSandbox()) {
-      renderGear();
-    }
-    view.appendChild(dock);
+    host.appendChild(gear);
   }
 
   function renderAll() {
@@ -391,13 +375,10 @@ export function renderAssistant(ctx, params) {
     for (const es of sources) es.close();
     sources.length = 0;
     kind = currentKind();
-    // Tab order follows DOM order, and the dock must precede the frame:
-    // a focused iframe traps Tab inside its own document, so anything
-    // appended after the frame stage would be keyboard-stranded behind
-    // it. The dock keeps its floating position via z-index (46), so the
-    // DOM order costs nothing visually; the state cards and cleanup are
-    // unchanged.
-    renderDock(); // always present in assistant mode
+    // The sidebar (with the gear in the active sandbox row) sits before
+    // .app-main in DOM order, so its controls precede the frame stage — a
+    // focused iframe traps Tab inside its own document.
+    renderGear();
     if (kind === "frame") {
       view.appendChild(frameStage(resolveSandbox()));
     } else {
@@ -410,8 +391,8 @@ export function renderAssistant(ctx, params) {
      re-render ONLY when the classification changed — a still-running
      frame is never reloaded on a mere re-render. If the sandbox
      disappears or stops, the matching card replaces the frame. An open
-     settings panel is left alone by classification changes (the dock and
-     stage re-render behind it); it closes ONLY when its sandbox becomes
+     settings panel is left alone by classification changes (the rail gear
+     and stage re-render behind it); it closes ONLY when its sandbox becomes
      MISSING — and then BEFORE renderAll, with no focus restore, because
      the gear it would return focus to is about to be replaced. */
   function reconcile() {
@@ -428,26 +409,23 @@ export function renderAssistant(ctx, params) {
     if (!alive) return; // idempotent by contract
     alive = false;
     window.removeEventListener("asb:state", reconcile);
-    // Close the settings panel FIRST, before the dock it lives in goes:
+    // Close the settings panel FIRST, before the gear it lives in goes:
     // its close runs the page cleanup exactly once, drops #app inert, and
     // suppresses the focus restore (the route is going away anyway).
     if (panel) {
       panel.close(false);
       panel = null;
     }
-    // Close the drawer while the pill it returns focus to still exists
-    // (shell.js moves focus back to the opener on close).
+    // Close any phone drawer while its opener still exists.
     closeDrawer();
     stopFrame();
     // The Start door's job followers die with the route (cleanup contract).
     for (const es of sources) es.close();
     sources.length = 0;
-    if (dock) {
-      dock.remove();
-      dock = null;
+    if (gear) {
+      gear.remove();
+      gear = null;
     }
-    pill = null;
-    gear = null;
     frame = null;
     veil = null;
     onLoad = null;

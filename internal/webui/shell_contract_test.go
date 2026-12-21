@@ -50,21 +50,26 @@ func TestShellBrandAndNavigation(t *testing.T) {
 	for _, want := range []string{
 		"<title>Homebase</title>",
 		`class="wordmark"`,
-		"◆",                     // the inline brand mark (no external asset)
-		`>Homebase</a>`,         // wordmark text, accessible brand name
-		`aria-label="Primary"`,  // the sidebar nav is labelled
-		`>Sandboxes</a>`,        // nav destination 1
-		`>System Settings</a>`,  // nav destination 2
-		`>New sandbox</button>`, // the one primary action
-		`aria-live="polite"`,    // the status digest announces honestly
+		`class="icon wordmark-home"`,                  // home icon replaces the old diamond (inline, no external asset)
+		`<use href="#icon-home"></use>`,               // the home glyph symbol
+		`<span class="wordmark-text">Homebase</span>`, // visible brand name
+		`aria-label="Homebase"`,                       // accessible brand name stays Homebase
+		`aria-label="Primary"`,                        // the sidebar nav is labelled
+		`>Sandboxes</a>`,                              // nav destination 1
+		`>System Settings</a>`,                        // nav destination 2
+		`>New sandbox</button>`,                       // the one primary action
+		`aria-live="polite"`,                          // the status digest announces honestly
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index.html lost shell copy %q", want)
 		}
 	}
+	if strings.Contains(html, "◆") || strings.Contains(html, "wordmark-mark") {
+		t.Errorf("index.html still carries the old ◆ diamond mark — the wordmark now uses the home icon")
+	}
 	// The wordmark must be the home link.
-	if !regexp.MustCompile(`<a class="wordmark" href="#/">`).MatchString(html) {
-		t.Errorf(`index.html: the wordmark is not <a class="wordmark" href="#/">`)
+	if !regexp.MustCompile(`<a class="wordmark" href="#/" aria-label="Homebase">`).MatchString(html) {
+		t.Errorf(`index.html: the wordmark is not <a class="wordmark" href="#/" aria-label="Homebase">`)
 	}
 	// Nav links keep their hash destinations.
 	if !strings.Contains(html, `href="#/"`) || !strings.Contains(html, `href="#/server"`) {
@@ -310,9 +315,21 @@ func TestSidebarSandboxListCSS(t *testing.T) {
 			t.Errorf(".sidebar-sandbox-link is missing %q — rows mirror .nav-link on the graphite ramp", want)
 		}
 	}
-	active := cssBlock(t, css, ".sidebar-sandbox-link.is-active {")
+	active := cssBlock(t, css, ".sidebar-sandbox-item.is-active {")
 	if !strings.Contains(active, "box-shadow: inset 2px 0 0 var(--accent-bright)") {
-		t.Errorf(".sidebar-sandbox-link.is-active lost the inset indicator — the current sandbox row must read like .nav-link.is-active")
+		t.Errorf(".sidebar-sandbox-item.is-active lost the inset indicator — the active sandbox row box (name + gear action) must read like .nav-link.is-active")
+	}
+	item := cssBlock(t, css, ".sidebar-sandbox-item {")
+	for _, want := range []string{"display: flex", "align-items: center"} {
+		if !strings.Contains(item, want) {
+			t.Errorf(".sidebar-sandbox-item is missing %q — the row box must hold the sandbox link and the far-right gear action", want)
+		}
+	}
+	action := cssBlock(t, css, ".sidebar-sandbox-action {")
+	for _, want := range []string{"flex: none", "padding-right"} {
+		if !strings.Contains(action, want) {
+			t.Errorf(".sidebar-sandbox-action is missing %q — the active row's gear action sits inside the row box at the far right", want)
+		}
 	}
 	name := cssBlock(t, css, ".sidebar-sandbox-name {")
 	for _, want := range []string{
@@ -327,7 +344,9 @@ func TestSidebarSandboxListCSS(t *testing.T) {
 	}
 	for blockName, block := range map[string]string{
 		".sidebar-sandbox-link":           link,
-		".sidebar-sandbox-link.is-active": active,
+		".sidebar-sandbox-item":           item,
+		".sidebar-sandbox-item.is-active": active,
+		".sidebar-sandbox-action":         action,
 		".sidebar-sandbox-name":           name,
 	} {
 		if strings.Contains(block, "#") {

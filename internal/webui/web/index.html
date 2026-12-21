@@ -80,29 +80,42 @@ try {
   <symbol id="icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M18 6 6 18M6 6l12 12"/>
   </symbol>
+  <symbol id="icon-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/>
+  </symbol>
 </svg>
 
 <!-- Homebase shell (Task 3.1, plan §1.8). ONE sidebar — on desktop it is
-     fixed chrome; on phones (max-width 899px) and in the assistant route it
-     becomes the same DOM sliding in as an off-canvas drawer behind
-     #home-drawer-backdrop. The topbar carries the mobile menu button, the
-     contextual title, the command-palette trigger, and the one primary
-     "New sandbox" action. data-shell flips to "assistant" and data-authed
-     to "false" for guests via js/shell.js; the CSS keys off both, so a
-     signed-out visitor never sees an authenticated affordance flash. -->
+     fixed chrome; on phones (max-width 899px) it becomes the same DOM sliding
+     in as an off-canvas drawer behind #home-drawer-backdrop; in the assistant
+     route the same DOM is fixed on the left as a narrow rail (home icon +
+     the active sandbox's gear) that expands on hover/focus into the exact
+     homepage sidebar, pushing the framed agent beside it. The topbar carries
+     the mobile menu button, the contextual title, the command-palette
+     trigger, and the one primary "New sandbox" action. data-shell flips to
+     "assistant" and data-authed to "false" for guests via js/shell.js; the
+     CSS keys off both, so a signed-out visitor never sees an authenticated
+     affordance flash. -->
 <div id="app" class="app-shell" data-shell="panel" data-authed="false">
 
   <aside id="sidebar" class="sidebar" aria-label="Homebase">
     <!-- The drawer head (final-review m10): the wordmark plus the drawer's
          VISIBLE close — a touch device has no Escape, and the dim strip
          outside the sheet was the only way out on a phone. The button hides
-         on desktop (the sidebar is static chrome there) and for guests (the
-         drawer refuses them); phones and the assistant route show it. The
-         backdrop stays the second way out. -->
+         on desktop (the sidebar is static chrome there), in the assistant
+         route (its fixed left rail expands on hover/focus, never an overlay
+         drawer), and for guests (the drawer refuses them); phones in the
+         panel shell show it. The backdrop stays the second way out. -->
     <div class="sidebar-head">
-      <!-- The wordmark is home; the ◆ mark is inline (no external asset) and
-           aria-hidden, so the link's accessible name stays "Homebase". -->
-      <a class="wordmark" href="#/"><span class="wordmark-mark" aria-hidden="true">◆</span>Homebase</a>
+      <!-- The wordmark is home; the inline home glyph replaces the old
+           diamond (no external asset) and is aria-hidden, while aria-label +
+           the text span keep the accessible name "Homebase". Folded on the
+           assistant route the icon is the rail's Home door; expanded it is
+           the exact same wordmark the homepage sidebar shows. -->
+      <a class="wordmark" href="#/" aria-label="Homebase">
+        <svg class="icon wordmark-home" aria-hidden="true"><use href="#icon-home"></use></svg>
+        <span class="wordmark-text">Homebase</span>
+      </a>
       <button id="sidebar-close" class="icon-btn sidebar-close" type="button" aria-label="Close navigation">
         <svg class="icon"><use href="#icon-x"></use></svg>
       </button>
@@ -138,7 +151,8 @@ try {
   <div class="app-main">
     <header id="topbar" class="topbar">
       <!-- Mobile drawer entry: hidden on desktop, the only door to the
-           sidebar below 900px (and the assistant route's pill is the other). -->
+           panel-shell sidebar below 900px (the assistant route uses its
+           fixed left rail that expands on hover/focus). -->
       <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Open navigation">
         <svg class="icon"><use href="#icon-menu"></use></svg>
       </button>
@@ -163,9 +177,10 @@ try {
     <footer class="footer-note">This page speaks plain HTTP on your local network — HTTPS and remote access are not offered.</footer>
   </div>
 
-  <!-- Drawer backdrop: covers the content (and, in the assistant route, the
-       iframe) while the drawer is open, so a click can never reach what is
-       behind. Hidden attribute is the source of truth; shell.js toggles it. -->
+  <!-- Drawer backdrop: covers the content while the phone panel drawer is
+       open, so a click can never reach what is behind. Hidden attribute is
+       the source of truth; shell.js toggles it. The assistant route's right
+       sidebar is in flow and never uses this backdrop. -->
   <button id="home-drawer-backdrop" class="drawer-backdrop" type="button" aria-label="Close navigation" tabindex="-1" hidden></button>
 </div>
 

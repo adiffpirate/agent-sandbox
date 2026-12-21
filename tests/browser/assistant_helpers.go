@@ -746,11 +746,12 @@ func (b *browserTab) waitExpr(expr, what string, timeout time.Duration) {
 	}
 }
 
-// focusClickPillExpr focuses the Homebase pill and then clicks it. The
-// programmatic .click() does NOT move focus, and shell.js captures
-// document.activeElement as the drawer's opener — so the "Escape returns
-// focus to the pill" pin requires the pill to be genuinely focused first.
-const focusClickPillExpr = `(function(){var p=document.getElementById('homebase-pill');if(!p)return 'NOPILL';p.focus();p.click();return 'OK';})()`
+// assistantRailStateExpr reports the assistant route's shared LEFT sidebar
+// state in one '|' string: data-shell, sidebar placement/geometry, wordmark
+// home icon vs text, nav/active row/gear visibility, gear-in-active-row-box
+// alignment, footer, backdrop, main inert, iframe left/width, and the
+// absence of the old dock/pill/quick-rail/arrow.
+const assistantRailStateExpr = `(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var main=document.querySelector('.app-main');var bd=document.getElementById('home-drawer-backdrop');var wordmark=sb?sb.querySelector('.wordmark'):null;var text=sb?sb.querySelector('.wordmark-text'):null;var homeIcon=sb?sb.querySelector('.wordmark-home'):null;var navLink=sb?sb.querySelector('#sidebar-nav .nav-link'):null;var footer=sb?sb.querySelector('.sidebar-footer'):null;var frame=document.getElementById('assistant-frame');var item=sb?sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active'):null;var link=item?item.querySelector('.sidebar-sandbox-link'):null;var gear=document.getElementById('sandbox-settings-button');if(!app||!sb||!wordmark||!text||!homeIcon||!navLink||!footer)return 'MISSING';function vis(el){if(!el)return 'missing';var s=getComputedStyle(el);return (s.display!=='none'&&s.visibility!=='hidden'&&s.visibility!=='collapse'&&el.getClientRects().length>0)?'visible':'hidden';}var sr=getComputedStyle(sb);var r=sb.getBoundingClientRect();var fr=frame?frame.getBoundingClientRect():null;var clean=(document.getElementById('homebase-pill')===null&&document.querySelector('.assistant-dock')===null&&document.getElementById('assistant-sidebar-toggle')===null&&document.querySelector('.sidebar-quick')===null)?'clean':'leftover';var aligned='no-gear';if(gear){if(vis(gear)!=='visible'){aligned='gear-hidden';}else if(item&&item.contains(gear)){var ir=item.getBoundingClientRect();var gr=gear.getBoundingClientRect();aligned=(gr.right<=ir.right+1&&gr.right>=ir.right-10)?'gear-far-right':'gear-misaligned';}else{aligned='gear-outside';}}return [app.getAttribute('data-shell')||'',sr.position,sr.visibility,String(Math.round(r.left)),String(Math.round(r.width)),vis(wordmark),getComputedStyle(text).display==='none'?'text-hidden':'text-shown',vis(homeIcon),vis(navLink)==='visible'?'nav-shown':'nav-hidden',item&&item.classList.contains('is-active')?'row-active':'no-active',link?vis(link):'no-link',footer?getComputedStyle(footer).display:'nofooter',gear?(item&&item.contains(gear)?'gear-in-row':'gear-outside'):'no-gear',vis(gear),aligned,bd?(bd.hasAttribute('hidden')?'bd-hidden':'bd-visible'):'no-bd',String(main.hasAttribute('inert')),String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),fr?String(Math.round(fr.left)):'noframe',fr?String(Math.round(fr.width)):'nowidth',clean].join('|');})()`
 
 // escapeKeyExpr dispatches the Escape the shell's document-level keydown
 // listener consumes (the same synthetic-dispatch shape the existing drawer

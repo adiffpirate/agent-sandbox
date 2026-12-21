@@ -18,14 +18,14 @@
    SHELL LAYOUT (Task 3.1): one fixed sidebar (left, ~260px) + offset main
    column on desktop; below 900px the same sidebar becomes an off-canvas
    drawer behind #home-drawer-backdrop (never a second DOM); the assistant
-   route (data-shell="assistant", Task 3.2) hides topbar/footer and turns
-   the view into a full-viewport iframe stage with the sidebar as an overlay
-   drawer above the frame. Z-order: assistant frame (1) < loading veil (2) <
-   drawer backdrop (45) < floating dock (46) < drawer sidebar (50) < create/
-   settings overlay (60) < modal backdrop (65) < command palette (70); the
-   dock stays clickable only while the drawer is closed. Guest mode
-   (data-authed="false") collapses the chrome to the wordmark + theme toggle
-   strip.
+   route (data-shell="assistant", Task 3.2) hides topbar/footer and fixes
+   the SAME sidebar on the left as a narrow rail (home icon + active sandbox
+   gear): hover/focus expands it in flow to the EXACT homepage sidebar and
+   the stage shrinks beside it — never an overlay, no toggle arrow. Z-order:
+   assistant frame (1) < loading veil (2) < drawer backdrop (45) < sidebar
+   (50) < create/settings overlay (60) < modal backdrop (65) < command
+   palette (70). Guest mode (data-authed="false") collapses the chrome to
+   the wordmark + theme toggle strip.
 
    Depth/radius: restrained shadows (cards whisper, elevated overlays only
    use the large shadow), radius scale (cards 16px, buttons 10px, pills
@@ -258,14 +258,13 @@ a { color: inherit; }
   border-radius: 4px;
 }
 
-/* Graphite surfaces (the sidebar — dark in every theme — and the floating
-   dock's pill + gear) wear the bright cobalt ring instead: the light ramp's
-   --focus-ring measures only 2.62:1 on graphite, under the 3:1 non-text
-   minimum, while --accent-bright is tuned for these surfaces (6.83:1 and
-   7.02:1 on the light/dark graphite). Same ring geometry, recolored where
-   the surface demands it — the base ring is never removed. */
+/* Graphite surfaces (the sidebar — dark in every theme — and its in-row
+   sandbox settings gear) wear the bright cobalt ring instead: the light
+   ramp's --focus-ring measures only 2.62:1 on graphite, under the 3:1
+   non-text minimum, while --accent-bright is tuned for these surfaces
+   (6.83:1 and 7.02:1 on the light/dark graphite). Same ring geometry,
+   recolored where the surface demands it — the base ring is never removed. */
 .sidebar :focus-visible,
-.homebase-pill:focus-visible,
 .homebase-gear:focus-visible { outline-color: var(--accent-bright); }
 
 .sprite { display: none; }
@@ -304,8 +303,10 @@ a { color: inherit; }
   z-index: 50;
 }
 
-/* Brand: the ◆ mark is inline (aria-hidden in the markup), so the link's
-   accessible name is the word "Homebase" alone. */
+/* Brand: the inline home glyph replaces the old diamond mark (aria-hidden
+   in the markup; aria-label + the text span keep the accessible name
+   "Homebase"). In the folded assistant rail the same link shows just the
+   home icon. */
 .wordmark {
   display: inline-flex; align-items: center; gap: 9px;
   font-weight: 800; font-size: 17px; letter-spacing: -0.02em;
@@ -315,21 +316,44 @@ a { color: inherit; }
   transition: background-color var(--dur) var(--ease);
 }
 .wordmark:hover { background: rgba(255, 255, 255, 0.06); }
-.wordmark-mark { color: var(--accent-bright); font-size: 14px; line-height: 1; }
+.wordmark-home { width: 18px; height: 18px; color: var(--accent-bright); flex: none; }
 
 /* Drawer head (final-review m10): the wordmark + the drawer's visible close.
    The X is the touch device's Escape — the sidebar is static chrome on
-   desktop (no close needed there) and guests never get the drawer, so the
-   button hides in both; the 899px phone block and the assistant route show
-   it (the backdrop stays the second way out). Graphite chrome: it rides the
-   sidebar's own ink set like the theme toggle. The hide/show rules are
-   SCOPED to .sidebar (.sidebar .sidebar-close, specificity 0-2-0) so they
+   desktop (no close needed there), the assistant route's fixed left rail
+   expands on hover/focus (never an overlay drawer), and guests never get
+   the drawer, so the button hides in all three; the 899px phone panel block
+   shows it (the backdrop stays the second way out). Graphite chrome: it
+   rides the sidebar's own ink set like the theme toggle. The hide/show rules
+   are SCOPED to .sidebar (.sidebar .sidebar-close, specificity 0-2-0) so they
    outrank the later bare .icon-btn { display: inline-flex } rule — an
    unscoped hide lost to it and painted the X on the desktop chrome. */
 .sidebar-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
 .sidebar .sidebar-close { display: none; flex: none; }
+
+/* The sandbox settings gear: mounted by assistant.js inside the ACTIVE
+   sandbox row's action slot — inside the row's box, aligned to the far
+   right beside the sandbox name. Folded into the assistant rail it becomes
+   the second icon under the home glyph (the folded rules in the assistant
+   section below). A quiet graphite icon button matching the sidebar rows. */
+.homebase-gear {
+  flex: none;
+  width: 30px; height: 30px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0;
+  color: var(--sidebar-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease),
+              color var(--dur) var(--ease);
+}
+.homebase-gear:hover { color: var(--sidebar-ink); background: rgba(255, 255, 255, 0.05); border-color: var(--sidebar-line); }
+.homebase-gear:active { background: var(--sidebar-line); }
+.homebase-gear .icon { width: 18px; height: 18px; }
 
 /* Primary nav as quiet pills; the active one carries the ink, the weight,
    a soft cobalt tint, and a left indicator — the current page, marked. */
@@ -362,23 +386,38 @@ a { color: inherit; }
   gap: 2px;
 }
 .sidebar-sandboxes[hidden] { display: none; }
-.sidebar-sandbox-item { min-width: 0; }
+.sidebar-sandbox-item {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-btn);
+  transition: background-color var(--dur) var(--ease);
+}
+.sidebar-sandbox-item:hover { background: rgba(255, 255, 255, 0.05); }
+.sidebar-sandbox-item.is-active {
+  background: rgba(124, 155, 255, 0.14);
+  box-shadow: inset 2px 0 0 var(--accent-bright);
+}
 .sidebar-sandbox-link {
   display: flex; align-items: center; gap: 9px;
+  flex: 1 1 auto;
   padding: 9px 12px;
   border-radius: var(--radius-btn);
   font-size: 13px; font-weight: 500;
   color: var(--sidebar-muted); text-decoration: none;
   min-width: 0;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: color var(--dur) var(--ease);
 }
-.sidebar-sandbox-link:hover { color: var(--sidebar-ink); background: rgba(255, 255, 255, 0.05); }
-.sidebar-sandbox-link.is-active {
-  color: var(--sidebar-ink); font-weight: 600;
-  background: rgba(124, 155, 255, 0.14);
-  box-shadow: inset 2px 0 0 var(--accent-bright);
-}
+.sidebar-sandbox-link:hover { color: var(--sidebar-ink); }
+.sidebar-sandbox-link.is-active { color: var(--sidebar-ink); font-weight: 600; }
 .sidebar-sandbox-link .status-dot { flex: none; }
+.sidebar-sandbox-action {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding-right: 6px;
+}
+.sidebar-sandbox-action:empty { display: none; }
 .sidebar-sandbox-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -455,14 +494,15 @@ a { color: inherit; }
 
 main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20px 24px; }
 /* The footer honesty line (spec §Auth): muted, small, below the view —
-   never an accent color. Hidden in the assistant route (full-viewport
-   iframe stage). */
+   never an accent color. Hidden in the assistant route (full-stage
+   iframe beside the fixed left sidebar). */
 .footer-note { font-size: 12px; color: var(--muted); text-align: center; padding: 16px 20px 12px; }
 
 /* ------------------------------ drawer backdrop --------------------------- */
-/* Covers the content (and, in the assistant route, the iframe) while the
-   drawer is open, so a click can never reach what is behind. The hidden
-   attribute is the source of truth (shell.js toggles it). */
+/* Covers the content while the phone panel drawer is open, so a click can
+   never reach what is behind. The assistant route's fixed left sidebar is
+   in flow and never shows this backdrop. The hidden attribute is the source
+   of truth (shell.js toggles it). */
 .drawer-backdrop {
   position: fixed; inset: 0; z-index: 45;
   background: rgba(8, 10, 14, 0.55);
@@ -476,101 +516,80 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 
 /* ------------------------- assistant route hooks (3.2) ------------------- */
 /* data-shell="assistant" (set by shell.js for #/s/<id>/assistant): topbar
-   and footer out, the view becomes a full-viewport stage, the sidebar hides
-   as an overlay drawer (opened by the Homebase pill) above the frame.
-   Z-order checklist: assistant frame (1) < loading veil (2) < drawer
-   backdrop (45, covers the iframe so clicks cannot reach the agent) <
-   floating dock (46, clickable only while the drawer is closed — hidden
-   while the open drawer covers it) < drawer sidebar (50) < overlay (60) <
-   modal backdrop (65) < palette (70). */
+   and footer out; the shared sidebar is fixed on the LEFT as a narrow
+   rail (56px: the wordmark's home icon + the active sandbox row's gear),
+   and the stage fills the remaining width beside it. Hover or keyboard
+   focus expands the sidebar in flow to the EXACT homepage sidebar width/
+   layout (no arrow, no floating dock); app-main reserves the matching
+   width, so the framed agent shrinks beside it instead of being covered.
+   The expanded state is purely :hover / :focus-visible — the base sidebar
+   rules apply untouched then, so homepage and expanded-sandbox sidebars
+   are the same UI. Z-order checklist: assistant frame (1) < loading veil
+   (2) < drawer backdrop (45, phone panel drawer only — the assistant
+   sidebar never dims the stage) < sidebar (50) < overlay (60) < modal
+   backdrop (65) < palette (70). */
+.app-shell[data-shell="assistant"] {
+  --assistant-rail-w: 56px;
+}
 .app-shell[data-shell="assistant"] .topbar { display: none; }
 .app-shell[data-shell="assistant"] .footer-note { display: none; }
-.app-shell[data-shell="assistant"] .app-main { margin-left: 0; }
+.app-shell[data-shell="assistant"] .app-main {
+  margin-left: var(--assistant-rail-w);
+  transition: margin-left var(--dur-slow) var(--ease);
+}
+.app-shell[data-shell="assistant"]:has(.sidebar:hover) .app-main,
+.app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {
+  margin-left: var(--sidebar-w);
+}
 .app-shell[data-shell="assistant"] main {
   position: relative;
   max-width: none;
   padding: 0;
   height: 100vh;
   height: 100dvh;
-  overflow: hidden; /* the stage fills the viewport; the assistant UI owns its own scrolling */
+  overflow: hidden; /* the stage fills the space beside the sidebar; the assistant UI owns its own scrolling */
 }
 .app-shell[data-shell="assistant"] .sidebar {
-  transform: translateX(-100%);
-  visibility: hidden;
-  box-shadow: var(--shadow-lg);
-  transition: transform var(--dur-slow) var(--ease), visibility var(--dur-slow);
-}
-.app-shell[data-shell="assistant"] .sidebar-close { display: inline-flex; }
-.app-shell[data-shell="assistant"].drawer-open .sidebar {
-  transform: translateX(0);
+  left: 0;
+  right: auto;
+  width: var(--assistant-rail-w);
+  padding: 12px 5px;
+  border-right: 1px solid var(--sidebar-line);
+  border-left: 0;
+  transform: none;
   visibility: visible;
+  box-shadow: none;
+  overflow-x: hidden;
+  transition: width var(--dur-slow) var(--ease), padding var(--dur-slow) var(--ease);
 }
-
-/* The floating dock (Task 5, rendered by assistant.js): the Homebase pill
-   plus, when the route's sandbox resolves, the gear that opens the sandbox
-   settings panel. The dock owns the fixed position, the safe-area insets,
-   and the z-index (46 — above the drawer backdrop 45, below the sidebar
-   50); the chips inside are plain flex items. The dock hides while the
-   drawer is open (the rule below). */
-.assistant-dock {
-  position: fixed;
-  top: calc(12px + env(safe-area-inset-top, 0px));
-  left: calc(12px + env(safe-area-inset-left, 0px));
-  z-index: 46;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.app-shell[data-shell="assistant"] .sidebar:hover,
+.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
+  width: var(--sidebar-w);
+  padding: 16px 14px 14px;
 }
+.app-shell[data-shell="assistant"] .sidebar .sidebar-close { display: none; }
 
-/* The floating Homebase pill (rendered by assistant.js in Task 3.2): a
-   graphite chip inside the dock. Its base lives here so 3.2 only renders
-   the button. */
-.homebase-pill {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 8px 14px;
-  min-height: 38px; /* aligned with the gear chip (Task 12) */
-  font: inherit; font-size: 13px; font-weight: 600;
-  color: var(--sidebar-ink);
-  background: var(--sidebar-bg);
-  border: 1px solid var(--sidebar-line);
-  border-radius: var(--radius-pill);
-  box-shadow: var(--shadow-md);
-  cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
-  /* Phone safety (Task 3.5; gear-aware in Task 5): the pill can never
-     overflow the viewport — the max-width reserves the safe-area insets
-     AND the gear's 44px target plus the dock gap, and the label clips
-     instead of pushing the chip sideways (the word is short; this is a
-     guard for long accessible names and large font scaling). */
-  max-width: calc(100vw - 24px - 44px - 8px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
-  overflow: hidden;
-  white-space: nowrap;
+/* Folded rail (not hovered / not focused): show ONLY the wordmark's home
+   icon. The full navigation (including the active sandbox row's gear) is
+   hidden until hover/focus expands the sidebar — expanded uses the untouched
+   base sidebar styles, so it is literally the homepage sidebar. */
+.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .sidebar-head {
+  justify-content: center;
 }
-.homebase-pill:hover { border-color: var(--accent-bright); }
-/* Press feedback on the graphite chips: the dock's own answer to a click
-   (Task 12; collapses with every other motion under reduced-motion). */
-.homebase-pill:active { background: var(--sidebar-line); }
-.homebase-pill .wordmark-mark { font-size: 13px; }
-
-/* The settings gear (Task 5): a circular graphite chip mirroring the
-   pill's tokens, flex:none so the dock gap math stays exact (the pill's
-   max-width reserves this width). 38px on desktop; the 44px phone touch
-   target rides the 640px block below (the existing icon-btn pattern). */
-.homebase-gear {
-  flex: none;
-  width: 38px; height: 38px;
-  display: inline-flex; align-items: center; justify-content: center;
+.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark {
+  width: 40px; height: 40px;
   padding: 0;
-  color: var(--sidebar-ink);
-  background: var(--sidebar-bg);
-  border: 1px solid var(--sidebar-line);
-  border-radius: 50%;
-  box-shadow: var(--shadow-md);
-  cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+  justify-content: center;
+  gap: 0;
 }
-.homebase-gear:hover { border-color: var(--accent-bright); }
-.homebase-gear:active { background: var(--sidebar-line); }
+.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark-text {
+  display: none;
+}
+.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) #sidebar-nav,
+.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .sidebar-footer {
+  display: none;
+}
+
 /* The assistant iframe fills the stage; the frame itself is styled by the
    agent UI, never by us (no DOM crossing — air-gap rule). */
 .assistant-frame {
@@ -680,14 +699,6 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   gap: 10px;
   flex-wrap: wrap;
 }
-/* While the drawer is open it covers the dock anyway (sidebar 50 > dock
-   46) — hide it so nothing peeks out from under the drawer edge and no
-   tap can reach it through the backdrop. */
-.app-shell[data-shell="assistant"].drawer-open .assistant-dock {
-  visibility: hidden;
-  pointer-events: none;
-}
-
 /* ------------------------------- guest chrome ---------------------------- */
 /* data-authed="false" (sign-in / first-run / 401 / unreachable): the ONLY
    chrome is the brand + theme toggle — a compact graphite strip. Nav,
@@ -1879,8 +1890,9 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 
 /* ------------------------------ responsive -------------------------------- */
 /* Phone is in scope (spec): the panel is used on the LAN from a phone.
-   Below 900px the sidebar leaves the layout: it slides in as an off-canvas
-   drawer behind the topbar menu button, the command trigger collapses to
+   Below 900px the panel-shell sidebar leaves the layout: it slides in as an
+   off-canvas drawer behind the topbar menu button (the assistant route keeps
+   its fixed left rail and expands in flow), the command trigger collapses to
    its icon (the label stays in the DOM and on the accessible name, and
    only the TRIGGER's kbd chip hides — the palette's Esc chip stays
    visible), and the main column takes the full width. Below 640px the grids go
@@ -2012,12 +2024,12 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .field-row { flex-direction: column; gap: 0; }
   .field-row .field { flex: none; }
   .panel-setup input[type="text"], .panel-setup input[type="password"] { padding: 10px 12px; min-height: 44px; }
-  /* The dock's gear reaches the 44px touch target on phones (the pill's
-     max-width already reserves this width). */
+  /* The in-row gear and the folded rail's home icon reach the 44px touch
+     target on phones. */
   .homebase-gear { width: 44px; height: 44px; }
-  /* The pill matches the gear's 44px touch target so the dock reads as
-     one aligned bar on phones (Task 12). */
-  .homebase-pill { min-height: 44px; }
+  .app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) .wordmark {
+    width: 44px; height: 44px;
+  }
   .nav-link { padding: 8px 10px; min-height: 44px; }
   .back-link { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
   .chip-x { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }

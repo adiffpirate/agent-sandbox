@@ -112,6 +112,27 @@ sentence, and minor thing like whether a log panel renders. Concretely:
   subset at minimum) and reading the verdict — not after a shell probe
   that mirrors intent instead of the artifact.
 
+## Running instances for the human — always LAN-accessible
+
+The human reviews the running panel from another device on the LAN. Every
+instance you start or restart for them MUST be reachable on the LAN, always —
+never loopback-only:
+
+- The panel daemon listens on all interfaces (`0.0.0.0:<PanelPort>` in
+  `cmd/agentsandboxd/main.go`); never bind a dev/demo server to `127.0.0.1`
+  only.
+- Verify through the machine's actual LAN address (`hostname -I`, e.g.
+  `curl --noproxy '*' http://<lan-ip>:<port>/`), not just `127.0.0.1`, and
+  report the LAN URL.
+- When replacing a running instance, stop the old listener, rebuild, keep
+  the agreed port (currently 7678 for the demo), and confirm the LAN URL
+  answers before reporting done.
+- Do not "fix" LAN access with sudo, firewall/root changes, or a port below
+  1024 — plain HTTP on the LAN is the product's design (Core principle 1).
+
+Pinned by `cmd/agentsandboxd/mount_test.go`
+(`TestPanelBindsAllInterfacesForLANAccess`).
+
 ## Repo conventions
 
 - Go 1.23, **stdlib only** in the daemon module. Exceptions: `tests/e2e`

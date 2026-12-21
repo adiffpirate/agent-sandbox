@@ -250,14 +250,14 @@ func TestVisualGallery(t *testing.T) {
 	tab.waitExpr(`location.hash==='#/'`, "dashboard hash", 10*time.Second)
 	galleryPaletteWalk(tab, "d28", "")
 
-	// ------------------- assistant window 1: framed + dock + panel ---------------
+	// ------------------- assistant window 1: framed + hover rail + panel --------
 	// The ONE relaxed-air-gap window of the light walk: the agent origin rides
 	// only while the assistant route is framed.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
 	galleryEnterAssistant(tab)
 	tab.settle(2 * time.Second)
 	tab.shot("e01-assistant-framed")
-	galleryDrawerShot(tab, "e02-assistant-drawer", "pill")
+	galleryDrawerShot(tab, "e02-assistant-sidebar", "rail")
 	galleryPanelTopShot(tab, "e03-panel-top")
 	galleryPanelDangerShot(tab, "e04-panel-danger")
 	// The nested Internet modal over the panel; one Escape closes one layer.
@@ -312,12 +312,12 @@ func TestVisualGallery(t *testing.T) {
 	galleryServerScrolledShot(tab, "k14-server-cards-bottom-dark")
 	galleryRunServerModals(tab, "k15", "-dark")
 
-	// Assistant window 2 (dark): framed + drawer + panel top + panel danger.
+	// Assistant window 2 (dark): framed + expanded sidebar + panel top + panel danger.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
 	galleryEnterAssistant(tab)
 	tab.settle(2 * time.Second)
 	tab.shot("k16-assistant-framed-dark")
-	galleryDrawerShot(tab, "k17-assistant-drawer-dark", "pill")
+	galleryDrawerShot(tab, "k17-assistant-sidebar-dark", "rail")
 	galleryPanelTopShot(tab, "k18-panel-top-dark")
 	galleryPanelDangerShot(tab, "k19-panel-danger-dark")
 	galleryLeaveAssistant(tab)
@@ -877,19 +877,24 @@ func galleryLeaveAssistant(tab *browserTab) {
 	tab.checkAirGap()
 }
 
-// galleryDrawerShot opens the drawer from its opener — the floating pill on
-// an assistant route (focused first, so the drawer's opener capture is
-// honest), the topbar toggle on a normal/phone route — shoots, and
-// Escape-closes it.
+// galleryDrawerShot opens the navigation from its opener — the fixed LEFT
+// assistant sidebar expands on genuine hover (no arrow toggle), the topbar
+// toggle opens the phone panel drawer — shoots, and folds/closes it.
 func galleryDrawerShot(tab *browserTab, slug, opener string) {
-	if opener == "pill" {
-		tab.call(focusClickPillExpr, slug+"-open")
+	if opener == "rail" {
+		tab.hoverSelector("#sidebar", slug+"-hover")
+		tab.waitExpr(`document.getElementById('sidebar').getBoundingClientRect().width >= 259`, slug+"-expanded", 5*time.Second)
 	} else {
 		tab.call(`jsClick('#sidebar-toggle')`, slug+"-open")
+		tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, slug+"-visible", 5*time.Second)
 	}
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, slug+"-visible", 5*time.Second)
 	tab.settle(1500 * time.Millisecond)
 	tab.shot(slug)
+	if opener == "rail" {
+		tab.parkPointerAway()
+		tab.waitExpr(`document.getElementById('sidebar').getBoundingClientRect().width <= 57`, slug+"-folded", 5*time.Second)
+		return
+	}
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, slug+"-closed", 5*time.Second)
 }

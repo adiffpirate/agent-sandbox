@@ -6,7 +6,7 @@
 //
 //  1. own fixture + golden + API create (no wizard) + wait Running
 //  2. dashboard Open assistant: same tab, no reload, autohide shell, exact
-//     iframe contract (src/title/sandbox/referrerpolicy), pill
+//     iframe contract (src/title/sandbox/referrerpolicy), fixed-left hover rail
 //  3. framed real UI ready marker via an ISOLATED-WORLD in-frame eval
 //     (titlebar/composer/session list present, NO login form) + the
 //     spike-recorded idle /api/sessions fetch 200 + document 200 with the
@@ -29,7 +29,7 @@
 //  7. Hermes SSE-through-proxy carry-over (spike 0.2 §8): an authenticated
 //     text/event-stream from the frame, first event observed (a session
 //     mutation triggers it), plus the CDP response record
-//  8. pill/drawer live check on the re-entered frame: the iframe is never
+//  8. sidebar hover-expand live check on the re-entered frame: the iframe is never
 //     unmounted (expando marker), no new document response, Escape,
 //     Sandboxes restore, strict air-gap after clearing the origin
 //
@@ -167,14 +167,9 @@ func TestAssistantHermesLive(t *testing.T) {
 	if got := tab.jsStr(`(function(){var s=getComputedStyle(document.getElementById('topbar'));return s.display==='none'?'display-none':(s.visibility==='hidden'?'vis-hidden':'visible');})()`); got != "display-none" {
 		t.Fatalf("assistant topbar visibility = %q, want display-none", got)
 	}
-	if got := tab.jsStr(sidebarInertExpr()); got != "true" {
-		t.Fatalf("assistant sidebar inert = %q, want true (drawer closed)", got)
-	}
-	if got := tab.jsStr(sidebarAriaHiddenExpr()); got != "true" {
-		t.Fatalf("assistant sidebar aria-hidden = %q, want true (drawer closed)", got)
-	}
-	if got := tab.jsStr(`(function(){var p=document.getElementById('homebase-pill');if(!p)return 'NOPILL';var s=getComputedStyle(p);if(s.display==='none')return 'display-none';if(s.visibility==='hidden')return 'vis-hidden';return p.getClientRects().length>0?'visible':'no-rects';})()`); got != "visible" {
-		t.Fatalf("Homebase pill visibility = %q, want visible", got)
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-56)<0.5&&Math.abs(r.left)<1&&!!fr&&Math.abs(fr.left-56)<=2;})()`, "folded assistant rail settled (Hermes)", 5*time.Second)
+	if got := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var w=sb.querySelector('.wordmark');var text=sb.querySelector('.wordmark-text');var nav=sb.querySelector('#sidebar-nav .nav-link');var item=sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var g=document.getElementById('sandbox-settings-button');var r=sb.getBoundingClientRect();return [String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),getComputedStyle(sb).position,getComputedStyle(sb).visibility,String(Math.round(r.left)),String(Math.round(r.width)),w&&w.querySelector('.wordmark-home')?'home-icon':'BAD',getComputedStyle(text).display==='none'?'text-hidden':'text-shown',getComputedStyle(sb.querySelector('#sidebar-nav')).display==='none'?'nav-hidden':'nav-shown',item&&item.contains(g)?'gear-in-row':'gear-missing',String(document.getElementById('assistant-sidebar-toggle')===null),String(document.getElementById('homebase-pill')===null),String(document.querySelector('.assistant-dock')===null),String(document.querySelector('.sidebar-quick')===null)].join('|');})()`); got != "false|null|fixed|visible|0|56|home-icon|text-hidden|nav-hidden|gear-in-row|true|true|true|true" {
+		t.Fatalf("folded assistant rail on the live Hermes route = %q, want false|null|fixed|visible|0|56|home-icon|text-hidden|nav-hidden|gear-in-row|true|true|true|true", got)
 	}
 	frameInfo := tab.jsStr(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';return [f.getAttribute('src'),f.title,f.getAttribute('sandbox'),f.getAttribute('referrerpolicy')].join('|');})()`)
 	if frameInfo == "NOFRAME" {
@@ -429,15 +424,17 @@ func TestAssistantHermesLive(t *testing.T) {
 	tab.ensureNoBrowserCredentialsPrompt(hermesSessionCookie)
 	tab.shot("e04-logout-neutralized")
 
-	// Leave the route through the drawer (the first drawer exercise: nav link
-	// close + normal shell restore), then RE-ENTER: the proxy jar survived the
-	// neutralized logout, so the framed UI must load again with NO login form.
+	// Leave the route through the fixed LEFT sidebar (hover-expanded, then
+	// nav link + normal shell restore), then RE-ENTER: the proxy jar survived
+	// the neutralized logout, so the framed UI must load again with NO login
+	// form.
 	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "e-expando-1")
-	tab.call(focusClickPillExpr, "e-pill-leave")
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "drawer visible (leave)", 5*time.Second)
+	tab.hoverSelector("#sidebar", "e-rail-leave")
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-260)<0.5`, "assistant sidebar hover-expanded (leave)", 5*time.Second)
 	tab.call(`(function(){var a=document.querySelector('#sidebar-nav a[href="#/"]');if(!a)return 'NOLINK';a.click();return 'OK';})()`, "e-drawer-sandboxes-leave")
+	tab.parkPointerAway()
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash (after logout)", 20*time.Second)
-	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill')&&!document.getElementById('assistant-frame');})()`, "normal shell restored (after logout)", 20*time.Second)
+	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&document.getElementById('sandbox-settings-button')===null&&!document.getElementById('assistant-frame');})()`, "normal shell restored (after logout)", 20*time.Second)
 	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
 		t.Fatalf("no-reload sentinel lost leaving the assistant after logout (%q)", got)
 	}
@@ -537,10 +534,11 @@ func TestAssistantHermesLive(t *testing.T) {
 	}
 	tab.shot("e06-sse-through-proxy")
 
-	// --------------------- pill/drawer live check -------------------------
-	// The drawer must NOT unmount the iframe (live): the expando marker on
-	// the frame node survives opening it, and no NEW document response
-	// arrives while it is open.
+	// --------------------- sidebar fold/expand live check -----------------
+	// Hover-expanding the fixed left sidebar must NOT unmount the iframe (live):
+	// the expando marker on the frame node survives it, the frame shrinks in
+	// flow beside the sidebar, and no NEW document response arrives while it
+	// is open.
 	docCount := func() int {
 		n := 0
 		for _, r := range tab.responseFor(agentOrigin, "") {
@@ -552,30 +550,33 @@ func TestAssistantHermesLive(t *testing.T) {
 	}
 	tab.call(`(function(){var f=document.getElementById('assistant-frame');if(!f)return 'NOFRAME';f.__keep='marker';return 'OK';})()`, "e-expando-2")
 	docBefore := docCount()
-	tab.call(focusClickPillExpr, "e-pill-open")
-	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "drawer visible (expando)", 5*time.Second)
-	drawerState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var f=document.getElementById('assistant-frame');var sbs=getComputedStyle(sb);return [app.classList.contains('drawer-open')?'app-open':'app-closed',sb.classList.contains('drawer-open')?'sb-open':'sb-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),sbs.visibility,bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`)
-	if want := "app-open|sb-open|false|null|visible|bd-visible|true|marker-kept"; drawerState != want {
-		t.Fatalf("drawer-open state = %q, want %q", drawerState, want)
+	tab.hoverSelector("#sidebar", "e-rail-hover")
+	tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var f=document.getElementById('assistant-frame');var r=sb.getBoundingClientRect();var fr=f&&f.getBoundingClientRect();return Math.abs(r.width-260)<0.5&&!!fr&&Math.abs(fr.left-260)<=2;})()`, "assistant sidebar hover-expanded (expando)", 5*time.Second)
+	drawerState := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var main=document.querySelector('.app-main');var bd=document.getElementById('home-drawer-backdrop');var f=document.getElementById('assistant-frame');var item=sb.querySelector('#sidebar-sandboxes .sidebar-sandbox-item.is-active');var g=document.getElementById('sandbox-settings-button');var r=sb.getBoundingClientRect();var fr=f?f.getBoundingClientRect():null;return [String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),getComputedStyle(sb).visibility,bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(main.hasAttribute('inert')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME',String(Math.round(r.width)),fr&&Math.abs(Math.round(fr.left)-Math.round(r.left))<=2?'frame-beside-sidebar':'frame-covered',item&&item.contains(g)?'gear-in-row':'gear-missing',getComputedStyle(sb.querySelector('.wordmark-text')).display==='none'?'text-hidden':'text-shown',getComputedStyle(sb.querySelector('#sidebar-nav')).display==='none'?'nav-hidden':'nav-shown'].join('|');})()`)
+	if want := "false|null|visible|bd-hidden|false|marker-kept|260|frame-beside-sidebar|gear-in-row|text-shown|nav-shown"; drawerState != want {
+		t.Fatalf("hover-expanded assistant sidebar state = %q, want %q", drawerState, want)
 	}
 	if got := docCount(); got != docBefore {
-		t.Fatalf("opening the drawer reloaded the iframe document (document responses %d -> %d)", docBefore, got)
+		t.Fatalf("expanding the sidebar reloaded the iframe document (document responses %d -> %d)", docBefore, got)
 	}
 	tab.settle(2 * time.Second)
-	tab.shot("e07-drawer-open-over-frame")
+	tab.shot("e07-sidebar-expanded-over-frame")
 
-	// Escape closes the drawer and returns focus to the pill.
-	tab.call(escapeKeyExpr, "e-escape")
-	escapeState := tab.jsStr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');var bd=document.getElementById('home-drawer-backdrop');var pill=document.getElementById('homebase-pill');var ae=document.activeElement;return [app.classList.contains('drawer-open')?'app-open':'app-closed',String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(pill.getAttribute('aria-expanded')),ae?(ae.id||ae.tagName):'NOACTIVE'].join('|');})()`)
-	if want := "app-closed|true|true|bd-hidden|false|homebase-pill"; escapeState != want {
-		t.Fatalf("after Escape = %q, want %q (focus must return to the pill)", escapeState, want)
+	// Moving the pointer away folds the sidebar back to the 56px left rail.
+	tab.parkPointerAway()
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-56)<0.5`, "assistant sidebar hover-folded (Hermes)", 5*time.Second)
+	foldedState := tab.jsStr(`(function(){var sb=document.getElementById('sidebar');var main=document.querySelector('.app-main');var bd=document.getElementById('home-drawer-backdrop');return [String(sb.hasAttribute('inert')),String(sb.getAttribute('aria-hidden')),bd.hasAttribute('hidden')?'bd-hidden':'bd-visible',String(main.hasAttribute('inert')),String(Math.round(sb.getBoundingClientRect().width)),getComputedStyle(sb.querySelector('.wordmark-text')).display==='none'?'text-hidden':'text-shown'].join('|');})()`)
+	if want := "false|null|bd-hidden|false|56|text-hidden"; foldedState != want {
+		t.Fatalf("hover-folded assistant sidebar state = %q, want %q", foldedState, want)
 	}
 
-	// Reopen, then the drawer's Sandboxes link restores the normal shell.
-	tab.call(focusClickPillExpr, "e-pill-reopen")
+	// Hover open again, then the expanded Sandboxes link restores the normal shell.
+	tab.hoverSelector("#sidebar", "e-rail-hover-final")
+	tab.waitExpr(`Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-260)<0.5`, "assistant sidebar hover-expanded (final)", 5*time.Second)
 	tab.call(`(function(){var a=document.querySelector('#sidebar-nav a[href="#/"]');if(!a)return 'NOLINK';a.click();return 'OK';})()`, "e-drawer-sandboxes")
+	tab.parkPointerAway()
 	tab.waitExpr(`location.hash === '#/'`, "dashboard hash (final)", 20*time.Second)
-	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&!document.getElementById('homebase-pill')&&!document.getElementById('assistant-frame');})()`, "normal shell restored (final)", 20*time.Second)
+	tab.waitExpr(`(function(){var app=document.getElementById('app');var sb=document.getElementById('sidebar');return app.getAttribute('data-shell')==='panel'&&!sb.hasAttribute('inert')&&document.getElementById('sandbox-settings-button')===null&&!document.getElementById('assistant-frame');})()`, "normal shell restored (final)", 20*time.Second)
 	if got := tab.jsStr(`window.__homebaseNoReload || ''`); got != noReloadSentinel {
 		t.Fatalf("no-reload sentinel lost on the final way home (%q)", got)
 	}

@@ -2,12 +2,13 @@ package webui
 
 // Assistant route contract (Task 3.2, plan §1.8): the #/s/<id>/assistant
 // sub-route, the same-tab "Open assistant" anchors, the iframe stage view
-// (js/views/assistant.js), the Task 5 floating dock + sandbox settings
-// panel (js/views/sandboxpanel.js), and the autohide-shell CSS. These are
-// STATIC pins over the embedded sources — they fail at commit time when the
-// route, the links, the frame's security tokens, the dock, or the stage
-// z-order drift. Runtime behaviour (drawer over the frame, the pill, the
-// state cards, the panel) is pinned in tests/browser.
+// (js/views/assistant.js), the fixed left hover-expanding assistant sidebar
+// + sandbox settings panel (js/views/sandboxpanel.js), and the
+// autohide-shell CSS.
+// These are STATIC pins over the embedded sources — they fail at commit time
+// when the route, the links, the frame's security tokens, the rail, or the
+// stage z-order drift. Runtime behaviour (the fold/expand sidebar over the
+// frame, the gear panel, the state cards) is pinned in tests/browser.
 
 import (
 	"os"
@@ -262,19 +263,24 @@ func TestAssistantViewContract(t *testing.T) {
 		}
 	}
 
-	// The pill: the only door to navigation while the topbar is hidden.
+	// The assistant sidebar is the shared shell sidebar (home icon in the
+	// wordmark; the active sandbox row box expands on hover/focus). This view
+	// owns only the conditional sandbox settings gear, mounted into the
+	// ACTIVE sandbox row's far-right action slot. The old floating pill/dock
+	// and the old quick-action rail are gone.
 	for _, want := range []string{
-		"homebase-pill",
-		`pill.id = "homebase-pill"`,
-		`pill.type = "button"`,
-		`pill.setAttribute("aria-controls", "sidebar")`,
-		`pill.setAttribute("aria-label", "Open Homebase menu")`,
-		`createTextNode("Homebase")`,
-		"toggleDrawer()",
+		`#sidebar-sandboxes .sidebar-sandbox-item.is-active .sidebar-sandbox-action`,
+		"host.appendChild(gear)",
 		"closeDrawer()",
+		"renderGear();",
 	} {
 		if !strings.Contains(js, want) {
-			t.Errorf("js/views/assistant.js lost the pill/cleanup contract %q", want)
+			t.Errorf("js/views/assistant.js lost the rail/cleanup contract %q", want)
+		}
+	}
+	for _, gone := range []string{"homebase-pill", "assistant-dock", "assistant-rail-actions", "sidebar-quick", "toggleDrawer"} {
+		if strings.Contains(js, gone) {
+			t.Errorf("js/views/assistant.js still carries %q — the assistant navigation is the shared left sidebar (home icon + active-row gear, hover-expanded)", gone)
 		}
 	}
 
@@ -452,13 +458,14 @@ func TestSandboxSettingsPanelContract(t *testing.T) {
 	}
 }
 
-// TestAssistantDockContract pins the Task 5 dock: renderAll builds the dock
-// (pill + conditional gear) BEFORE the frame stage (the iframe's Tab trap —
-// a11y_polish pins the order too), the gear appears only when the route's
-// sandbox resolves, its click closes the drawer and opens the settings panel
-// with itself as the opener, and both reconcile (sandbox missing) and
-// cleanup close the panel with restoreFocus=false BEFORE re-render/teardown.
-func TestAssistantDockContract(t *testing.T) {
+// TestAssistantRailContract pins the rail gear: renderAll mounts it in the
+// active sandbox row's far-right action slot in the fixed left sidebar
+// BEFORE the frame stage (a11y_polish pins the order too), the gear appears
+// only when the route's sandbox resolves, its click closes any drawer and
+// opens the settings panel with itself as the opener, and both reconcile
+// (sandbox missing) and cleanup close the panel with restoreFocus=false
+// BEFORE re-render/teardown.
+func TestAssistantRailContract(t *testing.T) {
 	js := readWebFile(t, "js/views/assistant.js")
 
 	// The imports: svgIcon + toast for the state card's verbs (interim
@@ -495,31 +502,31 @@ func TestAssistantDockContract(t *testing.T) {
 		}
 	}
 
-	// The gear click: close the drawer FIRST (one overlay at a time), then
+	// The gear click: fold the sidebar FIRST (one overlay at a time), then
 	// open the panel with the gear itself as the opener (the panel resolves
 	// the CURRENT gear at close; the opener is the fallback).
 	if !strings.Contains(js, "function renderGear() {") {
 		t.Fatalf("js/views/assistant.js lost renderGear() (the pin anchor for the click order)")
 	}
-	click := jsSlice(t, js, `gear.addEventListener("click"`, "dock.appendChild(gear)")
+	click := jsSlice(t, js, `gear.addEventListener("click"`, "host.appendChild(gear)")
 	iClose := strings.Index(click, "closeDrawer();")
 	iOpen := strings.Index(click, "openSandboxSettingsPanel(ctx, params.id, { opener: gear })")
 	if iClose < 0 || iOpen < 0 {
 		t.Errorf("js/views/assistant.js gear click lost closeDrawer() or openSandboxSettingsPanel(ctx, params.id, { opener: gear })")
 	} else if iClose > iOpen {
-		t.Errorf("js/views/assistant.js gear click opens the panel BEFORE closing the drawer — one overlay at a time")
+		t.Errorf("js/views/assistant.js gear click opens the panel BEFORE closing any drawer — one overlay at a time")
 	}
 
 	// The gear is conditional on the sandbox resolving: a missing sandbox has
 	// no settings to open.
-	if !strings.Contains(js, `if (resolveSandbox()) {`) {
+	if !strings.Contains(js, `if (!resolveSandbox()) return;`) {
 		t.Errorf("js/views/assistant.js does not gate the gear on resolveSandbox() — a missing sandbox must not offer settings")
 	}
 
-	// renderAll builds the dock before the stage (a11y_polish pins the
-	// ordering against the frame append too).
-	if !strings.Contains(js, "renderDock();") {
-		t.Errorf("js/views/assistant.js renderAll lost the renderDock() call")
+	// renderAll refreshes the active-row gear before the stage (a11y_polish
+	// pins the ordering against the frame append too).
+	if !strings.Contains(js, "renderGear();") {
+		t.Errorf("js/views/assistant.js renderAll lost the renderGear() call")
 	}
 
 	// reconcile: a sandbox that becomes MISSING closes the open panel with
@@ -540,62 +547,112 @@ func TestAssistantDockContract(t *testing.T) {
 	}
 
 	// cleanup: the panel closes FIRST (restoreFocus=false — the route is
-	// going away), before the drawer close and the dock removal.
+	// going away), then any drawer closes, then the row gear is removed.
 	if !strings.Contains(js, "function cleanup() {") {
 		t.Fatalf("js/views/assistant.js lost cleanup() (the pin anchor for the teardown order)")
 	}
 	cu := jsSlice(t, js, "function cleanup() {", "\n  }")
 	iPanel := strings.Index(cu, "panel.close(false);")
 	iDrawer := strings.Index(cu, "closeDrawer();")
-	iDock := strings.Index(cu, "dock.remove();")
-	if iPanel < 0 || iDrawer < 0 || iDock < 0 {
-		t.Errorf("js/views/assistant.js cleanup lost the panel close, the drawer close, or the dock removal")
-	} else if !(iPanel < iDrawer && iDrawer < iDock) {
-		t.Errorf("js/views/assistant.js cleanup must close the panel FIRST, then the drawer, then remove the dock (offsets %d/%d/%d)", iPanel, iDrawer, iDock)
+	iGearRemove := strings.Index(cu, "gear.remove();")
+	iGearNull := strings.Index(cu, "gear = null;")
+	if iPanel < 0 || iDrawer < 0 || iGearRemove < 0 || iGearNull < 0 {
+		t.Errorf("js/views/assistant.js cleanup lost the panel close, the drawer close, or the gear removal")
+	} else if !(iPanel < iDrawer && iDrawer < iGearRemove && iGearRemove < iGearNull) {
+		t.Errorf("js/views/assistant.js cleanup must close the panel FIRST, then close any drawer, then remove the gear (offsets %d/%d/%d/%d)", iPanel, iDrawer, iGearRemove, iGearNull)
 	}
 
-	// The gear glyph rides the index sprite (svgIcon resolves #icon-…):
-	// without the symbol the dock chip renders as an empty box.
+	// The sprite: the gear glyph (svgIcon) plus the wordmark's home glyph;
+	// the old chevron arrow is gone.
 	html := readWebFile(t, "index.html")
-	for _, sym := range []string{`id="icon-gear"`, `id="icon-x"`} {
+	for _, sym := range []string{`id="icon-gear"`, `id="icon-x"`, `id="icon-home"`} {
 		if n := strings.Count(html, sym); n != 1 {
-			t.Errorf("index.html: sprite symbol %s occurs %d times, want exactly 1 — the gear/close chips render empty without it", sym, n)
+			t.Errorf("index.html: sprite symbol %s occurs %d times, want exactly 1 — the home/settings glyphs render empty without it", sym, n)
+		}
+	}
+	if strings.Contains(html, "icon-chevron-left") {
+		t.Errorf("index.html still carries icon-chevron-left — the fold arrow was removed (the rail expands on hover/focus)")
+	}
+}
+
+// TestAssistantRailMarkup pins the static shell half of the assistant
+// sidebar: it is the SAME #sidebar the homepage uses — the wordmark's home
+// icon (replacing the old diamond) is the folded rail's Home door, the
+// active sandbox row carries a far-right action slot for the gear, and the
+// old quick-action row / edge arrow toggle are gone (expansion is hover/
+// focus CSS).
+func TestAssistantRailMarkup(t *testing.T) {
+	html := readWebFile(t, "index.html")
+	sidebarAt := strings.Index(html, `<aside id="sidebar"`)
+	asideEnd := strings.Index(html, "</aside>")
+	wordmarkAt := strings.Index(html, `<a class="wordmark" href="#/" aria-label="Homebase">`)
+	wordmarkIconAt := strings.Index(html, `<use href="#icon-home"></use>`)
+	wordmarkTextAt := strings.Index(html, `<span class="wordmark-text">Homebase</span>`)
+	navAt := strings.Index(html, `<nav id="sidebar-nav"`)
+	if sidebarAt < 0 || asideEnd < 0 || wordmarkAt < 0 || wordmarkIconAt < 0 || wordmarkTextAt < 0 || navAt < 0 {
+		t.Fatalf("index.html lost a piece of the shared sidebar markup")
+	}
+	if !(sidebarAt < wordmarkAt && wordmarkAt < wordmarkIconAt && wordmarkIconAt < wordmarkTextAt && wordmarkTextAt < navAt && navAt < asideEnd) {
+		t.Errorf("index.html: the home-icon wordmark must sit inside #sidebar before #sidebar-nav (sidebar@%d wordmark@%d icon@%d text@%d nav@%d /aside@%d)", sidebarAt, wordmarkAt, wordmarkIconAt, wordmarkTextAt, navAt, asideEnd)
+	}
+	for _, gone := range []string{
+		`id="sidebar-quick"`, `id="assistant-home"`, `id="assistant-rail-actions"`,
+		`id="assistant-sidebar-toggle"`, `sidebar-edge-toggle`, `icon-chevron-left`,
+		`id="homebase-pill"`, `assistant-dock`, "◆", "wordmark-mark",
+	} {
+		if strings.Contains(html, gone) {
+			t.Errorf("index.html still carries removed assistant/sidebar markup %q", gone)
+		}
+	}
+
+	shell := readWebFile(t, "js/shell.js")
+	for _, want := range []string{
+		`el("span", "sidebar-sandbox-action")`,
+		`item.appendChild(action);`,
+		`node.appendChild(dot);`,
+	} {
+		if !strings.Contains(shell, want) {
+			t.Errorf("js/shell.js lost the active-row action slot contract %q", want)
+		}
+	}
+	for _, gone := range []string{"assistant-sidebar-toggle", "Collapse sidebar", "Expand sidebar"} {
+		if strings.Contains(shell, gone) {
+			t.Errorf("js/shell.js still carries removed sidebar toggle wiring %q — expansion is hover/focus CSS", gone)
 		}
 	}
 }
 
-// TestAssistantStageCSS pins the stage geometry and the z-order checklist
-// (Task 5): assistant frame (1) < loading veil (2) < drawer backdrop (45) <
-// floating dock (46) < drawer sidebar (50) < overlay (60) < modal backdrop
+// TestAssistantStageCSS pins the stage geometry and the z-order checklist:
+// assistant frame (1) < loading veil (2) < drawer backdrop (45, phone panel
+// drawer only) < fixed left sidebar (50) < overlay (60) < modal backdrop
 // (65) < command palette (70). The backdrop MUST outrank the frame (a click
-// can never reach the agent while the drawer is open), the modal backdrop
-// must outrank the settings panel's overlay (a modal opened from the panel
-// covers it), and the dock hides while the drawer covers it.
+// can never reach the agent while the overlay drawer is open), the modal
+// backdrop must outrank the settings panel's overlay (a modal opened from
+// the panel covers it), and the assistant sidebar is the shared homepage
+// sidebar fixed left: a 56px folded rail that expands on hover/focus with
+// no arrow toggle and no floating dock.
 func TestAssistantStageCSS(t *testing.T) {
 	css := mustReadCSS(t)
 
-	// The stage/veil/state/dock blocks exist.
+	// The stage/veil/state blocks exist; the old floating dock/pill, quick
+	// rail and edge-arrow CSS is gone for good.
 	for _, opener := range []string{
 		".assistant-stage {",
 		".assistant-veil {",
 		".assistant-state {",
-		".assistant-dock {",
+		".homebase-gear {",
+		".sidebar-sandbox-action {",
 	} {
 		cssBlock(t, css, opener) // t.Fatalf if the block is missing
 	}
-
-	// While the drawer is open, the dock hides (the sidebar covers it
-	// anyway; nothing may peek out or stay clickable through the backdrop).
-	dockRule := cssBlock(t, css, `.app-shell[data-shell="assistant"].drawer-open .assistant-dock {`)
-	for _, want := range []string{"visibility: hidden", "pointer-events: none"} {
-		if !strings.Contains(dockRule, want) {
-			t.Errorf("the drawer-open dock rule does not contain %q — the dock must hide while the drawer is open", want)
+	for _, gone := range []string{".assistant-dock", ".homebase-pill", ".sidebar-edge-toggle", ".sidebar-quick", ".rail-home", ".rail-actions"} {
+		if strings.Contains(css, gone) {
+			t.Errorf("app.css still carries %q — the old dock/quick rail/arrow was replaced by the hover-expanding shared sidebar", gone)
 		}
 	}
 
 	// The z-order checklist: frame (1) < veil (2) < drawer backdrop (45) <
-	// dock (46) < sidebar (50) < overlay (60) < modal backdrop (65) <
-	// palette (70).
+	// sidebar (50) < overlay (60) < modal backdrop (65) < palette (70).
 	zIndex := func(opener string) int {
 		block := cssBlock(t, css, opener)
 		v := cssToken(t, block, "z-index")
@@ -608,15 +665,14 @@ func TestAssistantStageCSS(t *testing.T) {
 	frame := zIndex(`.assistant-stage .assistant-frame {`)
 	veil := zIndex(".assistant-veil {")
 	backdrop := zIndex(".drawer-backdrop {")
-	dock := zIndex(".assistant-dock {")
 	sidebar := zIndex(".sidebar {")
 	overlay := zIndex(".overlay-backdrop {")
 	modal := zIndex(".modal-backdrop {")
 	palette := zIndex(".palette-backdrop {")
-	if !(frame < veil && veil < backdrop && backdrop < dock && dock < sidebar &&
+	if !(frame < veil && veil < backdrop && backdrop < sidebar &&
 		sidebar < overlay && overlay < modal && modal < palette) {
-		t.Errorf("z-order checklist broken: frame=%d veil=%d backdrop=%d dock=%d sidebar=%d overlay=%d modal=%d palette=%d — want frame < veil < backdrop < dock < sidebar < overlay < modal < palette",
-			frame, veil, backdrop, dock, sidebar, overlay, modal, palette)
+		t.Errorf("z-order checklist broken: frame=%d veil=%d backdrop=%d sidebar=%d overlay=%d modal=%d palette=%d — want frame < veil < backdrop < sidebar < overlay < modal < palette",
+			frame, veil, backdrop, sidebar, overlay, modal, palette)
 	}
 
 	// The existing autohide rules stay: topbar and footer hidden, main a
@@ -632,8 +688,62 @@ func TestAssistantStageCSS(t *testing.T) {
 	mainBlock := cssBlock(t, css, `.app-shell[data-shell="assistant"] main {`)
 	for _, want := range []string{"padding: 0", "height: 100vh", "height: 100dvh", "overflow: hidden"} {
 		if !strings.Contains(mainBlock, want) {
-			t.Errorf("the assistant main rule lost %q — the stage must fill the viewport without scroll", want)
+			t.Errorf("the assistant main rule lost %q — the stage must fill the remaining stage without scroll", want)
 		}
+	}
+
+	// Fixed LEFT rail, 56px folded, expanding on hover/focus to the base
+	// sidebar width/padding (so the expanded view is the homepage sidebar).
+	railVar := cssBlock(t, css, `.app-shell[data-shell="assistant"] {`)
+	if !strings.Contains(railVar, "--assistant-rail-w: 56px") {
+		t.Errorf("assistant rail width token is not 56px — the folded sidebar must be smaller")
+	}
+	sidebarRule := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar {`)
+	for _, want := range []string{
+		"left: 0",
+		"right: auto",
+		"width: var(--assistant-rail-w)",
+		"border-right: 1px solid var(--sidebar-line)",
+		"transform: none",
+		"visibility: visible",
+	} {
+		if !strings.Contains(sidebarRule, want) {
+			t.Errorf("assistant .sidebar is missing %q — the sidebar must be fixed on the left folded to the narrow rail", want)
+		}
+	}
+	hoverRule := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar:hover,
+.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {`)
+	for _, want := range []string{"width: var(--sidebar-w)", "padding: 16px 14px 14px"} {
+		if !strings.Contains(hoverRule, want) {
+			t.Errorf("the hover/focus-expanded assistant sidebar is missing %q — expanded must use the exact homepage sidebar geometry", want)
+		}
+	}
+	mainOffset := cssBlock(t, css, `.app-shell[data-shell="assistant"] .app-main {`)
+	if !strings.Contains(mainOffset, "margin-left: var(--assistant-rail-w)") {
+		t.Errorf("assistant .app-main is missing margin-left: var(--assistant-rail-w) — the stage must reserve the folded rail width")
+	}
+	expandedOffset := cssBlock(t, css, `.app-shell[data-shell="assistant"]:has(.sidebar:hover) .app-main,
+.app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {`)
+	if !strings.Contains(expandedOffset, "margin-left: var(--sidebar-w)") {
+		t.Errorf("hover/focus-expanded assistant .app-main lost margin-left: var(--sidebar-w) — the framed agent must shrink beside the expanded sidebar")
+	}
+
+	// Folded: hide the wordmark text, the whole navigation (so the active
+	// row's gear is NOT shown), and the footer — only the home icon remains.
+	folded := `.app-shell[data-shell="assistant"] .sidebar:not(:hover):not(:has(:focus-visible)) `
+	if !strings.Contains(css, folded+`.wordmark-text {
+  display: none;
+}`) {
+		t.Errorf("the folded assistant rail does not hide the wordmark text — folded shows only the home icon")
+	}
+	if !strings.Contains(css, folded+`#sidebar-nav,
+`+folded+`.sidebar-footer {
+  display: none;
+}`) {
+		t.Errorf("the folded assistant rail does not hide the full navigation + footer — folded must show only the home icon (no gear icon)")
+	}
+	if strings.Contains(css, folded+".sidebar-sandbox-action") {
+		t.Errorf("the folded assistant rail still renders a gear action rule — the gear icon must be removed from the folded sidebar")
 	}
 }
 
