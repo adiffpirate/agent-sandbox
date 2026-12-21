@@ -159,10 +159,12 @@ recognises it, says so, and asks for that one rebuild.
   one filled anchor; it opens the agent's own web UI inside Homebase, in
   the same tab — no reload, no new tab. The topbar steps aside while it is
   open; the sidebar becomes a narrow fixed left-hand rail showing just the
-  home icon. Hovering expands it into the same sidebar the homepage shows
-  (the sandbox settings gear sits inside the active sandbox row's box at
-  the far right), with the agent resizing beside it. On a phone, tapping
-  the home icon opens that sidebar as an overlay drawer.
+  home icon. Resting the pointer on the rail for about 1.5 seconds expands
+  it into the same sidebar the homepage shows (the sandbox settings gear
+  sits inside the active sandbox row's box at the far right), with the
+  agent resizing beside it, while a pointer merely passing over the rail
+  leaves it folded. Keyboard focus expands it immediately. On a phone,
+  tapping the home icon opens that sidebar as an overlay drawer.
   No agent password prompt: the household session plus the daemon's
   server-side proxy authenticate OpenCode/Hermes for you, and the sandbox
   page's agent password card still reveals/changes the per-sandbox

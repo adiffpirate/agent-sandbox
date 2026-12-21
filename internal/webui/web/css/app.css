@@ -20,8 +20,9 @@
    drawer behind #home-drawer-backdrop (never a second DOM); the assistant
    route (data-shell="assistant", Task 3.2) hides topbar/footer and fixes
    the SAME sidebar on the left as a narrow rail (home icon + active sandbox
-   gear): hover/focus expands it in flow to the EXACT homepage sidebar and
-   the stage shrinks beside it — never an overlay, no toggle arrow. Z-order:
+   gear): resting the pointer (~1.5 s hover-intent) or keyboard focus
+   expands it in flow to the EXACT homepage sidebar and the stage shrinks
+   beside it — never an overlay, no toggle arrow. Z-order:
    assistant frame (1) < loading veil (2) < drawer backdrop (45) < sidebar
    (50) < create/settings overlay (60) < modal backdrop (65) < command
    palette (70). Guest mode (data-authed="false") collapses the chrome to
@@ -518,16 +519,18 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 /* data-shell="assistant" (set by shell.js for #/s/<id>/assistant): topbar
    and footer out; the shared sidebar is fixed on the LEFT as a narrow
    rail (56px: the wordmark's home icon + the active sandbox row's gear),
-   and the stage fills the remaining width beside it. Hover or keyboard
-   focus expands the sidebar in flow to the EXACT homepage sidebar width/
-   layout (no arrow, no floating dock); app-main reserves the matching
-   width, so the framed agent shrinks beside it instead of being covered.
-   The expanded state is purely :hover / :focus-visible — the base sidebar
-   rules apply untouched then, so homepage and expanded-sandbox sidebars
-   are the same UI. Z-order checklist: assistant frame (1) < loading veil
-   (2) < drawer backdrop (45, phone panel drawer only — the assistant
-   sidebar never dims the stage) < sidebar (50) < overlay (60) < modal
-   backdrop (65) < palette (70). */
+   and the stage fills the remaining width beside it. Resting the pointer on
+   the rail for ~1.5 s adds .rail-open (shell.js hover-intent, so a pointer
+   merely crossing the rail does not pop it open); keyboard focus expands
+   immediately via :focus-visible. Either way the sidebar expands in flow
+   to the EXACT homepage sidebar width/layout (no arrow, no floating dock);
+   app-main reserves the matching width, so the framed agent shrinks beside
+   it instead of being covered. The base sidebar rules apply untouched in
+   the expanded state, so homepage and expanded-sandbox sidebars are the
+   same UI. Z-order checklist: assistant frame (1) < loading veil (2) <
+   drawer backdrop (45, phone panel drawer only — the assistant sidebar
+   never dims the stage) < sidebar (50) < overlay (60) < modal backdrop
+   (65) < palette (70). */
 .app-shell[data-shell="assistant"] {
   --assistant-rail-w: 56px;
 }
@@ -537,7 +540,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   margin-left: var(--assistant-rail-w);
   transition: margin-left var(--dur-slow) var(--ease);
 }
-.app-shell[data-shell="assistant"]:has(.sidebar:hover) .app-main,
+.app-shell[data-shell="assistant"]:has(.sidebar.rail-open) .app-main,
 .app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {
   margin-left: var(--sidebar-w);
 }
@@ -562,7 +565,7 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   overflow-x: hidden;
   transition: width var(--dur-slow) var(--ease), padding var(--dur-slow) var(--ease);
 }
-.app-shell[data-shell="assistant"] .sidebar:hover,
+.app-shell[data-shell="assistant"] .sidebar.rail-open,
 .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
   width: var(--sidebar-w);
   padding: 16px 14px 14px;
@@ -573,20 +576,20 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    icon. The full navigation (including the active sandbox row's gear) is
    hidden until hover/focus expands the sidebar — expanded uses the untouched
    base sidebar styles, so it is literally the homepage sidebar. */
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .sidebar-head {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-head {
   justify-content: center;
 }
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {
   width: 40px; height: 40px;
   padding: 0;
   justify-content: center;
   gap: 0;
 }
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark-text {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark-text {
   display: none;
 }
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) #sidebar-nav,
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .sidebar-footer {
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) #sidebar-nav,
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-footer {
   display: none;
 }
 
@@ -1915,15 +1918,16 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
      outranks the base hide (same specificity, later in the file). */
   .sidebar .sidebar-close { display: inline-flex; }
   /* On phones hover does not exist: keep the assistant rail folded at 56px
-     and open it as an overlay drawer (same width as the homepage drawer)
-     when its home-icon wordmark is tapped, leaving the framed agent at full
-     width behind the backdrop instead of squeezing it to a strip. */
-  .app-shell[data-shell="assistant"] .sidebar:hover,
+     (even if a desktop rail-open class lingered through a resize) and open
+     it as an overlay drawer (same width as the homepage drawer) when its
+     home-icon wordmark is tapped, leaving the framed agent at full width
+     behind the backdrop instead of squeezing it to a strip. */
+  .app-shell[data-shell="assistant"] .sidebar.rail-open,
   .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
     width: var(--assistant-rail-w);
     padding: 12px 5px;
   }
-  .app-shell[data-shell="assistant"]:has(.sidebar:hover) .app-main,
+  .app-shell[data-shell="assistant"]:has(.sidebar.rail-open) .app-main,
   .app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {
     margin-left: var(--assistant-rail-w);
   }
@@ -2064,7 +2068,7 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   /* The in-row gear and the folded rail's home icon reach the 44px touch
      target on phones. */
   .homebase-gear { width: 44px; height: 44px; }
-  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark {
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {
     width: 44px; height: 44px;
   }
   .nav-link { padding: 8px 10px; min-height: 44px; }

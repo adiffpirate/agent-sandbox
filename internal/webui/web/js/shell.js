@@ -6,8 +6,9 @@
    command-palette trigger, the one primary "New sandbox" action),
    the drawer mechanics (ONE <aside id="sidebar"> that becomes an off-canvas
    drawer on phones and, in the assistant route, a fixed LEFT rail that
-   expands on hover/focus into the exact homepage sidebar — never a second
-   sidebar DOM), the backdrop, focus handling, and the auth-aware mode switch
+   expands on hover-intent (~1.5 s rest) or keyboard focus into the exact
+   homepage sidebar — never a second sidebar DOM), the backdrop, focus
+   handling, and the auth-aware mode switch
    the CSS reads via #app[data-shell] / #app[data-authed].
 
    Mode contract:
@@ -20,8 +21,9 @@
      visible (phone drawer closed in the panel shell), so keyboard focus and
      assistive tech never land in hidden chrome. In the assistant route the
      fixed left sidebar is always visible: folded it is a narrow rail (home
-     icon + active sandbox gear), and hover/focus expands it in flow into
-     the same full navigation the homepage shows.
+     icon + active sandbox gear), and resting the pointer on it (~1.5 s)
+     or focusing it with the keyboard expands it in flow into the same full
+     navigation the homepage shows.
    - While a phone overlay drawer is open (authed only, panel shell), the
      .app-main column goes inert too — the topbar, the view, and the footer
      cannot take focus behind the drawer; the backdrop sits OUTSIDE .app-main
@@ -37,9 +39,16 @@ import { el, clear } from "/js/ui.js";
 
 /* The off-canvas drawer exists only when the sidebar is NOT static chrome:
    a phone viewport in the panel shell. The assistant route expands its fixed
-   left rail with CSS hover/focus-within (no drawer state). Keep this in
-   lockstep with the CSS breakpoint (@media max-width: 899px). */
+   left rail with hover-intent (.rail-open, toggled here) plus CSS
+   :focus-visible (no drawer state). Keep this in lockstep with the CSS
+   breakpoint (@media max-width: 899px). */
 const MOBILE_MQ = "(max-width: 899px)";
+/* Hover-intent for the desktop assistant rail: the pointer must rest on the
+   folded 56px sidebar this long before it expands, so merely traveling across
+   the rail on the way somewhere else never pops it open. Leaving cancels the
+   pending timer and folds immediately; keyboard focus expands via CSS with
+   no delay. */
+const ASSISTANT_HOVER_DELAY_MS = 1500;
 
 let drawerOpen = false;
 let modeAuthed = false;
@@ -47,9 +56,20 @@ let modeAssistant = false;
 let paletteHandler = null;
 let shellInitialized = false;
 let drawerOpener = null;
+let assistantRailTimer = null;
 
 function byId(id) {
   return document.getElementById(id);
+}
+
+/* Cancel a pending hover-intent expansion and fold the assistant rail. */
+function cancelAssistantRailHover() {
+  if (assistantRailTimer !== null) {
+    clearTimeout(assistantRailTimer);
+    assistantRailTimer = null;
+  }
+  const sidebar = byId("sidebar");
+  if (sidebar) sidebar.classList.remove("rail-open");
 }
 
 function isMobileViewport() {
@@ -253,6 +273,7 @@ export function setShellMode({ authed, assistant } = {}) {
   app.dataset.shell = modeAssistant ? "assistant" : "panel";
   app.dataset.authed = modeAuthed ? "true" : "false";
   if (modeChanged && drawerOpen) setDrawerOpen(false);
+  if (!modeAssistant || !modeAuthed) cancelAssistantRailHover();
   syncSidebarAccessibility();
   syncToggleStates();
   evacuateFocus();
@@ -316,6 +337,20 @@ export function initShell({ onPalette } = {}) {
         setDrawerOpen(false);
       }
     });
+    // Desktop assistant rail hover-intent: rest the pointer on the folded
+    // rail for ASSISTANT_HOVER_DELAY_MS before .rail-open expands it (a
+    // pointer merely passing over the rail leaves it folded). Keyboard focus
+    // is CSS-only and stays immediate; phones never hover-expand.
+    sidebar.addEventListener("mouseenter", () => {
+      if (!modeAuthed || !modeAssistant || isMobileViewport()) return;
+      if (assistantRailTimer !== null || sidebar.classList.contains("rail-open")) return;
+      assistantRailTimer = setTimeout(() => {
+        assistantRailTimer = null;
+        if (!modeAuthed || !modeAssistant || isMobileViewport()) return;
+        sidebar.classList.add("rail-open");
+      }, ASSISTANT_HOVER_DELAY_MS);
+    });
+    sidebar.addEventListener("mouseleave", cancelAssistantRailHover);
     // On phones the assistant rail has no hover: tapping its only visible
     // control (the home-icon wordmark) opens the sidebar as an overlay
     // drawer. Once open, the wordmark is a normal home link again.
@@ -339,6 +374,7 @@ export function initShell({ onPalette } = {}) {
     const mq = window.matchMedia(MOBILE_MQ);
     const onViewportChange = () => {
       if (!modeAssistant && !isMobileViewport() && drawerOpen) setDrawerOpen(false);
+      if (isMobileViewport()) cancelAssistantRailHover();
       syncSidebarAccessibility();
       syncToggleStates();
       evacuateFocus();

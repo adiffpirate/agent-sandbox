@@ -257,7 +257,7 @@ func TestAssistantRailPolish(t *testing.T) {
 	if !strings.Contains(gearPhone, "width: 44px") || !strings.Contains(gearPhone, "height: 44px") {
 		t.Errorf("the 640px .homebase-gear is not 44px — the gear must reach the phone touch target (Task 12)")
 	}
-	foldedHomePhone := cssBlock(t, m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark {`)
+	foldedHomePhone := cssBlock(t, m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {`)
 	if !strings.Contains(foldedHomePhone, "width: 44px") || !strings.Contains(foldedHomePhone, "height: 44px") {
 		t.Errorf("the 640px folded-rail home icon is not 44px — the home door must reach the phone touch target (Task 12)")
 	}

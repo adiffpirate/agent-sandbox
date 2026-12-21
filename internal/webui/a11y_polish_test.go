@@ -458,7 +458,7 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	// wordmark tap opens the same 320px/86vw overlay drawer as the homepage,
 	// main stays at the rail margin behind the backdrop, and the drawer's X
 	// (the touch Escape) becomes visible.
-	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar:hover,
+	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar.rail-open,
   .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
     width: var(--assistant-rail-w);
     padding: 12px 5px;
@@ -499,7 +499,7 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 			t.Errorf(".app-shell[data-shell='assistant'] .sidebar is missing %q — the assistant sidebar must be a fixed left rail", want)
 		}
 	}
-	openSidebar := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar:hover,
+	openSidebar := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar.rail-open,
 .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {`)
 	for _, want := range []string{"width: var(--sidebar-w)", "padding: 16px 14px 14px"} {
 		if !strings.Contains(openSidebar, want) {
@@ -510,7 +510,7 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	if !strings.Contains(railMain, "margin-left: var(--assistant-rail-w)") {
 		t.Errorf(".app-shell[data-shell='assistant'] .app-main is missing margin-left: var(--assistant-rail-w) — the stage must reserve the folded rail width beside it")
 	}
-	openMain := cssBlock(t, css, `.app-shell[data-shell="assistant"]:has(.sidebar:hover) .app-main,
+	openMain := cssBlock(t, css, `.app-shell[data-shell="assistant"]:has(.sidebar.rail-open) .app-main,
 .app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {`)
 	if !strings.Contains(openMain, "margin-left: var(--sidebar-w)") {
 		t.Errorf("hover/focus-expanded assistant app-main lost margin-left: var(--sidebar-w) — the framed agent must shrink beside the expanded sidebar")
@@ -518,13 +518,13 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 
 	// Folded: only the home icon remains (the full nav, including the active
 	// row's gear, returns when hovered/focused).
-	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark-text {
+	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark-text {
   display: none;
 }`) {
 		t.Errorf("the folded assistant sidebar does not hide the wordmark text — folded must show just the home icon")
 	}
-	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) #sidebar-nav,
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .sidebar-footer {
+	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) #sidebar-nav,
+.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-footer {
   display: none;
 }`) {
 		t.Errorf("the folded assistant sidebar does not hide the navigation/footer — folded shows only the home icon (no gear icon)")
@@ -548,7 +548,7 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	if !strings.Contains(m640, ".homebase-gear {") {
 		t.Errorf("the 640px block has no .homebase-gear rule — the gear must reach the 44px touch target on phones")
 	}
-	if !strings.Contains(m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) .wordmark {`) {
+	if !strings.Contains(m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {`) {
 		t.Errorf("the 640px block has no folded-rail home-icon 44px rule")
 	}
 

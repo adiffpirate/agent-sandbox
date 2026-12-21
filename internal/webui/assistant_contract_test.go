@@ -635,6 +635,26 @@ func TestAssistantRailMarkup(t *testing.T) {
 			t.Errorf("js/shell.js lost the mobile assistant tap-to-open drawer contract %q", want)
 		}
 	}
+	// Desktop hover-intent: the rail expands only after the pointer rests on
+	// it for ASSISTANT_HOVER_DELAY_MS (1500 ms), never on a bare :hover — a
+	// pointer merely traveling across the rail leaves it folded. Leaving
+	// cancels the timer and folds; keyboard focus stays immediate (CSS
+	// :focus-visible, pinned below).
+	for _, want := range []string{
+		`const ASSISTANT_HOVER_DELAY_MS = 1500;`,
+		`function cancelAssistantRailHover() {`,
+		`sidebar.classList.remove("rail-open");`,
+		`sidebar.addEventListener("mouseenter"`,
+		`sidebar.addEventListener("mouseleave", cancelAssistantRailHover);`,
+		`sidebar.classList.add("rail-open");`,
+		`}, ASSISTANT_HOVER_DELAY_MS);`,
+		`if (!modeAssistant || !modeAuthed) cancelAssistantRailHover();`,
+		`if (isMobileViewport()) cancelAssistantRailHover();`,
+	} {
+		if !strings.Contains(shell, want) {
+			t.Errorf("js/shell.js lost the assistant rail hover-intent contract %q", want)
+		}
+	}
 }
 
 // TestAssistantStageCSS pins the stage geometry and the z-order checklist:
@@ -726,18 +746,21 @@ func TestAssistantStageCSS(t *testing.T) {
 			t.Errorf("assistant .sidebar is missing %q — the sidebar must be fixed on the left folded to the narrow rail", want)
 		}
 	}
-	hoverRule := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar:hover,
+	hoverRule := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar.rail-open,
 .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {`)
 	for _, want := range []string{"width: var(--sidebar-w)", "padding: 16px 14px 14px"} {
 		if !strings.Contains(hoverRule, want) {
 			t.Errorf("the hover/focus-expanded assistant sidebar is missing %q — expanded must use the exact homepage sidebar geometry", want)
 		}
 	}
+	if strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:hover`) {
+		t.Errorf("app.css still expands the assistant sidebar on bare :hover — hover expansion must wait for shell.js hover-intent (.rail-open), or a pointer just crossing the rail pops it open")
+	}
 	mainOffset := cssBlock(t, css, `.app-shell[data-shell="assistant"] .app-main {`)
 	if !strings.Contains(mainOffset, "margin-left: var(--assistant-rail-w)") {
 		t.Errorf("assistant .app-main is missing margin-left: var(--assistant-rail-w) — the stage must reserve the folded rail width")
 	}
-	expandedOffset := cssBlock(t, css, `.app-shell[data-shell="assistant"]:has(.sidebar:hover) .app-main,
+	expandedOffset := cssBlock(t, css, `.app-shell[data-shell="assistant"]:has(.sidebar.rail-open) .app-main,
 .app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {`)
 	if !strings.Contains(expandedOffset, "margin-left: var(--sidebar-w)") {
 		t.Errorf("hover/focus-expanded assistant .app-main lost margin-left: var(--sidebar-w) — the framed agent must shrink beside the expanded sidebar")
@@ -745,7 +768,7 @@ func TestAssistantStageCSS(t *testing.T) {
 
 	// Folded: hide the wordmark text, the whole navigation (so the active
 	// row's gear is NOT shown), and the footer — only the home icon remains.
-	folded := `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(:hover):not(:has(:focus-visible)) `
+	folded := `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) `
 	if !strings.Contains(css, folded+`.wordmark-text {
   display: none;
 }`) {
