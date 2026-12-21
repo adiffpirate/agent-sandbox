@@ -2042,6 +2042,14 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .palette-search .palette-input { font-size: 16px; }
 }
 
+/* ---------------------------- resource charts --------------------------- */
+.chart-frame { width: 100%; min-width: 0; }
+.chart-svg { width: 100%; height: auto; display: block; }
+.chart-line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-axis { fill: var(--muted); font-size: 10px; }
+.chart-empty { color: var(--muted); font-size: 13px; margin: 0; padding: 12px 0; }
+
 /* ------------------------------- motion -------------------------------- */
 /* Motion is user-triggered only; respect the OS preference. The drawer
    slide, backdrop fade, card stagger, hover lift, and overlay entrance all
