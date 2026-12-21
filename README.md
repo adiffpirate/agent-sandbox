@@ -169,6 +169,13 @@ recognises it, says so, and asks for that one rebuild.
   HTTP on your home LAN, end to end: the framing requires the same scheme
   — an HTTPS panel could never frame an HTTP assistant (browsers block
   mixed content) — and HTTPS/remote access remain explicit non-goals.
+- **Monitor** — the **Monitoring** page shows a server health verdict (OK /
+  needs attention / critical) plus host and per-sandbox CPU, memory and disk
+  history charts; each sandbox page carries a read-only **Usage** card with
+  its own history modal. The daemon samples host-side numbers every 10
+  seconds (no root, no SSH), keeps history for **7, 15, 30 or 90 days** or a
+  custom **1–365 days** set from the page, and drops old samples when the
+  retention is shortened.
 - **Files** — browse, upload (≤ 2 GiB per file), download, delete the folder
   the assistant works in. **Activity & logs** — boot console, proxy,
   registry, and network tails.
@@ -252,7 +259,7 @@ installed service).
   cd tests/browser && go test ./airgap -count=1   # pure air-gap matcher (no browser, no gate)
   cd tests/browser
   ASB_BROWSER_E2E=1 go test -count=1 -v -timeout 15m \
-    -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestHomebaseAssistant|TestHomebasePalette'   # VM-free subset
+    -run 'TestFirstRunSetup|TestServerPageFlows|TestServerChromeAndDialogs|TestMonitoringPage|TestHomebaseAssistant|TestHomebasePalette'   # VM-free subset
   ```
 
   The full suite also drives one real 4 GB create and BOTH live assistant

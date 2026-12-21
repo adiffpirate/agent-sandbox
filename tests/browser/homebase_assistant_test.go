@@ -453,7 +453,7 @@ func TestHomebaseAssistant(t *testing.T) {
 	tab.waitExpr(`!!document.getElementById('sandbox-settings-panel')`, "settings panel open", 20*time.Second)
 	panelMeta := tab.jsStr(`(function(){var s=document.getElementById('sandbox-settings-panel');if(!s)return 'NOPANEL';var title=s.querySelector('.sandbox-panel-title');var close=s.querySelector('.sandbox-panel-close');var name=s.querySelector('.sb-name');var titles=all('#sandbox-settings-panel .card-title').map(function(t){return norm(t.textContent);}).join('|');var f=document.getElementById('assistant-frame');return [title?norm(title.textContent):'NOTITLE',close?'has-close':'no-close',String(close?close.getAttribute('aria-label'):''),name?norm(name.textContent):'NONAME',titles,String(s.querySelectorAll('.back-link').length),String(s.querySelectorAll('a.sb-open').length),String(document.getElementById('app').hasAttribute('inert')),String(s.contains(document.activeElement)),String(document.getElementById('sandbox-settings-button').getAttribute('aria-expanded')),f?(f.__keep==='marker'?'marker-kept':'marker-lost'):'NOFRAME'].join('|');})()`)
 	wantPanel := "Sandbox settings|has-close|Close sandbox settings|alpha|" +
-		"Internet access|Assistant|Address|Port forwarding|Global instructions|Password|Add-ons|Files \u00b7 Activity & logs|Stop sandbox|Reset to clean state|Delete sandbox|" +
+		"Internet access|Assistant|Address|Port forwarding|Global instructions|Password|Add-ons|Usage|Files \u00b7 Activity & logs|Stop sandbox|Reset to clean state|Delete sandbox|" +
 		"0|0|true|true|true|marker-kept"
 	if panelMeta != wantPanel {
 		t.Fatalf("settings panel = %q, want %q", panelMeta, wantPanel)

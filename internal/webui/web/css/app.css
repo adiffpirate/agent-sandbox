@@ -2046,6 +2046,7 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 .monitor-layout { display: flex; flex-direction: column; min-width: 0; }
 .monitor-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin: 12px 0 16px; }
 .monitor-controls .field { min-width: 160px; }
+.monitor-controls .field[hidden] { display: none; }
 .monitor-health { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); margin-bottom: 14px; }
 .health-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--status-stopped); }
 .health-dot.is-ok { background: var(--status-live); }

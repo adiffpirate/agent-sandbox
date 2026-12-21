@@ -13,7 +13,7 @@ export function formatBytes(bytes) {
   const KiB = 1024;
   if (bytes >= GiB) {
     const gb = bytes / GiB;
-    return (gb >= 10 ? Math.round(gb) : Math.round(gb * 10) / 10) + " GB";
+    return (gb >= 10 ? String(Math.round(gb)) : (Math.round(gb * 10) / 10).toFixed(1)) + " GB";
   }
   if (bytes >= MiB) return Math.round(bytes / MiB) + " MB";
   return Math.round(bytes / KiB) + " KB";

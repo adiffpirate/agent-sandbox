@@ -170,6 +170,7 @@ func TestVisualGallery(t *testing.T) {
 				s.cleanup()
 				return err
 			}
+			writeMonitoringFixture(t, stateDir, s.Alpha.ID, s.Beta.ID)
 			return nil
 		},
 	})
@@ -244,6 +245,8 @@ func TestVisualGallery(t *testing.T) {
 	galleryServerPage(tab, "d22-server")
 	galleryServerScrolledShot(tab, "d22b-server-cards-bottom")
 	galleryRunServerModals(tab, "d23", "")
+	galleryMonitoringPage(tab, "d24-monitoring")
+	galleryMonitoringUsageModal(tab, "d25-monitoring-usage-modal")
 
 	// --------------------------- command palette --------------------------------
 	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-palette-home")
@@ -311,6 +314,8 @@ func TestVisualGallery(t *testing.T) {
 	galleryServerPage(tab, "k13-server-dark")
 	galleryServerScrolledShot(tab, "k14-server-cards-bottom-dark")
 	galleryRunServerModals(tab, "k15", "-dark")
+	galleryMonitoringPage(tab, "k15b-monitoring-dark")
+	galleryMonitoringUsageModal(tab, "k15c-monitoring-usage-modal-dark")
 
 	// Assistant window 2 (dark): framed + expanded sidebar + panel top + panel danger.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
@@ -361,6 +366,11 @@ func TestVisualGallery(t *testing.T) {
 	tab.wantText("System image", "gallery-phone-server-page")
 	tab.settle(1200 * time.Millisecond)
 	tab.shot("m06-server-phone")
+
+	tab.call(`(function(){location.hash='#/monitoring';return 'OK';})()`, "gallery-phone-monitoring")
+	tab.waitExpr(`document.querySelectorAll('.monitor-server svg.chart-svg').length===3`, "phone monitoring charts", 20*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot("m06b-monitoring-phone")
 
 	tab.call(`(function(){location.hash='#/s/`+alphaID+`/files';return 'OK';})()`, "gallery-phone-files")
 	tab.waitExpr(`all('.file-row').length>=4`, "phone files listing", 20*time.Second)
@@ -812,6 +822,25 @@ func galleryServerPage(tab *browserTab, slug string) {
 	tab.wantText("System image", "gallery-server-page")
 	tab.settle(1500 * time.Millisecond)
 	tab.shot(slug)
+}
+
+func galleryMonitoringPage(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/monitoring';return 'OK';})()`, "gallery-monitoring")
+	tab.waitExpr(`document.querySelectorAll('.monitor-server svg.chart-svg').length===3`, "gallery-monitoring-charts", 20*time.Second)
+	tab.waitExpr(`document.querySelectorAll('section.monitor-sandbox').length===2`, "gallery-monitoring-sandboxes", 20*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+}
+
+func galleryMonitoringUsageModal(tab *browserTab, slug string) {
+	tab.call(`(function(){location.hash='#/s/`+alphaID+`';return 'OK';})()`, "gallery-monitoring-usage-alpha")
+	tab.waitExpr(`(function(){var n=document.querySelector('.sb-name');return !!(n&&norm(n.textContent)==='alpha');})()`, "alpha page for usage modal", 20*time.Second)
+	tab.cardAction("Usage", "View history", slug+"-open")
+	tab.waitExpr(`document.querySelectorAll('.usage-charts svg.chart-svg').length===3`, slug+"-charts", 15*time.Second)
+	tab.settle(1200 * time.Millisecond)
+	tab.shot(slug)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, slug+"-closed", 10*time.Second)
 }
 
 // galleryServerScrolledShot scrolls the System Settings column to the About
