@@ -162,9 +162,12 @@ func TestMonitoringPage(t *testing.T) {
 	tab.waitExpr(`document.querySelectorAll('section.monitor-sandbox').length === 2`, "sandbox cards", 20*time.Second)
 	tab.waitExpr(`(function(){var t=norm(document.body.innerText);return t.indexOf('Healthy')>=0 && t.indexOf('20%')>=0 && t.indexOf('6.0 GB of 16 GB')>=0 && t.indexOf('40 GB of 100 GB')>=0 && t.indexOf('0.42')>=0;})()`, "health and server values", 20*time.Second)
 
-	chartInfo := tab.jsStr(`(function(){var s=all('.monitor-server svg.chart-svg');var bad=s.filter(function(x){return x.getAttribute('role')!=='img'||!norm(x.getAttribute('aria-label'));});var cpu=document.querySelector('.monitor-server svg[aria-label="CPU % history"]');var mem=document.querySelector('.monitor-server svg[aria-label="Memory usage % history"]');var disk=document.querySelector('.monitor-server svg[aria-label="Disk usage % history"]');function paths(n){return n?n.querySelectorAll('path.chart-line').length:-1;}return s.length+'|'+bad.length+'|'+paths(cpu)+'|'+paths(mem)+'|'+paths(disk);})()`)
-	if chartInfo != "3|0|2|1|1" {
-		t.Fatalf("server chart contract = %q, want 3 charts, 0 bad aria, CPU gap split 2 paths, memory 1, disk 1", chartInfo)
+	chartInfo := tab.jsStr(`(function(){var s=all('.monitor-server svg.chart-svg');var bad=s.filter(function(x){var l=norm(x.getAttribute('aria-label'));return x.getAttribute('role')!=='img'||!l||l.indexOf(': ') < 0||l.indexOf(' to ') < 0||l.indexOf(', latest ') < 0;});var cpu=document.querySelector('.monitor-server svg[aria-label^="CPU % history"]');var mem=document.querySelector('.monitor-server svg[aria-label^="Memory usage % history"]');var disk=document.querySelector('.monitor-server svg[aria-label^="Disk usage % history"]');function paths(n){return n?n.querySelectorAll('path.chart-line').length:-1;}var xlabels=cpu?Array.from(cpu.querySelectorAll('text.chart-x-label')).filter(function(t){return norm(t.textContent).length>0;}).length:-1;return s.length+'|'+bad.length+'|'+paths(cpu)+'|'+paths(mem)+'|'+paths(disk)+'|'+xlabels;})()`)
+	if chartInfo != "3|0|2|1|1|2" {
+		t.Fatalf("server chart contract = %q, want 3 charts, 0 bad aria summaries, CPU gap split 2 paths, memory 1, disk 1, 2 time-axis labels", chartInfo)
+	}
+	if got := tab.jsStr(`all('section.monitor-sandbox').map(function(c){var s=c.querySelector('svg.chart-svg');return s?norm(s.getAttribute('aria-label')).split(':')[0]:'NO';}).join('|')`); got != "alpha CPU % history|beta CPU % history" {
+		t.Fatalf("sandbox chart aria labels = %q, want per-sandbox identity prefixes", got)
 	}
 
 	rows := tab.jsStr(`(function(){return all('section.monitor-sandbox').map(function(c){var n=c.querySelector('.monitor-sandbox-name');var st=c.querySelector('.monitor-sandbox-status');var nums=Array.from(c.querySelectorAll('.monitor-value-number')).map(function(x){return norm(x.textContent);}).join(',');return [c.getAttribute('data-sandbox-id'),norm(n?n.textContent:''),n?n.getAttribute('href'):'',norm(st?st.textContent:''),nums,String(c.querySelectorAll('svg.chart-svg').length)].join('|');}).join(';');})()`)
@@ -186,6 +189,12 @@ func TestMonitoringPage(t *testing.T) {
 	tab.waitExpr(`(function(){var m=document.querySelector('.modal');return !!(m&&norm(m.querySelector('.card-title').textContent)==='Usage');})()`, "Usage modal", 15*time.Second)
 	tab.waitExpr(`document.querySelectorAll('.usage-charts svg.chart-svg').length === 3`, "Usage modal charts", 15*time.Second)
 	tab.waitExpr(`(function(){var t=norm(document.querySelector('.usage-current').textContent);return t.indexOf('CPU 12%')>=0;})()`, "Usage modal current", 15*time.Second)
+	if got := tab.jsStr(`Array.from(document.querySelectorAll('.usage-charts .monitor-chart-caption')).map(function(n){return norm(n.textContent);}).join('|')`); got != "CPU %|Memory|Disk" {
+		t.Fatalf("Usage modal chart captions = %q, want CPU %%|Memory|Disk", got)
+	}
+	if got := tab.jsStr(`(function(){var s=document.querySelector('.usage-charts svg.chart-svg');var l=s?norm(s.getAttribute('aria-label')):'';return l.indexOf('alpha CPU % history: ')===0?'OK':'BAD:'+l;})()`); got != "OK" {
+		t.Fatalf("Usage modal chart aria label = %q, want alpha-prefixed summary", got)
+	}
 	tab.clickText(".modal .range-chip", "30 days", "m-usage-range-30d")
 	waitUntil(t, 10*time.Second, "modal 30d request", func() bool {
 		return tab.requestCount("/api/monitor?window=30d") >= 1
@@ -223,6 +232,7 @@ func TestMonitoringPage(t *testing.T) {
 	waitUntil(t, 10*time.Second, "retention 7 restored", func() bool {
 		return retentionOnDisk(fix.stateDir) == 7
 	})
+	tab.wantText("History is kept for 7 days.", "m-retention-note-7")
 
 	// Custom refusal (999) + valid custom (5) + restore 7.
 	tab.setField("Keep history", "custom")
@@ -238,11 +248,13 @@ func TestMonitoringPage(t *testing.T) {
 	waitUntil(t, 10*time.Second, "retention 5 persisted", func() bool {
 		return retentionOnDisk(fix.stateDir) == 5
 	})
+	tab.wantText("History is kept for 5 days.", "m-retention-note-5")
 	tab.setField("Keep history", "7")
 	tab.call(`jsClick('.retention-save')`, "m-retention-save-7b")
 	waitUntil(t, 10*time.Second, "retention 7 restored after custom", func() bool {
 		return retentionOnDisk(fix.stateDir) == 7
 	})
+	tab.wantText("History is kept for 7 days.", "m-retention-note-7b")
 
 	// 10s poll must not clobber a typed custom draft.
 	tab.setField("Keep history", "custom")
@@ -268,6 +280,40 @@ func TestMonitoringPage(t *testing.T) {
 	tab.shot("mon03-monitoring-phone")
 
 	// ------------------------------ final traps ------------------------------
+	tab.checkAirGap()
+	tab.checkNoDialogs()
+}
+
+// TestMonitoringPageEmpty pins the honest empty/no-history states on a fresh
+// VM-free fixture (no sandboxes, no history): the daemon's linked monitor
+// interval is long enough that no first sample arrives during the scenario.
+func TestMonitoringPageEmpty(t *testing.T) {
+	gate(t)
+	fix := startFixtureWithOptions(t, "monitoring-empty", &modelCfg{}, fixtureOptions{})
+	defer fix.teardown()
+	fix.bootstrapPassphrase(t, monitoringPass)
+
+	alloc, cancelAlloc := chromeAllocator(t)
+	defer cancelAlloc()
+	tab := openTab(t, alloc, fix.panelHost())
+	defer tab.cancelTab()
+
+	tab.navigate(fix.baseURL + "/")
+	tab.signInUI(monitoringPass)
+	tab.waitForShellAuthed("true")
+	tab.clickText(`a.nav-link[href="#/monitoring"]`, "Monitoring", "me-nav-monitoring")
+	tab.waitExpr(`location.hash === "#/monitoring"`, "empty monitoring hash", 10*time.Second)
+	tab.waitExpr(`(function(){var t=norm(document.body.innerText);return t.indexOf('Collecting the first sample\u2026')>=0 && t.indexOf('No sandboxes yet.')>=0;})()`, "monitoring empty states", 20*time.Second)
+	if got := tab.jsStr(`Array.from(document.querySelectorAll('.monitor-server .monitor-value-number')).map(function(n){return norm(n.textContent);}).join(',')`); got != "\u2014,\u2014,\u2014,\u2014" {
+		t.Fatalf("empty server values = %q, want all em dashes", got)
+	}
+	if got := tab.jsStr(`(function(){var e=all('.monitor-server .chart-empty');if(e.length!==3)return 'COUNT:'+e.length;return e.every(function(x){return norm(x.textContent)==='No history in this range.';})?'OK':'BAD';})()`); got != "OK" {
+		t.Fatalf("empty chart states = %q, want 3 honest empty lines", got)
+	}
+	if got := tab.jsStr(`String(all('section.monitor-sandbox').length)`); got != "0" {
+		t.Fatalf("empty fixture rendered %s sandbox cards, want 0", got)
+	}
+	tab.shot("mon04-monitoring-empty")
 	tab.checkAirGap()
 	tab.checkNoDialogs()
 }

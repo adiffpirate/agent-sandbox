@@ -181,6 +181,101 @@ func TestSamplerHostAndSandboxCPU(t *testing.T) {
 	}
 }
 
+func TestSamplerProcStatFailureResetsSandboxBaseline(t *testing.T) {
+	files := map[string][]byte{
+		"/proc/stat":            []byte("cpu  100 0 100 700 100 0 0 0 0 0\n"),
+		"/proc/4242/stat":       []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 30 20 0 0 0 0 0 0 0\n"),
+		"/instances/a/qemu.pid": []byte("4242\n"),
+	}
+	readFile := func(path string) ([]byte, error) {
+		if data, ok := files[path]; ok {
+			return data, nil
+		}
+		return nil, errors.New("missing " + path)
+	}
+	s := newSampler()
+	s.readFile = readFile
+	s.statFS = func(_ string, st *syscall.Statfs_t) error { return nil }
+	s.running = func(string, string) bool { return true }
+	dir := t.TempDir()
+	sb := SandboxInfo{ID: "a", Folder: dir, SessionImage: "", QEMUPID: "/instances/a/qemu.pid"}
+	t0 := time.Unix(1_700_000_000, 0)
+
+	_ = s.sample(t0, dir, []SandboxInfo{sb}) // baseline
+	files["/proc/stat"] = []byte("cpu  150 0 150 1100 0 0 0 0 0 0\n")
+	files["/proc/4242/stat"] = []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 45 25 0 0 0 0 0 0 0\n")
+	good := s.sample(t0.Add(10*time.Second), dir, []SandboxInfo{sb})
+	if good.Sandboxes["a"].CPUPct == nil {
+		t.Fatal("good tick CPUPct = nil, want computed")
+	}
+
+	// Stat read fails for one tick: CPU must be omitted and the baseline reset.
+	delete(files, "/proc/4242/stat")
+	files["/proc/stat"] = []byte("cpu  200 0 200 1500 0 0 0 0 0 0\n")
+	fail := s.sample(t0.Add(20*time.Second), dir, []SandboxInfo{sb})
+	if fail.Sandboxes["a"].CPUPct != nil {
+		t.Errorf("failed proc stat tick CPUPct = %v, want nil", *fail.Sandboxes["a"].CPUPct)
+	}
+	// Next successful read establishes a fresh baseline: CPU still omitted.
+	files["/proc/4242/stat"] = []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 70 30 0 0 0 0 0 0 0\n")
+	files["/proc/stat"] = []byte("cpu  250 0 250 1900 0 0 0 0 0 0\n")
+	recover := s.sample(t0.Add(30*time.Second), dir, []SandboxInfo{sb})
+	if recover.Sandboxes["a"].CPUPct != nil {
+		t.Errorf("recovery tick CPUPct = %v, want nil while establishing new baseline", *recover.Sandboxes["a"].CPUPct)
+	}
+	// Following tick computes an honest delta (20 proc ticks / 400 host ticks = 5%).
+	files["/proc/4242/stat"] = []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 80 40 0 0 0 0 0 0 0\n")
+	files["/proc/stat"] = []byte("cpu  300 0 300 2200 0 0 0 0 0 0\n")
+	next := s.sample(t0.Add(40*time.Second), dir, []SandboxInfo{sb})
+	if next.Sandboxes["a"].CPUPct == nil || math.Abs(*next.Sandboxes["a"].CPUPct-5) > 0.01 {
+		t.Errorf("next tick CPUPct = %v, want 5", next.Sandboxes["a"].CPUPct)
+	}
+}
+
+func TestSamplerHostStatFailureDoesNotSkewSandboxCPU(t *testing.T) {
+	files := map[string][]byte{
+		"/proc/stat":            []byte("cpu  100 0 100 700 100 0 0 0 0 0\n"),
+		"/proc/4242/stat":       []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 30 20 0 0 0 0 0 0 0\n"),
+		"/instances/a/qemu.pid": []byte("4242\n"),
+	}
+	readFile := func(path string) ([]byte, error) {
+		if data, ok := files[path]; ok {
+			return data, nil
+		}
+		return nil, errors.New("missing " + path)
+	}
+	s := newSampler()
+	s.readFile = readFile
+	s.statFS = func(_ string, st *syscall.Statfs_t) error { return nil }
+	s.running = func(string, string) bool { return true }
+	dir := t.TempDir()
+	sb := SandboxInfo{ID: "a", Folder: dir, SessionImage: "", QEMUPID: "/instances/a/qemu.pid"}
+	t0 := time.Unix(1_700_000_000, 0)
+
+	_ = s.sample(t0, dir, []SandboxInfo{sb}) // baseline
+	files["/proc/stat"] = []byte("cpu  150 0 150 1100 0 0 0 0 0 0\n")
+	files["/proc/4242/stat"] = []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 45 25 0 0 0 0 0 0 0\n")
+	good := s.sample(t0.Add(10*time.Second), dir, []SandboxInfo{sb})
+	if good.Sandboxes["a"].CPUPct == nil || math.Abs(*good.Sandboxes["a"].CPUPct-5) > 0.01 {
+		t.Fatalf("good tick CPUPct = %v, want 5", good.Sandboxes["a"].CPUPct)
+	}
+	// Host stat read fails on tick 2 while the sandbox's proc ticks advance.
+	delete(files, "/proc/stat")
+	files["/proc/4242/stat"] = []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 55 35 0 0 0 0 0 0 0\n")
+	skip := s.sample(t0.Add(20*time.Second), dir, []SandboxInfo{sb})
+	if skip.Sandboxes["a"].CPUPct != nil {
+		t.Errorf("host-failure tick CPUPct = %v, want nil", *skip.Sandboxes["a"].CPUPct)
+	}
+	// Host returns on tick 3: host delta covers 2 intervals (800 ticks), proc
+	// delta must also cover 2 intervals (40 ticks) -> 5%, not 2.5%.
+	files["/proc/stat"] = []byte("cpu  230 0 230 1740 0 0 0 0 0 0\n")
+	files["/proc/4242/stat"] = []byte("4242 (qemu) S 1 2 3 4 5 6 7 8 0 0 75 35 0 0 0 0 0 0 0\n")
+	back := s.sample(t0.Add(30*time.Second), dir, []SandboxInfo{sb})
+	if back.Sandboxes["a"].CPUPct == nil || math.Abs(*back.Sandboxes["a"].CPUPct-5) > 0.01 {
+		t.Errorf("after host failure CPUPct = %v, want 5 (no skew)", back.Sandboxes["a"].CPUPct)
+	}
+}
+
 func TestSamplerStoppedSandboxRecordsZerosAndDisk(t *testing.T) {
 	dir := t.TempDir()
 	image := filepath.Join(dir, "vm-session-disk.qcow2")

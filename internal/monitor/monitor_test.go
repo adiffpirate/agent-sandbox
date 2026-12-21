@@ -138,7 +138,14 @@ func TestMonitorSetRetentionPrunesImmediatelyAndPersists(t *testing.T) {
 		},
 	}
 	writeSamplesFile(t, dir, []Sample{oldSample, recentSample})
-	sandboxes := func() []SandboxInfo { return []SandboxInfo{{ID: "alpha"}} }
+	ids := []string{"alpha", "ghost"}
+	sandboxes := func() []SandboxInfo {
+		out := make([]SandboxInfo, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, SandboxInfo{ID: id})
+		}
+		return out
+	}
 
 	m := New(Config{StateDir: dir, RetentionDays: 30, Sandboxes: sandboxes})
 	snap := m.View(0)
@@ -149,6 +156,7 @@ func TestMonitorSetRetentionPrunesImmediatelyAndPersists(t *testing.T) {
 		t.Fatalf("initial sandboxes = %v, want alpha+ghost", snap.Sandboxes)
 	}
 
+	ids = []string{"alpha"}
 	m.SetRetention(7)
 	snap = m.View(0)
 	if snap.RetentionDays != 7 {
@@ -181,6 +189,94 @@ func TestMonitorSetRetentionPrunesImmediatelyAndPersists(t *testing.T) {
 	m.SetRetention(999)
 	if got := m.View(0).RetentionDays; got != 15 {
 		t.Errorf("invalid SetRetention changed retention to %d, want 15", got)
+	}
+}
+
+func TestMonitorNewCompactsExpiredAndDeletedOnLoad(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	writeSamplesFile(t, dir, []Sample{
+		{
+			T:    now.Add(-10 * 24 * time.Hour).Unix(),
+			Host: HostMetrics{CPUPct: ptrF(1)},
+			Sandboxes: map[string]SandboxMetrics{
+				"alpha": {Running: true, CPUPct: ptrF(1)},
+				"ghost": {Running: false, CPUPct: ptrF(0)},
+			},
+		},
+		{
+			T:    now.Add(-time.Hour).Unix(),
+			Host: HostMetrics{CPUPct: ptrF(2)},
+			Sandboxes: map[string]SandboxMetrics{
+				"alpha": {Running: true, CPUPct: ptrF(2)},
+				"ghost": {Running: false, CPUPct: ptrF(0)},
+			},
+		},
+	})
+	provider := func() []SandboxInfo { return []SandboxInfo{{ID: "alpha"}} }
+	m := New(Config{StateDir: dir, RetentionDays: 7, Sandboxes: provider})
+	snap := m.View(0)
+	if len(snap.Host) != 1 {
+		t.Fatalf("View(0) host points after load = %d, want 1 (expired dropped at load)", len(snap.Host))
+	}
+	if _, ok := snap.Sandboxes["ghost"]; ok {
+		t.Error("deleted ghost series survived load-time compaction")
+	}
+	reloaded := New(Config{StateDir: dir, RetentionDays: 7, Sandboxes: provider})
+	if got := len(reloaded.View(0).Host); got != 1 {
+		t.Errorf("reloaded host points = %d, want 1 (file compacted at load)", got)
+	}
+	if _, ok := reloaded.View(0).Sandboxes["ghost"]; ok {
+		t.Error("reloaded file still contains ghost series")
+	}
+}
+
+func TestMonitorStartUsesConfiguredInterval(t *testing.T) {
+	m := New(Config{StateDir: t.TempDir(), Interval: 3 * time.Second})
+	var got time.Duration
+	ch := make(chan time.Time)
+	m.now = func() time.Time { return time.Unix(1_700_000_000, 0) }
+	m.newTicker = func(d time.Duration) (<-chan time.Time, func()) {
+		got = d
+		return ch, func() {}
+	}
+	m.Start()
+	m.Stop()
+	if got != 3*time.Second {
+		t.Errorf("ticker interval = %s, want configured 3s", got)
+	}
+}
+
+func TestMonitorViewClipsBeforeCloning(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	var samples []Sample
+	for i := 0; i < 3000; i++ {
+		age := time.Duration(2999-i) * 10 * time.Second
+		samples = append(samples, Sample{
+			T: now.Add(-age).Unix(),
+			Host: HostMetrics{
+				CPUPct:         ptrF(float64(i % 100)),
+				MemUsedBytes:   ptrI(1),
+				MemTotalBytes:  ptrI(2),
+				DiskUsedBytes:  ptrI(1),
+				DiskTotalBytes: ptrI(2),
+			},
+			Sandboxes: map[string]SandboxMetrics{
+				"alpha": {Running: true, CPUPct: ptrF(float64(i % 50)), DiskBytes: ptrI(1000)},
+			},
+		})
+	}
+	writeSamplesFile(t, dir, samples)
+	m := New(Config{StateDir: dir, RetentionDays: 7})
+	allocs := testing.AllocsPerRun(1, func() {
+		snap := m.View(30 * time.Second)
+		if len(snap.Host) == 0 {
+			t.Fatal("clipped view has no host points")
+		}
+	})
+	if allocs > 4000 {
+		t.Errorf("View(30s) allocated %.0f objects on a 3000-sample history; want <= 4000 (clip before cloning)", allocs)
 	}
 }
 

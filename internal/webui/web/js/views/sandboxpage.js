@@ -387,6 +387,7 @@ export function renderSandboxPage(ctx, id, mount, { embedded = false } = {}) {
 
   const modals = createSandboxModals({
     sandboxId: id,
+    sandboxName: () => (detail && detail.name) || id,
     settings,
     isRunning,
     patch: patchSettings,

@@ -106,9 +106,12 @@ func repoRoot() (string, error) {
 	return filepath.Dir(filepath.Dir(filepath.Dir(thisFile))), nil
 }
 
-// buildDaemon compiles the real agentsandboxd once (plain `go build -o`, no
-// ldflags: the version stays "dev", which scenario (d) pins in the About
-// card). The output goes to a temp dir; the repo tree stays clean.
+// buildDaemon compiles the real agentsandboxd once. One link-time seam is
+// stamped: main.monitorInterval=1h so the browser scenarios' seeded
+// monitoring history stays the latest sample while the panel's own 10s poll
+// is exercised (main.version is NOT stamped, so the build stays dev — the
+// About card pin in scenario (d)). The output goes to a temp dir; the repo
+// tree stays clean.
 func buildDaemon() (string, error) {
 	root, err := repoRoot()
 	if err != nil {
@@ -119,7 +122,7 @@ func buildDaemon() (string, error) {
 		return "", err
 	}
 	bin := filepath.Join(dir, "agentsandboxd")
-	cmd := exec.Command("go", "build", "-o", bin, "./cmd/agentsandboxd")
+	cmd := exec.Command("go", "build", "-ldflags", "-X main.monitorInterval=1h", "-o", bin, "./cmd/agentsandboxd")
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build agentsandboxd: %w: %s", err, out)

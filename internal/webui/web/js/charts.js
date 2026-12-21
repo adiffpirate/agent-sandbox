@@ -20,6 +20,12 @@ function niceMax(value) {
   return step * base;
 }
 
+function timeLabel(seconds) {
+  const d = new Date(seconds * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 export function lineChart({
   points = [],
   max = null,
@@ -66,16 +72,21 @@ export function lineChart({
     return (i / (list.length - 1)) * plotW;
   };
 
+  const baseLabel = label || "Resource history";
+  const latestVal = present[present.length - 1];
+  const minVal = Math.min(...present);
+  const maxVal = Math.max(...present);
+  const summary = baseLabel + ": " + format(minVal) + " to " + format(maxVal) + ", latest " + format(latestVal);
+
   const svg = svgEl("svg");
   svg.setAttribute("class", "chart-svg");
   svg.setAttribute("viewBox", "0 0 " + width + " " + height);
   svg.setAttribute("preserveAspectRatio", compact ? "none" : "xMidYMid meet");
   svg.setAttribute("role", "img");
-  const ariaLabel = label || "Resource history";
-  svg.setAttribute("aria-label", ariaLabel);
+  svg.setAttribute("aria-label", summary);
 
   const title = svgEl("title");
-  title.textContent = ariaLabel;
+  title.textContent = summary;
   svg.appendChild(title);
 
   const grid = svgEl("line");
@@ -102,6 +113,22 @@ export function lineChart({
     zeroLabel.setAttribute("text-anchor", "start");
     zeroLabel.textContent = format(0);
     svg.appendChild(zeroLabel);
+
+    const startLabel = svgEl("text");
+    startLabel.setAttribute("class", "chart-axis chart-x-label");
+    startLabel.setAttribute("x", String(padL));
+    startLabel.setAttribute("y", String(height - 3));
+    startLabel.setAttribute("text-anchor", "start");
+    startLabel.textContent = timeLabel(tMin);
+    svg.appendChild(startLabel);
+
+    const endLabel = svgEl("text");
+    endLabel.setAttribute("class", "chart-axis chart-x-label");
+    endLabel.setAttribute("x", String(width - padR));
+    endLabel.setAttribute("y", String(height - 3));
+    endLabel.setAttribute("text-anchor", "end");
+    endLabel.textContent = timeLabel(tMax);
+    svg.appendChild(endLabel);
   }
 
   let run = [];

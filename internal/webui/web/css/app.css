@@ -2047,6 +2047,7 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 .monitor-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin: 12px 0 16px; }
 .monitor-controls .field { min-width: 160px; }
 .monitor-controls .field[hidden] { display: none; }
+.monitor-controls .retention-help { flex-basis: 100%; margin: 0; }
 .monitor-health { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); margin-bottom: 14px; }
 .health-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--status-stopped); }
 .health-dot.is-ok { background: var(--status-live); }
@@ -2091,6 +2092,7 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .chart-grid { stroke: var(--line); stroke-width: 1; }
 .chart-axis { fill: var(--muted); font-size: 10px; }
+.chart-x-label { font-size: 9px; }
 .chart-empty { color: var(--muted); font-size: 13px; margin: 0; padding: 12px 0; }
 
 /* ------------------------------- motion -------------------------------- */

@@ -107,6 +107,8 @@ export function renderMonitor(ctx) {
   retentionError.hidden = true;
   retentionError.setAttribute("role", "alert");
   controls.appendChild(retentionError);
+  controls.appendChild(el("p", "panel-note retention-help",
+    "Older samples are deleted. Shorter retention frees space immediately; a longer one applies from now on."));
   layout.appendChild(controls);
 
   const dataError = el("p", "error-line");
@@ -392,21 +394,22 @@ export function renderMonitor(ctx) {
       }
 
       const series = Array.isArray(row.series) ? row.series : [];
+      const name = row.name || row.id;
       mountChart(parts.charts.cpu, lineChart({
         points: series.map((p) => ({ t: p.t, v: typeof p.cpuPct === "number" ? p.cpuPct : null })),
         max: 100,
         format: formatPercent,
-        label: "CPU % history",
+        label: name + " CPU % history",
       }));
       mountChart(parts.charts.mem, lineChart({
         points: series.map((p) => ({ t: p.t, v: typeof p.memBytes === "number" ? p.memBytes : null })),
         format: formatBytes,
-        label: "Memory history",
+        label: name + " Memory history",
       }));
       mountChart(parts.charts.disk, lineChart({
         points: series.map((p) => ({ t: p.t, v: typeof p.diskBytes === "number" ? p.diskBytes : null })),
         format: formatBytes,
-        label: "Disk history",
+        label: name + " Disk history",
       }));
     }
     for (const [id, parts] of Array.from(sandboxCards)) {

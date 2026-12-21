@@ -55,6 +55,7 @@ func TestMonitoringPageAndShellContract(t *testing.T) {
 		"Healthy", "Needs attention", "Critical", "Collecting the first sample",
 		"No sandboxes yet.", "1 hour", "24 hours", "7 days", "30 days", "All",
 		"lineChart", "apiFetch", "cleanup", "clearTimeout",
+		"Older samples are deleted. Shorter retention frees space immediately; a longer one applies from now on.",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("js/views/monitor.js lost %q", want)

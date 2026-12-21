@@ -247,9 +247,11 @@ func (s *sampler) sample(now time.Time, stateDir string, sandboxes []SandboxInfo
 		Sandboxes: make(map[string]SandboxMetrics, len(sandboxes)),
 	}
 	var hostDeltaTotal uint64
+	hostOK := false
 
 	if data, err := s.readFile("/proc/stat"); err == nil {
 		if total, idle, ok := parseCPUStat(data); ok {
+			hostOK = true
 			if s.hostPrev.valid && total > s.hostPrev.total && idle >= s.hostPrev.idle {
 				deltaTotal := total - s.hostPrev.total
 				hostDeltaTotal = deltaTotal
@@ -301,14 +303,27 @@ func (s *sampler) sample(now time.Time, stateDir string, sandboxes []SandboxInfo
 			m.Running = true
 			pid := s.readPID(sb.QEMUPID)
 			if pid > 0 {
+				cpuOK := false
 				if data, err := s.readFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
 					if ticks, ok := parseProcCPUTicks(data); ok {
-						if prev, exists := s.procPrev[sb.ID]; exists && prev.pid == pid && hostDeltaTotal > 0 && ticks >= prev.ticks {
-							pct := float64(ticks-prev.ticks) / float64(hostDeltaTotal) * 100
-							m.CPUPct = ptrF(clampPct(pct))
+						cpuOK = true
+						if hostOK {
+							if prev, exists := s.procPrev[sb.ID]; exists && prev.pid == pid && hostDeltaTotal > 0 && ticks >= prev.ticks {
+								pct := float64(ticks-prev.ticks) / float64(hostDeltaTotal) * 100
+								m.CPUPct = ptrF(clampPct(pct))
+							}
+							// Advance the baseline only when the host baseline also
+							// advanced; a transient host read failure must leave both
+							// spanning the same interval on recovery.
+							s.procPrev[sb.ID] = procCounter{pid: pid, ticks: ticks}
 						}
-						s.procPrev[sb.ID] = procCounter{pid: pid, ticks: ticks}
 					}
+				}
+				if !cpuOK {
+					// A missing/unparseable proc stat resets the baseline so the
+					// next tick omits CPU instead of fabricating a double-interval
+					// delta.
+					delete(s.procPrev, sb.ID)
 				}
 				if data, err := s.readFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
 					if rss, ok := parseProcRSS(data); ok {

@@ -1008,6 +1008,19 @@ export function createSandboxModals(page) {
     const line = errorLine();
     const current = el("p", "usage-current", "Collecting the first sample\u2026");
     const charts = el("div", "usage-charts");
+    function chartSlot(caption) {
+      const wrap = el("div", "monitor-chart");
+      wrap.appendChild(el("div", "monitor-chart-caption", caption));
+      const body = el("div", "monitor-chart-body");
+      wrap.appendChild(body);
+      return { wrap, body };
+    }
+    const cpuSlot = chartSlot("CPU %");
+    const memSlot = chartSlot("Memory");
+    const diskSlot = chartSlot("Disk");
+    charts.appendChild(cpuSlot.wrap);
+    charts.appendChild(memSlot.wrap);
+    charts.appendChild(diskSlot.wrap);
     const rangeBox = el("div", "range-chips");
     const ranges = [
       { key: "1h", label: "1 hour" },
@@ -1038,22 +1051,25 @@ export function createSandboxModals(page) {
         const latest = row ? row.latest : null;
         current.textContent = currentText(latest);
         const series = row && Array.isArray(row.series) ? row.series : [];
-        clear(charts);
-        charts.appendChild(lineChart({
+        const sandboxLabel = typeof page.sandboxName === "function" ? page.sandboxName() : (page.sandboxId || "Sandbox");
+        clear(cpuSlot.body);
+        cpuSlot.body.appendChild(lineChart({
           points: series.map((p) => ({ t: p.t, v: typeof p.cpuPct === "number" ? p.cpuPct : null })),
           max: 100,
           format: formatPercent,
-          label: "CPU % history",
+          label: sandboxLabel + " CPU % history",
         }));
-        charts.appendChild(lineChart({
+        clear(memSlot.body);
+        memSlot.body.appendChild(lineChart({
           points: series.map((p) => ({ t: p.t, v: typeof p.memBytes === "number" ? p.memBytes : null })),
           format: formatBytes,
-          label: "Memory history",
+          label: sandboxLabel + " Memory history",
         }));
-        charts.appendChild(lineChart({
+        clear(diskSlot.body);
+        diskSlot.body.appendChild(lineChart({
           points: series.map((p) => ({ t: p.t, v: typeof p.diskBytes === "number" ? p.diskBytes : null })),
           format: formatBytes,
-          label: "Disk history",
+          label: sandboxLabel + " Disk history",
         }));
       } catch (err) {
         if (!handle || !handle.node.isConnected) return;

@@ -91,8 +91,12 @@ type Snapshot struct {
 type Config struct {
 	StateDir      string
 	RetentionDays int
-	Sandboxes     func() []SandboxInfo
-	Logf          func(string)
+	// Interval overrides the sampling cadence (defaults to SampleInterval).
+	// The browser acceptance harness links a long interval so seeded history
+	// stays deterministic; production keeps the 10s default.
+	Interval  time.Duration
+	Sandboxes func() []SandboxInfo
+	Logf      func(string)
 }
 
 func ptrF(v float64) *float64 { return &v }

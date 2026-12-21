@@ -28,6 +28,7 @@ type Monitor struct {
 	mu        sync.Mutex
 	sampleMu  sync.Mutex
 	retention int
+	interval  time.Duration
 	samples   []Sample
 	tickCount int
 	started   bool
@@ -43,6 +44,9 @@ func New(cfg Config) *Monitor {
 	if cfg.RetentionDays < MinRetentionDays || cfg.RetentionDays > MaxRetentionDays {
 		cfg.RetentionDays = DefaultRetentionDays
 	}
+	if cfg.Interval <= 0 {
+		cfg.Interval = SampleInterval
+	}
 	m := &Monitor{
 		cfg:       cfg,
 		now:       time.Now,
@@ -50,6 +54,7 @@ func New(cfg Config) *Monitor {
 		statFS:    syscall.Statfs,
 		running:   vm.Running,
 		retention: cfg.RetentionDays,
+		interval:  cfg.Interval,
 		stopCh:    make(chan struct{}),
 		doneCh:    make(chan struct{}),
 	}
@@ -62,6 +67,10 @@ func New(cfg Config) *Monitor {
 	path := filepath.Join(cfg.StateDir, "monitoring", "samples.jsonl")
 	m.history = loadHistory(path, cfg.Logf)
 	m.samples = m.history.samples
+	// Compaction on load: a restart after downtime (or a crash between a
+	// retention change and its compact write) must not serve expired samples
+	// or deleted-sandbox series, and the file self-heals immediately.
+	m.compactLocked(m.now())
 	return m
 }
 
@@ -97,7 +106,7 @@ func (m *Monitor) Start() {
 	_ = m.sampler.sample(m.now(), m.cfg.StateDir, m.sandboxInfos())
 	m.sampleMu.Unlock()
 
-	tick, stopTicker := m.newTicker(SampleInterval)
+	tick, stopTicker := m.newTicker(m.interval)
 	go m.loop(tick, stopTicker)
 }
 
@@ -188,27 +197,31 @@ func (m *Monitor) View(window time.Duration) Snapshot {
 	m.mu.Lock()
 	nowUnix := m.now().Unix()
 	retention := m.retention
-	samples := cloneSamples(m.samples)
+	var clipped, healthSamples []Sample
+	var latest *Sample
+	if n := len(m.samples); n > 0 {
+		last := m.samples[n-1]
+		l := cloneSample(last)
+		latest = &l
+		// evaluateHealth only reads the latest sample and the last 60s; clone
+		// just that tail rather than the whole retained history.
+		tailStart := n - 1
+		for tailStart > 0 && m.samples[tailStart-1].T >= last.T-60 {
+			tailStart--
+		}
+		healthSamples = cloneSamples(m.samples[tailStart:])
+		startIdx := 0
+		if window > 0 {
+			cutoff := nowUnix - int64(window.Seconds())
+			for startIdx < n && m.samples[startIdx].T < cutoff {
+				startIdx++
+			}
+		}
+		clipped = cloneSamples(m.samples[startIdx:])
+	}
 	m.mu.Unlock()
 
-	health := evaluateHealth(samples)
-	var latest *Sample
-	if len(samples) > 0 {
-		l := cloneSample(samples[len(samples)-1])
-		latest = &l
-	}
-
-	cutoff := int64(0)
-	if window > 0 {
-		cutoff = nowUnix - int64(window.Seconds())
-	}
-	clipped := make([]Sample, 0, len(samples))
-	for _, s := range samples {
-		if window > 0 && s.T < cutoff {
-			continue
-		}
-		clipped = append(clipped, s)
-	}
+	health := evaluateHealth(healthSamples)
 
 	hostSamples := make([]Sample, len(clipped))
 	for i, s := range clipped {

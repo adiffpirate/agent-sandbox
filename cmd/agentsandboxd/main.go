@@ -32,6 +32,12 @@ import (
 // start; nothing stamps internal/api.Version itself (see api/version.go).
 var version = "dev"
 
+// monitorInterval is the resource-sampler cadence as a duration string.
+// Production uses the 10s default; the browser acceptance harness links a
+// longer interval so seeded monitoring history stays the latest sample while
+// the panel's own poll is still exercised.
+var monitorInterval = "10s"
+
 // newRootHandler assembles the panel wiring: the authenticated API keeps the
 // "/api/" subtree (its own middleware wraps auth around the API mux), and
 // everything else falls through to the embedded web panel. Go's ServeMux
@@ -181,9 +187,14 @@ func run(args []string) error {
 	logf := daemonLogf()
 	// The resource-history sampler starts before serving and compacts/flushes
 	// on shutdown. Its sandbox list is read live from the registry each tick.
+	interval := monitor.SampleInterval
+	if d, err := time.ParseDuration(monitorInterval); err == nil && d > 0 {
+		interval = d
+	}
 	mon := monitor.New(monitor.Config{
 		StateDir:      *stateDir,
 		RetentionDays: cfg.MonitoringRetentionDays,
+		Interval:      interval,
 		Logf:          logf,
 		Sandboxes: func() []monitor.SandboxInfo {
 			sandboxes := reg.List()
