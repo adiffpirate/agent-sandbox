@@ -634,6 +634,10 @@ func TestAssistantRailMarkup(t *testing.T) {
 		`wm.setAttribute("aria-controls", "sidebar");`,
 		`wm.setAttribute("aria-expanded", expanded);`,
 		`wm.removeAttribute("aria-controls");`,
+		// The gear's click closes the sheet BEFORE its panel opens, so the
+		// bubbled click must not re-open the sheet over the panel: button-
+		// originated clicks stay with their button.
+		`origin.closest("button")`,
 	} {
 		if !strings.Contains(shell, want) {
 			t.Errorf("js/shell.js lost the phone assistant strip tap/aria contract %q", want)

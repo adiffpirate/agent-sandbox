@@ -357,6 +357,15 @@ export function initShell({ onPalette } = {}) {
       // a normal home link, and an OPEN sheet's links/gear behave as usual
       // (the branch below).
       if (!drawerOpen && modeAssistant && isMobileViewport()) {
+        // A click that ORIGINATED on an in-sidebar button (the settings gear,
+        // which closes the sheet before opening its panel) belongs to that
+        // button: re-opening here would drop the sheet over the panel the
+        // same click just raised. Folded, the strip's only buttons are
+        // hidden, so the wordmark and every empty pixel remain openers.
+        const origin = event.target;
+        if (origin && typeof origin.closest === "function" && origin.closest("button")) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         setDrawerOpen(true);
@@ -385,21 +394,27 @@ export function initShell({ onPalette } = {}) {
   }
 
   // Viewport changes resync the sidebar's effective visibility: below 900px
-  // it is a closed drawer; at or above it is static chrome. A drawer that
-  // was open on a phone does not survive a resize to desktop.
+  // it is a closed drawer (or, in the assistant route, the top strip); at or
+  // above it the sidebar is static chrome. A drawer that was open on a phone
+  // does not survive a resize to desktop. The resync rides BOTH the
+  // matchMedia change event and window resize (idempotent either way): the
+  // mq event is the contract, the resize event the belt-and-braces for
+  // emulated/embedded viewports where the mq event can lag a frame behind
+  // the applied metrics — the strip's aria opener must not lag the geometry.
+  const onViewportChange = () => {
+    if (!modeAssistant && !isMobileViewport() && drawerOpen) setDrawerOpen(false);
+    if (isMobileViewport()) cancelAssistantRailHover();
+    syncSidebarAccessibility();
+    syncToggleStates();
+    evacuateFocus();
+  };
   if (typeof window.matchMedia === "function") {
     const mq = window.matchMedia(MOBILE_MQ);
-    const onViewportChange = () => {
-      if (!modeAssistant && !isMobileViewport() && drawerOpen) setDrawerOpen(false);
-      if (isMobileViewport()) cancelAssistantRailHover();
-      syncSidebarAccessibility();
-      syncToggleStates();
-      evacuateFocus();
-    };
     onViewportChange();
     if (typeof mq.addEventListener === "function") mq.addEventListener("change", onViewportChange);
     else if (typeof mq.addListener === "function") mq.addListener(onViewportChange);
   }
+  window.addEventListener("resize", onViewportChange);
 
   shellInitialized = true;
 }

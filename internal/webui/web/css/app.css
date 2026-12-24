@@ -2019,10 +2019,13 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .app-shell[data-shell="assistant"] .sidebar.drawer-open .sidebar-close {
     display: inline-flex;
   }
-  /* The stage sits BELOW the strip, never beside a rail. */
+  /* The stage sits BELOW the strip, never beside a rail. The rail's
+     margin-left transition is desktop-only motion: on phones a resize must
+     snap, never slide the stage sideways. */
   .app-shell[data-shell="assistant"] .app-main {
     margin-left: 0;
     margin-top: var(--assistant-top-h);
+    transition: none;
   }
   .topbar { padding: 10px 14px; gap: 8px; }
   .command-trigger { padding: 7px 9px; }
