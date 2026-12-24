@@ -410,9 +410,18 @@ func TestVisualGallery(t *testing.T) {
 	tab.modalClick("Cancel", "gallery-phone-instructions-cancel")
 	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "phone instructions modal closed", 10*time.Second)
 
-	// Assistant window 3 (phone): the settings panel over the frame.
+	// Assistant window 3 (phone): the 48px top strip with the framed agent
+	// full-width under it, the tap-opened top sheet over the frame, then the
+	// settings panel over the frame.
 	tab.setAgentOrigin(seed.Alpha.Ports.AgentWeb)
 	galleryEnterAssistant(tab)
+	tab.shot("m13-assistant-phone-strip")
+	tab.call(`(function(){var sb=document.getElementById('sidebar');if(!sb)return 'NOSB';sb.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return 'OK';})()`, "gallery-phone-strip-open")
+	tab.waitExpr(`document.getElementById('app').classList.contains('drawer-open')`, "phone assistant sheet open", 10*time.Second)
+	tab.settle(600 * time.Millisecond)
+	tab.shot("m14-assistant-phone-sheet")
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "phone assistant sheet closed", 10*time.Second)
 	galleryPanelTopShot(tab, "m11-panel-phone")
 	galleryLeaveAssistant(tab)
 	// GAP-1 closed (round 5): the stopped assistant's Start door on the
