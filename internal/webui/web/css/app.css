@@ -1968,6 +1968,12 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
     transform: none;
     visibility: visible;
     overflow: hidden;
+    /* The strip and the panel shell's off-canvas drawer are DIFFERENT
+       geometries of the same element: the base drawer's transform/visibility
+       transition would morph one into the other (the strip sliding across
+       the screen) whenever the shell mode or viewport flips. The sheet's
+       entrance is a keyframe, not a transition; the strip simply appears. */
+    transition: none;
   }
   .app-shell[data-shell="assistant"] .sidebar .sidebar-head {
     flex: 1 1 auto;

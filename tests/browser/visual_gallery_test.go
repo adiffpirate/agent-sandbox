@@ -903,6 +903,10 @@ func galleryPaletteWalk(tab *browserTab, prefix, theme string) {
 func galleryEnterAssistant(tab *browserTab) {
 	tab.call(`(function(){location.hash='#/s/`+alphaID+`/assistant';return 'OK';})()`, "gallery-assistant-enter")
 	tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "assistant frame loaded", 30*time.Second)
+	// A clean rest state on entry: focus carried over from the previous page
+	// (the settings panel's folded-rail fallback lands on the wordmark) would
+	// pin the rail open through the focus-expansion contract.
+	galleryBlurSidebarFocus(tab, "assistant-entry")
 }
 
 // galleryLeaveAssistant exits to the dashboard, settles strays, and clears
@@ -920,6 +924,14 @@ func galleryLeaveAssistant(tab *browserTab) {
 // toggle opens the phone panel drawer — shoots, and folds/closes it.
 func galleryDrawerShot(tab *browserTab, slug, opener string) {
 	if opener == "rail" {
+		// A genuine boundary crossing: leave the rail first (whatever the
+		// pointer's prior position is), let Chrome settle the leave, then
+		// rest on the rail so the hover-intent timer fires. A pointer that
+		// already sits inside the rail — or one that arrives in the same
+		// tick as its own leave — never sees an enter, and the rail stays
+		// folded under a shot that claims to show it expanded.
+		tab.parkPointerAway()
+		tab.settle(150 * time.Millisecond)
 		tab.hoverSelector("#sidebar", slug+"-hover")
 		tab.waitExpr(`document.getElementById('sidebar').getBoundingClientRect().width >= 259`, slug+"-expanded", 5*time.Second)
 	} else {
@@ -930,11 +942,26 @@ func galleryDrawerShot(tab *browserTab, slug, opener string) {
 	tab.shot(slug)
 	if opener == "rail" {
 		tab.parkPointerAway()
+		// Rest state, honestly: pointer away AND focus off the rail. The rail's
+		// keyboard-focus expansion is a real contract, and the settings panel's
+		// focus restore deliberately lands on the wordmark while the rail is
+		// folded (so focus never strands on <body>) — a programmatic focus there
+		// would pin the rail open in a rest-state shot. A real user who moved
+		// the pointer away holds no focus in the rail; synthesize that.
+		galleryBlurSidebarFocus(tab, slug)
 		tab.waitExpr(`document.getElementById('sidebar').getBoundingClientRect().width <= 57`, slug+"-folded", 5*time.Second)
 		return
 	}
 	tab.pressKey(kb.Escape)
 	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, slug+"-closed", 5*time.Second)
+}
+
+// galleryBlurSidebarFocus releases focus from inside the sidebar — the
+// synthetic rest-state release galleryDrawerShot and the assistant entry
+// need so a stray programmatic focus (the panel's folded-rail fallback) can
+// not stand in for a keyboard user parking on the rail.
+func galleryBlurSidebarFocus(tab *browserTab, slug string) {
+	tab.call(`(function(){var a=document.activeElement;if(a&&a.closest&&a.closest('#sidebar')){a.blur();}return 'OK';})()`, slug+"-blur")
 }
 
 // galleryPanelTopShot opens the gear settings panel and shoots its top.

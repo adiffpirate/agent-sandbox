@@ -407,12 +407,14 @@ ungated wizard step 1 (w06) plus its steps 2-5 (w08-w11, round-5 GAP-2 —
 the dark ramp carries the whole ungated walk's tail) and the amber commit's
 hover on the fixed paper (k10b, round-5 RES-3 — the ramp where the
 theme-flipped wash used to leak a dark slab under fixed-light paper ink));
-and 14 phone-390x844 (dashboard,
+and 16 phone-390x844 (dashboard,
 drawer, palette, wizard under the gate, sandbox page, server, monitoring,
 files — the
 frame carrying the MIN-5/CAR-1 verb-attachment tripwire, the verbs pinned to
 the name row — logs, Internet +
-instructions modals, panel over the frame, the assistant-stopped frame
+instructions modals, panel over the frame, the assistant top strip with the
+framed agent full-width under it (m13) and its tap-opened top sheet (m14),
+the assistant-stopped frame
 (m12, round-5 GAP-1 — the Start door's phone rendering), and the
 wizard-walk fixture's ungated wizard step 1 (w07)).
 
