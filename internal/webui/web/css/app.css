@@ -2273,5 +2273,5 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
    a 328px container on the smallest phones. */
 @media (max-width: 400px) {
   .range-chips { gap: 6px; }
-  .range-chip { padding: 6px 8px; }
+  .range-chip { padding: 6px 8px; font-size: 12px; }
 }

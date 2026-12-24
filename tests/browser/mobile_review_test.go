@@ -200,6 +200,15 @@ func TestMobileReviewShots(t *testing.T) {
 	tab.setViewport(360, 740)
 	tab.settle(400 * time.Millisecond)
 	tab.shot("r08-dashboard-360")
+	// 360 chip-row evidence (review round 2: the five-chip row had to fit the
+	// smallest phones' container, not just 390 — the ≤400px step-down is
+	// verified here, not just by arithmetic).
+	tab.call(`(function(){location.hash='#/monitoring';return 'OK';})()`, "r-360-monitoring")
+	tab.waitExpr(`document.querySelectorAll('.range-chip').length===5`, "r-360-chips", 20*time.Second)
+	tab.settle(500 * time.Millisecond)
+	tab.shot("r08b-monitoring-360")
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "r-360-monitoring-back")
+	tab.waitExpr(`location.hash==='#/'`, "r-360-back", 20*time.Second)
 	if len(framed) > 0 {
 		sb := framed[0]
 		tab.setAgentOrigin(sb.AgentWebPort)
