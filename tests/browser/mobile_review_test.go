@@ -174,7 +174,22 @@ func TestMobileReviewShots(t *testing.T) {
 		})()`); err == nil {
 			t.Logf("open-first-session %s: %v", sb.Agent, v)
 		}
-		tab.settle(1500 * time.Millisecond)
+		// Wait for the composer to MOUNT before shooting the chat view: a
+		// fixed settle races the agent UI's boot and can capture a blank
+		// session body (review round 3 polish #1). Non-fatal polling — an
+		// agent UI without a composer simply keeps whatever view it had.
+		composerDeadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(composerDeadline) {
+			if v, err := tab.inFrame(agentPrefix, `(function(){
+				return !!(document.querySelector('textarea') ||
+					document.querySelector('[contenteditable="true"]') ||
+					document.querySelector('input[placeholder*="Ask"]'));
+			})()`); err == nil && v == true {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		tab.settle(800 * time.Millisecond)
 		tab.shot(fmt.Sprintf("r0%d-assistant-%s-chat-phone", 5+i, sb.Agent))
 		tab.call(`(function(){var s=document.getElementById('sidebar');s.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return 'OK';})()`, "r-sheet-open-"+sb.ID)
 		tab.waitExpr(`document.getElementById('app').classList.contains('drawer-open')`, "r-sheet-"+sb.ID, 10*time.Second)
@@ -233,6 +248,24 @@ func TestMobileReviewShots(t *testing.T) {
 		tab.shot("r11-assistant-412")
 		tab.call(`(function(){location.hash='#/';return 'OK';})()`, "r-412-leave")
 		tab.waitExpr(`location.hash==='#/'`, "r-412-dashboard", 20*time.Second)
+		tab.clearAgentOrigin()
+	}
+
+	// Landscape phone (review round 3 polish #2): the ≤899px breakpoint also
+	// covers landscape phones and small tablets — capture the strip + framed
+	// agent there so the evidence set matches the breakpoint story.
+	tab.setViewport(844, 390)
+	tab.settle(600 * time.Millisecond)
+	tab.shot("r12-dashboard-landscape")
+	if len(framed) > 0 {
+		sb := framed[0]
+		tab.setAgentOrigin(sb.AgentWebPort)
+		tab.call(fmt.Sprintf(`(function(){location.hash='#/s/%s/assistant';return 'OK';})()`, sb.ID), "r-landscape-assistant")
+		tab.waitExpr(`(function(){var f=document.getElementById('assistant-frame');return !!(f&&f.dataset.loaded==='true');})()`, "r-landscape-loaded", 60*time.Second)
+		tab.settle(1200 * time.Millisecond)
+		tab.shot("r13-assistant-landscape")
+		tab.call(`(function(){location.hash='#/';return 'OK';})()`, "r-landscape-leave")
+		tab.waitExpr(`location.hash==='#/'`, "r-landscape-dashboard", 20*time.Second)
 		tab.clearAgentOrigin()
 	}
 
