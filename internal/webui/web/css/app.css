@@ -334,6 +334,13 @@ a { color: inherit; }
 }
 .sidebar .sidebar-close { display: none; flex: none; }
 
+/* Strip affordance: a quiet menu glyph riding the RIGHT edge of the phone
+   assistant strip, so the full-width bar reads as tappable. Hidden
+   everywhere except the phone assistant folded strip (the 899px block
+   shows it there and hides it once the sheet opens — the drawer head's X
+   owns the right edge then). Sprite glyph only: no new asset (air-gap). */
+.sidebar-strip-hint { display: none; }
+
 /* The sandbox settings gear: mounted by assistant.js inside the ACTIVE
    sandbox row's action slot — inside the row's box, aligned to the far
    right beside the sandbox name. Folded into the assistant rail it becomes
@@ -533,6 +540,18 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
    (65) < palette (70). */
 .app-shell[data-shell="assistant"] {
   --assistant-rail-w: 56px;
+  --assistant-top-h: 48px;
+  /* A DEFINITE, non-scrolling viewport box: the height stack ends at svh,
+     the conservative unit — the assistant parent never scrolls, so browser
+     chrome is always shown and svh equals the visible area on every Chrome
+     Android toolbar configuration (the send-button-behind-the-bottom-
+     address-bar bug class). overflow:hidden keeps the document itself from
+     scrolling the stage under that chrome. */
+  min-height: 0;
+  height: 100vh;
+  height: 100dvh;
+  height: 100svh;
+  overflow: hidden;
 }
 .app-shell[data-shell="assistant"] .topbar { display: none; }
 .app-shell[data-shell="assistant"] .footer-note { display: none; }
@@ -548,9 +567,14 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   position: relative;
   max-width: none;
   padding: 0;
-  height: 100vh;
-  height: 100dvh;
-  overflow: hidden; /* the stage fills the space beside the sidebar; the assistant UI owns its own scrolling */
+  /* main is a flex item of .app-main inside the definite shell: flex fills
+     it exactly (a percentage/viewport height here would double-count the
+     phone strip's margin-top and push the stage's bottom under the fold).
+     The stage's absolute inset:0 then fills main; the assistant UI owns its
+     own scrolling. */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 .app-shell[data-shell="assistant"] .sidebar {
   left: 0;
@@ -575,22 +599,28 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
 /* Folded rail (not hovered / not focused): show ONLY the wordmark's home
    icon. The full navigation (including the active sandbox row's gear) is
    hidden until hover/focus expands the sidebar — expanded uses the untouched
-   base sidebar styles, so it is literally the homepage sidebar. */
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-head {
-  justify-content: center;
-}
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {
-  width: 40px; height: 40px;
-  padding: 0;
-  justify-content: center;
-  gap: 0;
-}
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark-text {
-  display: none;
-}
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) #sidebar-nav,
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-footer {
-  display: none;
+   base sidebar styles, so it is literally the homepage sidebar.
+
+   DESKTOP-ONLY: phones replace the folded rail with the top strip (the
+   899px block below gives the strip its own geometry, wordmark text and
+   menu hint included), so the icon-only rules must not leak onto them. */
+@media (min-width: 900px) {
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-head {
+    justify-content: center;
+  }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {
+    width: 40px; height: 40px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark-text {
+    display: none;
+  }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) #sidebar-nav,
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-footer {
+    display: none;
+  }
 }
 
 /* The assistant iframe fills the stage; the frame itself is styled by the
@@ -1917,43 +1947,82 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
      content here, so the X rides the drawer head. Scoped to .sidebar so it
      outranks the base hide (same specificity, later in the file). */
   .sidebar .sidebar-close { display: inline-flex; }
-  /* On phones hover does not exist: keep the assistant rail folded at 56px
-     (even if a desktop rail-open class lingered through a resize) and open
-     it as an overlay drawer (same width as the homepage drawer) when its
-     home-icon wordmark is tapped, leaving the framed agent at full width
-     behind the backdrop instead of squeezing it to a strip. */
+  /* On phones hover does not exist and a fixed LEFT rail would eat 56px of
+     a ~390px screen: the assistant route's shared sidebar becomes a slim
+     48px TOP strip (home glyph + wordmark + menu hint) and tapping ANYWHERE
+     on it opens the navigation as a full-width top sheet over a backdrop —
+     the framed agent keeps the full width behind it. A desktop .rail-open /
+     :focus-visible lingering through a resize must not widen the strip. */
+  .app-shell[data-shell="assistant"] .sidebar {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: auto;
+    width: auto;
+    height: var(--assistant-top-h);
+    flex-direction: row;
+    align-items: center;
+    padding: 0 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--sidebar-line);
+    transform: none;
+    visibility: visible;
+    overflow: hidden;
+  }
+  .app-shell[data-shell="assistant"] .sidebar .sidebar-head {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
   .app-shell[data-shell="assistant"] .sidebar.rail-open,
   .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
-    width: var(--assistant-rail-w);
-    padding: 12px 5px;
+    width: auto;
+    height: var(--assistant-top-h);
+    padding: 0 10px;
   }
   .app-shell[data-shell="assistant"]:has(.sidebar.rail-open) .app-main,
   .app-shell[data-shell="assistant"]:has(.sidebar :focus-visible) .app-main {
-    margin-left: var(--assistant-rail-w);
+    margin-left: 0;
   }
-  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-head {
-    justify-content: center;
-  }
-  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .wordmark {
-    width: 40px; height: 40px;
-    padding: 0;
-    justify-content: center;
-    gap: 0;
-  }
-  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .wordmark-text {
-    display: none;
-  }
+  /* Folded strip: the wordmark KEEPS its text (this bar is the header),
+     the navigation and footer wait for the sheet, the menu hint shows. */
   .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-nav,
   .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-footer {
     display: none;
   }
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-strip-hint {
+    display: inline-flex;
+    align-items: center;
+    color: var(--sidebar-muted);
+  }
+  /* Open: the strip morphs IN PLACE into a full-width top sheet (the
+     homepage's left drawer would cover the very bar that opened it),
+     capped by the dynamic-viewport stack and scrolling internally when
+     tall. The sheet's entrance is one short drop (collapsed under
+     prefers-reduced-motion by the universal rule at the foot of the file). */
   .app-shell[data-shell="assistant"].drawer-open .sidebar {
-    width: min(320px, 86vw);
+    width: auto;
+    height: auto;
+    max-height: 85vh;
+    max-height: 85dvh;
+    max-height: 85svh;
+    flex-direction: column;
+    align-items: stretch;
     padding: 16px 14px 14px;
+    overflow-x: hidden;
+    overflow-y: auto;
     box-shadow: var(--shadow-lg);
+    animation: assistant-sheet-drop 0.22s var(--ease);
+  }
+  .app-shell[data-shell="assistant"].drawer-open .sidebar .sidebar-strip-hint {
+    display: none;
   }
   .app-shell[data-shell="assistant"] .sidebar.drawer-open .sidebar-close {
     display: inline-flex;
+  }
+  /* The stage sits BELOW the strip, never beside a rail. */
+  .app-shell[data-shell="assistant"] .app-main {
+    margin-left: 0;
+    margin-top: var(--assistant-top-h);
   }
   .topbar { padding: 10px 14px; gap: 8px; }
   .command-trigger { padding: 7px 9px; }
@@ -2065,12 +2134,11 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .field-row { flex-direction: column; gap: 0; }
   .field-row .field { flex: none; }
   .panel-setup input[type="text"], .panel-setup input[type="password"] { padding: 10px 12px; min-height: 44px; }
-  /* The in-row gear and the folded rail's home icon reach the 44px touch
-     target on phones. */
+  /* The in-row gear reaches the 44px touch target on phones. The folded
+     assistant rail's home icon no longer needs a 44px rule: on phones the
+     assistant chrome is the 48px full-width strip and the WHOLE strip is
+     the tap target. */
   .homebase-gear { width: 44px; height: 44px; }
-  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {
-    width: 44px; height: 44px;
-  }
   .nav-link { padding: 8px 10px; min-height: 44px; }
   .back-link { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
   .chip-x { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
@@ -2137,6 +2205,14 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 .chart-empty { color: var(--muted); font-size: 13px; margin: 0; padding: 12px 0; }
 
 /* ------------------------------- motion -------------------------------- */
+/* The phone assistant top sheet's ONE entrance: a short drop from above its
+   open edge, so the sheet reads as coming from the strip that opened it.
+   User-triggered (the tap), and collapsed by the universal
+   prefers-reduced-motion rule below. */
+@keyframes assistant-sheet-drop {
+  from { transform: translateY(-12px); opacity: 0.6; }
+}
+
 /* Motion is user-triggered only; respect the OS preference. The drawer
    slide, backdrop fade, card stagger, hover lift, and overlay entrance all
    collapse to an instant, static presentation here — and smooth scrolling

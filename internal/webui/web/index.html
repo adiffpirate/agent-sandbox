@@ -88,14 +88,16 @@ try {
 <!-- Homebase shell (Task 3.1, plan §1.8). ONE sidebar — on desktop it is
      fixed chrome; on phones (max-width 899px) it becomes the same DOM sliding
      in as an off-canvas drawer behind #home-drawer-backdrop; in the assistant
-     route the same DOM is fixed on the left as a narrow rail (home icon +
-     the active sandbox's gear) that expands on hover/focus into the exact
-     homepage sidebar, pushing the framed agent beside it. The topbar carries
-     the mobile menu button, the contextual title, the command-palette
-     trigger, and the one primary "New sandbox" action. data-shell flips to
-     "assistant" and data-authed to "false" for guests via js/shell.js; the
-     CSS keys off both, so a signed-out visitor never sees an authenticated
-     affordance flash. -->
+     route on desktop the same DOM is fixed on the left as a narrow rail that
+     expands on hover/focus into the exact homepage sidebar, pushing the
+     framed agent beside it, and on phones it is a slim full-width TOP strip
+     (home glyph + wordmark + menu hint) whose whole surface opens the
+     navigation as a top-sheet drawer over the full-width framed agent. The
+     topbar carries the mobile menu button, the contextual title, the
+     command-palette trigger, and the one primary "New sandbox" action.
+     data-shell flips to "assistant" and data-authed to "false" for guests via
+     js/shell.js; the CSS keys off both, so a signed-out visitor never sees an
+     authenticated affordance flash. -->
 <div id="app" class="app-shell" data-shell="panel" data-authed="false">
 
   <aside id="sidebar" class="sidebar" aria-label="Homebase">
@@ -119,6 +121,13 @@ try {
       <button id="sidebar-close" class="icon-btn sidebar-close" type="button" aria-label="Close navigation">
         <svg class="icon"><use href="#icon-x"></use></svg>
       </button>
+      <!-- The phone assistant strip's affordance: a quiet menu glyph on the
+           bar's right edge, saying the WHOLE bar opens navigation (tapping
+           anywhere on the strip opens the top sheet — shell.js). Sprite
+           glyph only (air-gap rule); aria-hidden — for assistive tech the
+           wordmark's aria-controls + synced aria-expanded (shell.js, while
+           phones+assistant) carry the opener's state. -->
+      <span class="sidebar-strip-hint" aria-hidden="true"><svg class="icon"><use href="#icon-list"></use></svg></span>
     </div>
     <!-- Wayfinding (spec): the real destinations in the words a
          non-technical person recognises — Sandboxes (the day-to-day home,

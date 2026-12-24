@@ -5,11 +5,12 @@
    toggle), the topbar (mobile drawer toggle, contextual title,
    command-palette trigger, the one primary "New sandbox" action),
    the drawer mechanics (ONE <aside id="sidebar"> that becomes an off-canvas
-   drawer on phones and, in the assistant route, a fixed LEFT rail that
+   drawer on phones; in the assistant route a fixed LEFT rail on desktop that
    expands on hover-intent (~0.3 s rest) or keyboard focus into the exact
-   homepage sidebar — never a second sidebar DOM), the backdrop, focus
-   handling, and the auth-aware mode switch
-   the CSS reads via #app[data-shell] / #app[data-authed].
+   homepage sidebar, and a slim full-width TOP strip on phones whose whole
+   surface opens the navigation as a top-sheet drawer — never a second
+   sidebar DOM), the backdrop, focus handling, and the auth-aware mode
+   switch the CSS reads via #app[data-shell] / #app[data-authed].
 
    Mode contract:
    - data-shell="panel" (default) | "assistant" — Task 3.2 sets assistant
@@ -19,11 +20,14 @@
      nowhere is a fake affordance (spec decision).
    - The sidebar is inert + aria-hidden whenever it is not effectively
      visible (phone drawer closed in the panel shell), so keyboard focus and
-     assistive tech never land in hidden chrome. In the assistant route the
-     fixed left sidebar is always visible: folded it is a narrow rail (home
-     icon + active sandbox gear), and resting the pointer on it (~0.3 s)
-     or focusing it with the keyboard expands it in flow into the same full
-     navigation the homepage shows.
+     assistive tech never land in hidden chrome. In the assistant route on
+     DESKTOP the fixed left sidebar is always visible: folded it is a narrow
+     rail (home icon), and resting the pointer on it (~0.3 s) or focusing it
+     with the keyboard expands it in flow into the same full navigation the
+     homepage shows. On PHONES it is the top strip: tapping anywhere on it
+     opens the top-sheet drawer (the wordmark carries aria-controls + the
+     synced aria-expanded while phones+assistant, because the topbar toggle
+     is hidden in that shell).
    - While a phone overlay drawer is open (authed only, panel shell), the
      .app-main column goes inert too — the topbar, the view, and the footer
      cannot take focus behind the drawer; the backdrop sits OUTSIDE .app-main
@@ -37,11 +41,12 @@
 
 import { el, clear } from "/js/ui.js";
 
-/* The off-canvas drawer exists only when the sidebar is NOT static chrome:
-   a phone viewport in the panel shell. The assistant route expands its fixed
-   left rail with hover-intent (.rail-open, toggled here) plus CSS
-   :focus-visible (no drawer state). Keep this in lockstep with the CSS
-   breakpoint (@media max-width: 899px). */
+/* The off-canvas drawer exists when the sidebar is NOT static chrome: a
+   phone viewport in the panel shell, and (as the top-sheet morph of its own
+   strip) the phone assistant route. Desktop expands the assistant rail with
+   hover-intent (.rail-open, toggled here) plus CSS :focus-visible — no
+   drawer state. Keep this in lockstep with the CSS breakpoint
+   (@media max-width: 899px). */
 const MOBILE_MQ = "(max-width: 899px)";
 /* Hover-intent for the desktop assistant rail: the pointer must rest on the
    folded 56px sidebar this long before it expands, so merely traveling across
@@ -123,12 +128,26 @@ function focusablesInSidebar() {
 }
 
 /* Every drawer control announces the same state: the topbar toggle carries
-   aria-controls="sidebar". The assistant route expands by hover/focus CSS
-   (there is no toggle button). */
+   aria-controls="sidebar". The desktop assistant route expands by hover/focus
+   CSS (there is no toggle button); the PHONE assistant strip's opener is its
+   wordmark (the topbar is hidden in that shell), so while phones+assistant
+   the wordmark carries aria-controls="sidebar" and the synced aria-expanded
+   like any other toggle — everywhere else it stays a plain home link with no
+   toggle semantics. */
 function syncToggleStates() {
   const expanded = drawerOpen && modeAuthed ? "true" : "false";
   for (const node of document.querySelectorAll('[aria-controls="sidebar"]')) {
     node.setAttribute("aria-expanded", expanded);
+  }
+  const wm = document.querySelector("#sidebar .wordmark");
+  if (wm) {
+    if (modeAssistant && isMobileViewport()) {
+      wm.setAttribute("aria-controls", "sidebar");
+      wm.setAttribute("aria-expanded", expanded);
+    } else {
+      wm.removeAttribute("aria-controls");
+      wm.removeAttribute("aria-expanded");
+    }
   }
 }
 
@@ -331,6 +350,18 @@ export function initShell({ onPalette } = {}) {
   const sidebar = byId("sidebar");
   if (sidebar) {
     sidebar.addEventListener("click", (event) => {
+      // Phones have no hover, and in the assistant route the sidebar IS a
+      // slim top strip: tapping ANYWHERE on it — the wordmark included, but
+      // also its empty area — opens the navigation as a top-sheet drawer.
+      // The wordmark alone was too small a door. Desktop keeps the wordmark
+      // a normal home link, and an OPEN sheet's links/gear behave as usual
+      // (the branch below).
+      if (!drawerOpen && modeAssistant && isMobileViewport()) {
+        event.preventDefault();
+        event.stopPropagation();
+        setDrawerOpen(true);
+        return;
+      }
       if (!drawerOpen) return;
       const target = event.target;
       if (target && typeof target.closest === "function" && target.closest("a[href]")) {
@@ -351,20 +382,6 @@ export function initShell({ onPalette } = {}) {
       }, ASSISTANT_HOVER_DELAY_MS);
     });
     sidebar.addEventListener("mouseleave", cancelAssistantRailHover);
-    // On phones the assistant rail has no hover: tapping its only visible
-    // control (the home-icon wordmark) opens the sidebar as an overlay
-    // drawer. Once open, the wordmark is a normal home link again.
-    const assistantHome = sidebar.querySelector(".wordmark");
-    if (assistantHome) {
-      assistantHome.addEventListener("click", (event) => {
-        if (!modeAssistant || !isMobileViewport() || drawerOpen) return;
-        event.preventDefault();
-        // Don't let the sidebar's link-click close handler immediately shut
-        // the drawer we just opened.
-        event.stopPropagation();
-        setDrawerOpen(true);
-      });
-    }
   }
 
   // Viewport changes resync the sidebar's effective visibility: below 900px

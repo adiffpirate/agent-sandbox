@@ -250,16 +250,22 @@ func TestAssistantRailPolish(t *testing.T) {
 		t.Errorf("index.html wordmark is not using the home icon in place of the old ◆ mark")
 	}
 
-	// The 640px block grows the gear and folded rail home icon to the 44px
-	// phone touch target.
+	// The 640px block grows the gear to the 44px phone touch target. The
+	// assistant route's phone touch target is no longer a folded rail's home
+	// icon: on phones the assistant chrome is the 48px full-width TOP strip
+	// and the WHOLE strip is the tap target (48 >= the 44px floor).
 	m640 := braceBlock(t, css, "@media (max-width: 640px)")
 	gearPhone := cssBlock(t, m640, ".homebase-gear {")
 	if !strings.Contains(gearPhone, "width: 44px") || !strings.Contains(gearPhone, "height: 44px") {
 		t.Errorf("the 640px .homebase-gear is not 44px — the gear must reach the phone touch target (Task 12)")
 	}
-	foldedHomePhone := cssBlock(t, m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {`)
-	if !strings.Contains(foldedHomePhone, "width: 44px") || !strings.Contains(foldedHomePhone, "height: 44px") {
-		t.Errorf("the 640px folded-rail home icon is not 44px — the home door must reach the phone touch target (Task 12)")
+	m899 := braceBlock(t, css, "@media (max-width: 899px)")
+	strip := cssBlock(t, m899, `.app-shell[data-shell="assistant"] .sidebar {`)
+	if !strings.Contains(strip, "height: var(--assistant-top-h)") {
+		t.Errorf("the phone assistant strip carries no height token — the strip IS the phone tap target and must clear the 44px floor")
+	}
+	if !strings.Contains(css, "--assistant-top-h: 48px") {
+		t.Errorf("the assistant strip token is not 48px — below the comfortable phone bar height / at the touch floor")
 	}
 
 	// Tokens only in every new/changed block.
@@ -267,7 +273,7 @@ func TestAssistantRailPolish(t *testing.T) {
 		".homebase-gear:active":  gearActive,
 		".wordmark-home":         home,
 		".homebase-gear (640px)": gearPhone,
-		".folded home (640px)":   foldedHomePhone,
+		".phone strip (899px)":   strip,
 	} {
 		if strings.Contains(block, "#") {
 			t.Errorf("%s uses a raw hex color — the Task 12 rail polish stays on the token ramp", name)
