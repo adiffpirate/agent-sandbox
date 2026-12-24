@@ -158,6 +158,24 @@ func TestMobileReviewShots(t *testing.T) {
 		tab.waitExpr(`(function(){var sb=document.getElementById('sidebar');var r=sb.getBoundingClientRect();return Math.abs(r.height-48)<=1&&Math.abs(r.width-window.innerWidth)<=2;})()`, "r-assistant-strip-"+sb.ID, 10*time.Second)
 		tab.settle(1500 * time.Millisecond)
 		tab.shot(fmt.Sprintf("r0%d-assistant-%s-strip-phone", 5+i, sb.Agent))
+		// Best-effort: open the first session INSIDE the framed agent UI so the
+		// next shot evidences the composer's geometry, not just an empty
+		// state. The in-frame eval runs in an isolated world (DOM reads and
+		// element.click() work); an agent whose UI has no session row simply
+		// keeps whatever view it had — the shot stays honest either way.
+		agentPrefix := fmt.Sprintf("http://%s:%d", strings.Split(host, ":")[0], sb.AgentWebPort)
+		if v, err := tab.inFrame(agentPrefix, `(function(){
+			var all=document.querySelectorAll('*');
+			for(var i=0;i<all.length;i++){
+				var el=all[i];
+				if(el.children.length===0 && (el.textContent||'').trim()==='New session'){ el.click(); return 'clicked:'+el.tagName; }
+			}
+			return 'none';
+		})()`); err == nil {
+			t.Logf("open-first-session %s: %v", sb.Agent, v)
+		}
+		tab.settle(1500 * time.Millisecond)
+		tab.shot(fmt.Sprintf("r0%d-assistant-%s-chat-phone", 5+i, sb.Agent))
 		tab.call(`(function(){var s=document.getElementById('sidebar');s.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return 'OK';})()`, "r-sheet-open-"+sb.ID)
 		tab.waitExpr(`document.getElementById('app').classList.contains('drawer-open')`, "r-sheet-"+sb.ID, 10*time.Second)
 		tab.settle(700 * time.Millisecond)

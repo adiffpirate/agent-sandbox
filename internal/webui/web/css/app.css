@@ -2266,3 +2266,12 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .chart-axis { font-size: 12px; }
   .chart-x-label { font-size: 11px; }
 }
+/* Round-2 review: at 360px the five-chip row still needs ~26px more than the
+   container (354px content vs 328px), and the 390px margin is only ~4px —
+   real-device font variance could tip it. One more step-down under 400px:
+   tighter chip padding + chip gap put the row at ~306px, comfortably inside
+   a 328px container on the smallest phones. */
+@media (max-width: 400px) {
+  .range-chips { gap: 6px; }
+  .range-chip { padding: 6px 8px; }
+}
