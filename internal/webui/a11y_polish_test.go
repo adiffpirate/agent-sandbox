@@ -454,23 +454,18 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	if re := regexp.MustCompile(`(?m)^\s*\.command-kbd\s*\{[^}]*display\s*:\s*none`); re.MatchString(m899) {
 		t.Errorf("the 899px block hides ALL .command-kbd chips — an unscoped rule kills the palette's visible Escape hint on phones; scope it to .command-trigger .command-kbd")
 	}
-	// Phone assistant sidebar: hover is disabled (the rail stays 56px), the
-	// wordmark tap opens the same 320px/86vw overlay drawer as the homepage,
-	// main stays at the rail margin behind the backdrop, and the drawer's X
-	// (the touch Escape) becomes visible.
+	// Phone assistant sidebar: hover expansion stays disabled (a lingering
+	// .rail-open through a resize must not widen the strip), tapping the
+	// strip opens the full-width top sheet, and the drawer's X (the touch
+	// Escape) becomes visible. The sheet geometry itself is pinned in
+	// assistant_contract_test.go's TestAssistantPhoneTopBarCSS.
 	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar.rail-open,
   .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
-    width: var(--assistant-rail-w);
-    padding: 12px 5px;
+    width: auto;
+    height: var(--assistant-top-h);
+    padding: 0 10px;
   }`) {
-		t.Errorf("the 899px block does not disable the assistant sidebar's hover expansion — phones need the tap-opened overlay drawer, not hover-squeezing the frame")
-	}
-	if !strings.Contains(m899, `.app-shell[data-shell="assistant"].drawer-open .sidebar {
-    width: min(320px, 86vw);
-    padding: 16px 14px 14px;
-    box-shadow: var(--shadow-lg);
-  }`) {
-		t.Errorf("the 899px block does not give the assistant mobile drawer the homepage drawer's min(320px, 86vw) overlay width")
+		t.Errorf("the 899px block does not pin the assistant sidebar to the strip geometry against a lingering .rail-open — phones need the tap-opened top sheet, not hover-squeezing the frame")
 	}
 	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar.drawer-open .sidebar-close {
     display: inline-flex;
@@ -516,17 +511,19 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 		t.Errorf("hover/focus-expanded assistant app-main lost margin-left: var(--sidebar-w) — the framed agent must shrink beside the expanded sidebar")
 	}
 
-	// Folded: only the home icon remains (the full nav, including the active
-	// row's gear, returns when hovered/focused).
+	// Desktop folded rail: only the home icon remains (the full nav,
+	// including the active row's gear, returns when hovered/focused). The
+	// rules stay desktop-only — phones use the top strip (its own geometry
+	// shows the wordmark WITH text), pinned in TestAssistantPhoneTopBarCSS.
 	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark-text {
-  display: none;
-}`) {
+    display: none;
+  }`) {
 		t.Errorf("the folded assistant sidebar does not hide the wordmark text — folded must show just the home icon")
 	}
 	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) #sidebar-nav,
-.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-footer {
-  display: none;
-}`) {
+  .app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .sidebar-footer {
+    display: none;
+  }`) {
 		t.Errorf("the folded assistant sidebar does not hide the navigation/footer — folded shows only the home icon (no gear icon)")
 	}
 
@@ -548,14 +545,20 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 	if !strings.Contains(m640, ".homebase-gear {") {
 		t.Errorf("the 640px block has no .homebase-gear rule — the gear must reach the 44px touch target on phones")
 	}
-	if !strings.Contains(m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {`) {
-		t.Errorf("the 640px block has no folded-rail home-icon 44px rule")
+	if strings.Contains(m640, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark {`) {
+		t.Errorf("the 640px block still resizes a folded rail's home icon — phones use the 48px full-width strip now and the WHOLE strip is the tap target")
 	}
 
-	// The assistant stage fills the dynamic viewport height.
+	// The assistant stage fills a DEFINITE, non-scrolling viewport box: the
+	// shell carries the vh -> dvh -> svh stack with overflow:hidden (the
+	// send-button-behind-the-browser-chrome fix) and main flexes into it.
 	stageMain := cssBlock(t, css, `.app-shell[data-shell="assistant"] main {`)
-	if !strings.Contains(stageMain, "height: 100dvh") {
-		t.Errorf("the assistant stage main lost height: 100dvh — the stage must fill the phone viewport")
+	if !strings.Contains(stageMain, "flex: 1 1 auto") || !strings.Contains(stageMain, "min-height: 0") {
+		t.Errorf("the assistant stage main must flex into the definite shell (flex: 1 1 auto; min-height: 0) — percentage heights cannot resolve against a flex item")
+	}
+	stageShell := cssBlock(t, css, `.app-shell[data-shell="assistant"] {`)
+	if !strings.Contains(stageShell, "height: 100svh") || !strings.Contains(stageShell, "overflow: hidden") {
+		t.Errorf("the assistant shell must be a definite non-scrolling viewport box (100vh/100dvh/100svh stack + overflow:hidden)")
 	}
 
 	// Text-overflow guards: long sandbox names wrap instead of forcing

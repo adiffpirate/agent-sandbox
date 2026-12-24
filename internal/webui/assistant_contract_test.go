@@ -620,20 +620,27 @@ func TestAssistantRailMarkup(t *testing.T) {
 			t.Errorf("js/shell.js still carries removed sidebar toggle wiring %q — expansion is hover/focus CSS", gone)
 		}
 	}
-	// Phones have no hover: tapping the rail's home-icon wordmark opens the
-	// shared drawer state (overlay + backdrop), while desktop keeps the link
-	// as a normal home link.
+	// Phones have no hover: the assistant route's sidebar is a slim TOP strip
+	// and tapping ANYWHERE on it — the wordmark included, but also its empty
+	// area — opens the navigation as a top-sheet drawer (overlay + backdrop).
+	// Desktop keeps the wordmark as a normal home link. The opener announces
+	// itself: while phones+assistant the wordmark carries aria-controls and
+	// the aria-expanded value the shell syncs on every state change.
 	for _, want := range []string{
-		`const assistantHome = sidebar.querySelector(".wordmark");`,
-		`assistantHome.addEventListener("click"`,
-		`if (!modeAssistant || !isMobileViewport() || drawerOpen) return;`,
+		`if (!drawerOpen && modeAssistant && isMobileViewport()) {`,
 		`event.preventDefault();`,
 		`event.stopPropagation();`,
 		`setDrawerOpen(true);`,
+		`wm.setAttribute("aria-controls", "sidebar");`,
+		`wm.setAttribute("aria-expanded", expanded);`,
+		`wm.removeAttribute("aria-controls");`,
 	} {
 		if !strings.Contains(shell, want) {
-			t.Errorf("js/shell.js lost the mobile assistant tap-to-open drawer contract %q", want)
+			t.Errorf("js/shell.js lost the phone assistant strip tap/aria contract %q", want)
 		}
+	}
+	if strings.Contains(shell, `const assistantHome = sidebar.querySelector(".wordmark");`) {
+		t.Errorf("js/shell.js still wires the wordmark-only phone tap — the WHOLE strip must open the sheet")
 	}
 	// Desktop hover-intent: the rail expands only after the pointer rests on
 	// it for ASSISTANT_HOVER_DELAY_MS (300 ms), never on a bare :hover — a
@@ -720,8 +727,28 @@ func TestAssistantStageCSS(t *testing.T) {
 			t.Errorf("app.css lost the assistant autohide rule %q", want)
 		}
 	}
+	// The assistant shell is a DEFINITE, non-scrolling box: the height stack
+	// (vh -> dvh -> svh) plus overflow:hidden is what keeps the framed
+	// agent's bottom above the visible browser chrome on phones (the
+	// send-button-behind-the-toolbar bug class). svh is the conservative
+	// unit: the assistant parent never scrolls, so browser UI is always
+	// shown and svh equals the visible area on every toolbar configuration.
+	shellBlock := cssBlock(t, css, `.app-shell[data-shell="assistant"] {`)
+	for _, want := range []string{
+		"min-height: 0",
+		"height: 100vh",
+		"height: 100dvh",
+		"height: 100svh",
+		"overflow: hidden",
+	} {
+		if !strings.Contains(shellBlock, want) {
+			t.Errorf("the assistant shell rule lost %q — the stage must be a definite, non-scrolling viewport box", want)
+		}
+	}
+	// main flexes into the definite shell (percentage heights cannot: it is
+	// a flex item) and never scrolls; the stage's absolute inset:0 fills it.
 	mainBlock := cssBlock(t, css, `.app-shell[data-shell="assistant"] main {`)
-	for _, want := range []string{"padding: 0", "height: 100vh", "height: 100dvh", "overflow: hidden"} {
+	for _, want := range []string{"padding: 0", "flex: 1 1 auto", "min-height: 0", "overflow: hidden"} {
 		if !strings.Contains(mainBlock, want) {
 			t.Errorf("the assistant main rule lost %q — the stage must fill the remaining stage without scroll", want)
 		}
@@ -770,18 +797,117 @@ func TestAssistantStageCSS(t *testing.T) {
 	// row's gear is NOT shown), and the footer — only the home icon remains.
 	folded := `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) `
 	if !strings.Contains(css, folded+`.wordmark-text {
-  display: none;
-}`) {
+    display: none;
+  }`) {
 		t.Errorf("the folded assistant rail does not hide the wordmark text — folded shows only the home icon")
 	}
 	if !strings.Contains(css, folded+`#sidebar-nav,
-`+folded+`.sidebar-footer {
-  display: none;
-}`) {
+  `+folded+`.sidebar-footer {
+    display: none;
+  }`) {
 		t.Errorf("the folded assistant rail does not hide the full navigation + footer — folded must show only the home icon (no gear icon)")
 	}
 	if strings.Contains(css, folded+".sidebar-sandbox-action") {
 		t.Errorf("the folded assistant rail still renders a gear action rule — the gear icon must be removed from the folded sidebar")
+	}
+}
+
+// TestAssistantPhoneTopBarCSS pins the phone assistant chrome: the shared
+// sidebar becomes a slim TOP strip (tap anywhere opens navigation), the open
+// state is a full-width TOP sheet (not the homepage's left 320px drawer),
+// the stage reserves the strip with margin-top instead of the rail's
+// margin-left, and the folded rail's desktop-only rules stay desktop-only.
+func TestAssistantPhoneTopBarCSS(t *testing.T) {
+	css := mustReadCSS(t)
+	m899 := mediaBlock(t, css, "@media (max-width: 899px)")
+
+	// The strip token: 48px — slim chrome, above the 44px touch floor.
+	if !strings.Contains(css, "--assistant-top-h: 48px") {
+		t.Errorf("app.css lost the --assistant-top-h: 48px token — the phone assistant strip height is a contract")
+	}
+
+	// Folded strip: full width across the TOP, horizontal row, bottom hairline.
+	strip := cssBlock(t, m899, `.app-shell[data-shell="assistant"] .sidebar {`)
+	for _, want := range []string{
+		"top: 0",
+		"left: 0",
+		"right: 0",
+		"bottom: auto",
+		"width: auto",
+		"height: var(--assistant-top-h)",
+		"flex-direction: row",
+		"border-bottom: 1px solid var(--sidebar-line)",
+		"border-right: 0",
+		"transform: none",
+		"visibility: visible",
+	} {
+		if !strings.Contains(strip, want) {
+			t.Errorf("the phone assistant strip rule lost %q — the folded sidebar must be a slim full-width TOP strip", want)
+		}
+	}
+
+	// Open state: a full-width TOP sheet (the strip morphs in place), capped
+	// by the dynamic-viewport stack, scrolling internally when tall.
+	sheet := cssBlock(t, m899, `.app-shell[data-shell="assistant"].drawer-open .sidebar {`)
+	for _, want := range []string{
+		"width: auto",
+		"height: auto",
+		"max-height: 85vh",
+		"max-height: 85dvh",
+		"max-height: 85svh",
+		"flex-direction: column",
+		"overflow-y: auto",
+		"box-shadow: var(--shadow-lg)",
+	} {
+		if !strings.Contains(sheet, want) {
+			t.Errorf("the phone assistant top sheet rule lost %q — the open drawer is a full-width top sheet, not the left 320px drawer", want)
+		}
+	}
+
+	// The stage reserves the strip vertically (margin-top), never the old
+	// rail width (margin-left) on phones.
+	if !strings.Contains(m899, "margin-top: var(--assistant-top-h)") {
+		t.Errorf("the 899px block does not reserve the assistant strip with margin-top — the stage must sit below the strip")
+	}
+	phoneMain := cssBlock(t, m899, `.app-shell[data-shell="assistant"] .app-main {`)
+	for _, want := range []string{"margin-left: 0", "margin-top: var(--assistant-top-h)"} {
+		if !strings.Contains(phoneMain, want) {
+			t.Errorf("the phone assistant .app-main rule lost %q — phones reserve the strip with margin-top and no left margin", want)
+		}
+	}
+
+	// The folded strip shows the wordmark WITH its text (the strip is the
+	// app's header now) and the decorative menu hint; nav/footer stay hidden
+	// until the sheet opens.
+	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open) .sidebar-strip-hint {`) {
+		t.Errorf("the 899px block does not show the strip hint — a full-width tappable bar needs the menu-glyph affordance")
+	}
+	if !strings.Contains(m899, `.app-shell[data-shell="assistant"].drawer-open .sidebar .sidebar-strip-hint {`) {
+		t.Errorf("the 899px block does not hide the strip hint once the sheet is open (the drawer head's X owns the right edge)")
+	}
+
+	// The folded rail's desktop rules (icon-only wordmark, hidden nav) must
+	// not leak onto phones: they live behind a min-width: 900px gate.
+	iGate := strings.Index(css, "@media (min-width: 900px)")
+	iFolded := strings.Index(css, `.app-shell[data-shell="assistant"] .sidebar:not(.drawer-open):not(.rail-open):not(:has(:focus-visible)) .wordmark-text {`)
+	if iGate < 0 || iFolded < 0 || iFolded < iGate {
+		t.Errorf("the desktop folded-rail rules are not gated behind @media (min-width: 900px) (gate@%d folded@%d) — phones need their own strip geometry, not the icon-only rail", iGate, iFolded)
+	}
+
+	// The hint element itself: sprite glyph, aria-hidden, hidden by default.
+	html := readWebFile(t, "index.html")
+	if !strings.Contains(html, `class="sidebar-strip-hint"`) || !strings.Contains(html, `<use href="#icon-list"></use>`) {
+		t.Errorf("index.html lacks the strip hint (sprite #icon-list, aria-hidden) — the tappable bar's affordance")
+	}
+	hint := cssBlock(t, css, ".sidebar-strip-hint {")
+	if !strings.Contains(hint, "display: none") {
+		t.Errorf(".sidebar-strip-hint is not hidden by default — the hint exists only on the phone assistant strip")
+	}
+
+	// One entrance animation for the sheet, collapsed by the universal
+	// reduced-motion rule at the foot of the file.
+	if !strings.Contains(css, "@keyframes assistant-sheet-drop") {
+		t.Errorf("app.css lost the assistant sheet entrance keyframes")
 	}
 }
 
