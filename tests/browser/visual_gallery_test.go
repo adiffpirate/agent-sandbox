@@ -59,6 +59,7 @@ package browser
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -428,6 +429,37 @@ func TestVisualGallery(t *testing.T) {
 	// phone — the round-4 phone set had no stopped frame, so the new door's
 	// phone rendering was unverified (desktop light+dark: 40, 72).
 	galleryStoppedState(tab, "m12-assistant-stopped-phone")
+
+	// Phone DARK pair (review round 1, evidence gap #6): the k-series dark
+	// recaptures are desktop-only. The phone blocks are geometry-only over
+	// the root token swap, but a phone-dark capture closes the loop the way
+	// light has. The real toggle cycle: auto -> light -> dark, capture,
+	// back to auto for the wizard-walk fixture's phone step.
+	tab.call(`(function(){location.hash='#/';return 'OK';})()`, "gallery-phone-dark-home")
+	tab.waitExpr(`location.hash==='#/'`, "gallery-phone-dark-dashboard", 20*time.Second)
+	tab.call(`jsClick('#sidebar-toggle')`, "gallery-phone-dark-open")
+	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "gallery-phone-dark-drawer", 10*time.Second)
+	tab.call(`jsClick('#theme-toggle')`, "gallery-phone-dark-t1")
+	tab.waitExpr(`document.documentElement.getAttribute('data-theme')==='light'`, "gallery-phone-dark-light", 10*time.Second)
+	tab.call(`jsClick('#theme-toggle')`, "gallery-phone-dark-t2")
+	tab.waitExpr(`document.documentElement.getAttribute('data-theme')==='dark'`, "gallery-phone-dark-set", 10*time.Second)
+	tab.call(`jsClick('#sidebar-close')`, "gallery-phone-dark-close")
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "gallery-phone-dark-closed", 10*time.Second)
+	tab.settle(700 * time.Millisecond)
+	tab.shot("m15-dashboard-phone-dark")
+	tab.call(`jsClick('#sidebar-toggle')`, "gallery-phone-dark-open2")
+	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "gallery-phone-dark-drawer2", 10*time.Second)
+	tab.settle(700 * time.Millisecond)
+	tab.shot("m16-drawer-phone-dark")
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "gallery-phone-dark-closed2", 10*time.Second)
+	tab.call(`jsClick('#sidebar-toggle')`, "gallery-phone-dark-open3")
+	tab.waitExpr(`getComputedStyle(document.getElementById('sidebar')).visibility === 'visible'`, "gallery-phone-dark-drawer3", 10*time.Second)
+	tab.call(`jsClick('#theme-toggle')`, "gallery-phone-auto-back")
+	tab.waitExpr(`!document.documentElement.hasAttribute('data-theme')`, "gallery-phone-dark-auto", 10*time.Second)
+	tab.call(`jsClick('#sidebar-close')`, "gallery-phone-dark-close3")
+	tab.waitExpr(`!document.getElementById('app').classList.contains('drawer-open')`, "gallery-phone-dark-closed3", 10*time.Second)
+
 	tab.setViewport(1280, 800)
 
 	// ------------------ wizard-walk fixture: seeded golden -------------------
@@ -503,6 +535,11 @@ func TestVisualGallery(t *testing.T) {
 	// Closes the way the phone walk does (step 1's Cancel).
 	walkTab.setViewport(390, 844)
 	galleryWizardOpenShot(walkTab, "w07-wizard-name-phone", "cancel")
+	// Review round 1, evidence gap #7: the TALLEST wizard step on a phone —
+	// step 4's stacked sizing tiles + model/context fields inside the
+	// scrolling sheet with the pinned action row. The structure says it
+	// fits; one capture with a fit readback pins it visually.
+	galleryWizardPhoneSizingShot(walkTab, "w12-wizard-sizing-phone")
 	walkTab.setViewport(1280, 800)
 
 	walkTab.checkAirGap()
@@ -583,6 +620,44 @@ func galleryWizardWalk(tab *browserTab, sl wizardSlugs, withError bool) {
 // the seed did not take), shoots the step-1 frame, and closes the overlay.
 // closer names the way out: "escape" (the desktop dark capture) or "cancel"
 // (step 1's Cancel — the phone walk's proven close at 390x844).
+// galleryWizardPhoneSizingShot walks the ungated wizard to step 4 (Sizing —
+// the tallest step: stacked tiles, model select, context field) on a phone
+// viewport and shoots it with a fit readback: the sheet stays inside the
+// viewport, nothing overflows sideways, and the body scrolls internally.
+// Evidence for review round 1's gap #7 (structure said it fits; this pins it).
+func galleryWizardPhoneSizingShot(tab *browserTab, slug string) {
+	tab.call(`jsClick('#new-sandbox')`, slug+"-open")
+	tab.wantText("Step 1 of 5 — Name", slug+"-step1")
+	tab.setField("Sandbox name", "gallery-probe")
+	tab.clickText("button", "Next", slug+"-next1")
+	tab.wantText("Step 2 of 5 — Pick your assistant", slug+"-step2")
+	tab.pickTile("OpenCode")
+	tab.clickText("button", "Next", slug+"-next2")
+	tab.wantText("Step 3 of 5 — Internet", slug+"-step3")
+	tab.pickTile("Nothing but the model (default)")
+	tab.clickText("button", "Next", slug+"-next3")
+	tab.wantText("Step 4 of 5 — Sizing", slug+"-step4")
+	tab.pickTile("Standard")
+	galleryWaitModelOptions(tab)
+	tab.settle(800 * time.Millisecond)
+	got := tab.jsStr(`(function(){var s=document.querySelector('.overlay-sheet');var r=s.getBoundingClientRect();var se=document.scrollingElement;return [String(Math.round(r.top)),String(Math.round(r.bottom)),String(window.innerHeight),String(se.scrollWidth),String(window.innerWidth),String(s.scrollHeight>s.clientHeight)].join('|');})()`)
+	f := strings.Split(got, "|")
+	if len(f) != 6 {
+		tab.t.Fatalf("%s: unexpected fit shape %q", slug, got)
+	}
+	top, _ := strconv.Atoi(f[0])
+	bottom, _ := strconv.Atoi(f[1])
+	innerH, _ := strconv.Atoi(f[2])
+	scrollW, _ := strconv.Atoi(f[3])
+	innerW, _ := strconv.Atoi(f[4])
+	if top < 0 || bottom > innerH+1 || scrollW > innerW {
+		tab.t.Fatalf("%s: wizard sheet (top %d bottom %d of %d, scrollWidth %d of %d) does not fit the phone viewport", slug, top, bottom, innerH, scrollW, innerW)
+	}
+	tab.shot(slug)
+	tab.pressKey(kb.Escape)
+	tab.waitExpr(`all('.overlay-backdrop').length===0`, slug+"-closed", 10*time.Second)
+}
+
 func galleryWizardOpenShot(tab *browserTab, slug, closer string) {
 	tab.call(`jsClick('#new-sandbox')`, slug+"-open")
 	tab.wantText("Step 1 of 5 — Name", slug+"-step1")

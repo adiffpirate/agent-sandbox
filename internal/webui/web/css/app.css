@@ -2116,6 +2116,20 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   .btn { min-height: 44px; }
   .palette-option { min-height: 44px; }
   .img-row, .field-check { min-height: 44px; }
+  /* Mobile review round 1 polish (phone-scoped, desktop untouched):
+     - the retention select measured 40px — the one phone control under the
+       project's own 44px touch floor; every select joins it.
+     - the five range chips tightened 12px→10px horizontal padding so the
+       row fits 390px without "All" orphaned alone on a second row.
+     - the sandbox/logs head wraps 8px apart instead of 12: the wrapped
+       control row sat in dead air under the title.
+     - chart tick labels clear the 12px legibility floor at phone scale
+       (SVG user units: 12 × the ~1.12 phone scale ≈ 13.4px rendered). */
+  select { min-height: 44px; }
+  .range-chip { padding: 6px 10px; }
+  .sb-head { row-gap: 8px; }
+  .chart-axis { font-size: 12px; }
+  .chart-x-label { font-size: 11px; }
   /* Coverage I-1 / gate A D1: the remaining interactive rows/links join the
      44px phone touch floor alongside the buttons, tabs and icon buttons. */
   .sidebar-sandbox-link { min-height: 44px; }
