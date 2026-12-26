@@ -122,6 +122,24 @@ func TestKeyboardInertFocusHardening(t *testing.T) {
 		}
 	}
 
+	// The phone topbar opener: the bar's title/background area joins the
+	// assistant strip's tap-anywhere language — one click listener gated on
+	// auth + phone + closed drawer, with the button/link/input/kbd
+	// origin-guard so the hamburger, palette, and New sandbox keep their own
+	// doors. The topbar is display:none on the assistant route and for
+	// guests, so the handler is inert exactly where a drawer must not open.
+	for _, want := range []string{
+		`byId("topbar")`,
+		`topbar.addEventListener("click"`,
+		`if (!modeAuthed || !isMobileViewport() || drawerOpen) return;`,
+		`origin.closest("button, a, input, kbd")`,
+		`setDrawerOpen(true)`,
+	} {
+		if !strings.Contains(shell, want) {
+			t.Errorf("js/shell.js is missing the phone topbar opener (%q) — the bar's title area must open the nav sheet on phones, gated on auth+phone+closed with the button origin-guard", want)
+		}
+	}
+
 	// The fixed-safe visibility helper itself: connected, focusable, not
 	// inside an inert subtree, computed style not hidden, and still owning
 	// client rects (display:none leaves none; visibility:hidden keeps them,
@@ -442,11 +460,19 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 		}
 	}
 
-	// The 899px phone block: the drawer budget and the trigger-only kbd hide.
+	// The 899px phone block: the closed drawer parks ABOVE the viewport with
+	// no transition (the morph-proof contract both shells share), and the
+	// trigger-only kbd hide.
 	m899 := mediaBlock(t, css, "@media (max-width: 899px)")
-	width := cssToken(t, cssBlock(t, m899, ".sidebar {"), "width")
-	if width != "min(320px, 86vw)" {
-		t.Errorf("the 899px .sidebar width = %q, want min(320px, 86vw) — the phone drawer budget (plan §1.8 Task 3.5)", width)
+	closed := cssBlock(t, m899, ".sidebar {")
+	for _, want := range []string{
+		"transform: translateY(-100%)",
+		"visibility: hidden",
+		"transition: none",
+	} {
+		if !strings.Contains(closed, want) {
+			t.Errorf("the 899px closed .sidebar rule lost %q — the phone drawer parks above the viewport with no transform/visibility transition: one drawer geometry must never morph into another (the strip bug class)", want)
+		}
 	}
 	if !strings.Contains(m899, ".command-trigger-label, .command-trigger .command-kbd { display: none; }") {
 		t.Errorf("the 899px block lost the trigger-scoped kbd hide — the palette's Esc chip (same .command-kbd class) must stay visible on phones")
@@ -455,17 +481,18 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 		t.Errorf("the 899px block hides ALL .command-kbd chips — an unscoped rule kills the palette's visible Escape hint on phones; scope it to .command-trigger .command-kbd")
 	}
 	// Phone assistant sidebar: hover expansion stays disabled (a lingering
-	// .rail-open through a resize must not widen the strip), tapping the
-	// strip opens the full-width top sheet, and the drawer's X (the touch
-	// Escape) becomes visible. The sheet geometry itself is pinned in
-	// assistant_contract_test.go's TestAssistantPhoneTopBarCSS.
-	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar.rail-open,
-  .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
+	// .rail-open through a resize must not widen the CLOSED strip), the
+	// strip-geometry guards yield to an OPEN sheet (:not(.drawer-open)),
+	// tapping the strip opens the full-width top sheet, and the drawer's X
+	// (the touch Escape) becomes visible. The sheet geometry itself is
+	// pinned in assistant_contract_test.go's TestAssistantPhoneTopBarCSS.
+	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar.rail-open:not(.drawer-open),
+  .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible):not(.drawer-open) {
     width: auto;
     height: var(--assistant-top-h);
     padding: 0 10px;
   }`) {
-		t.Errorf("the 899px block does not pin the assistant sidebar to the strip geometry against a lingering .rail-open — phones need the tap-opened top sheet, not hover-squeezing the frame")
+		t.Errorf("the 899px block does not pin the assistant sidebar to the strip geometry against a lingering .rail-open / sheet-internal focus — the guards must carry :not(.drawer-open) so they yield to the OPEN sheet (a lingering rail-open or keyboard focus inside the sheet must not collapse it to 48px)")
 	}
 	if !strings.Contains(m899, `.app-shell[data-shell="assistant"] .sidebar.drawer-open .sidebar-close {
     display: inline-flex;

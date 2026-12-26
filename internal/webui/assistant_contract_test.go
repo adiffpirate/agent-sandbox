@@ -818,9 +818,10 @@ func TestAssistantStageCSS(t *testing.T) {
 
 // TestAssistantPhoneTopBarCSS pins the phone assistant chrome: the shared
 // sidebar becomes a slim TOP strip (tap anywhere opens navigation), the open
-// state is a full-width TOP sheet (not the homepage's left 320px drawer),
-// the stage reserves the strip with margin-top instead of the rail's
-// margin-left, and the folded rail's desktop-only rules stay desktop-only.
+// state is ONE full-width TOP sheet shared by BOTH shells (the panel drawer
+// is this sheet too — the homepage's left 320px drawer is gone), the stage
+// reserves the strip with margin-top instead of the rail's margin-left, and
+// the folded rail's desktop-only rules stay desktop-only.
 func TestAssistantPhoneTopBarCSS(t *testing.T) {
 	css := mustReadCSS(t)
 	m899 := mediaBlock(t, css, "@media (max-width: 899px)")
@@ -850,10 +851,15 @@ func TestAssistantPhoneTopBarCSS(t *testing.T) {
 		}
 	}
 
-	// Open state: a full-width TOP sheet (the strip morphs in place), capped
-	// by the dynamic-viewport stack, scrolling internally when tall.
-	sheet := cssBlock(t, m899, `.app-shell[data-shell="assistant"].drawer-open .sidebar {`)
+	// Open state: ONE full-width TOP sheet shared by BOTH shells (the panel
+	// drawer and the assistant strip both open into it), capped by the
+	// dynamic-viewport stack, scrolling internally when tall.
+	sheet := cssBlock(t, m899, `.app-shell.drawer-open .sidebar {`)
 	for _, want := range []string{
+		"top: 0",
+		"left: 0",
+		"right: 0",
+		"bottom: auto",
 		"width: auto",
 		"height: auto",
 		"max-height: 85vh",
@@ -861,11 +867,26 @@ func TestAssistantPhoneTopBarCSS(t *testing.T) {
 		"max-height: 85svh",
 		"flex-direction: column",
 		"overflow-y: auto",
+		"border-right: 0",
+		"border-bottom: 1px solid var(--sidebar-line)",
 		"box-shadow: var(--shadow-lg)",
+		"transform: none",
+		"visibility: visible",
+		"animation: assistant-sheet-drop",
 	} {
 		if !strings.Contains(sheet, want) {
-			t.Errorf("the phone assistant top sheet rule lost %q — the open drawer is a full-width top sheet, not the left 320px drawer", want)
+			t.Errorf("the shared phone top sheet rule lost %q — the open drawer is a full-width top sheet in BOTH shells, not the left 320px drawer", want)
 		}
+	}
+
+	// Source order is the cascade tie-break: the shared open rule and the
+	// assistant strip rule share specificity (0,3,0), so the open rule MUST
+	// sit AFTER the strip rule inside the block — otherwise the strip's 48px
+	// height wins and the open assistant sheet renders collapsed.
+	iOpen := strings.Index(m899, ".app-shell.drawer-open .sidebar {")
+	iStrip := strings.Index(m899, `.app-shell[data-shell="assistant"] .sidebar {`)
+	if iOpen < 0 || iStrip < 0 || iOpen < iStrip {
+		t.Errorf("the shared open rule (offset %d) does not sit after the assistant strip rule (offset %d) inside the 899px block — equal specificity means source order breaks the tie; in the wrong order the open sheet collapses to the strip's 48px height", iOpen, iStrip)
 	}
 
 	// The stage reserves the strip vertically (margin-top), never the old
