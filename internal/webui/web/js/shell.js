@@ -4,13 +4,14 @@
    the sandbox list, the server-status digest, the account area, the theme
    toggle), the topbar (mobile drawer toggle, contextual title,
    command-palette trigger, the one primary "New sandbox" action),
-   the drawer mechanics (ONE <aside id="sidebar"> that becomes an off-canvas
-   drawer on phones; in the assistant route a fixed LEFT rail on desktop that
-   expands on hover-intent (~0.3 s rest) or keyboard focus into the exact
-   homepage sidebar, and a slim full-width TOP strip on phones whose whole
-   surface opens the navigation as a top-sheet drawer — never a second
-   sidebar DOM), the backdrop, focus handling, and the auth-aware mode
-   switch the CSS reads via #app[data-shell] / #app[data-authed].
+   the drawer mechanics (ONE <aside id="sidebar"> that becomes a full-width
+   TOP-sheet drawer on phones in BOTH shells; in the assistant route a fixed
+   LEFT rail on desktop that expands on hover-intent (~0.3 s rest) or
+   keyboard focus into the exact homepage sidebar, and a slim full-width TOP
+   strip on phones whose whole surface opens the navigation as that same
+   top-sheet drawer — never a second sidebar DOM), the backdrop, focus
+   handling, and the auth-aware mode switch the CSS reads via
+   #app[data-shell] / #app[data-authed].
 
    Mode contract:
    - data-shell="panel" (default) | "assistant" — Task 3.2 sets assistant
@@ -18,6 +19,10 @@
    - data-authed="true"/"false" — guest chrome is minimal (wordmark + theme
      toggle only); the drawer REFUSES to open for guests: a link that goes
      nowhere is a fake affordance (spec decision).
+   - On phones the panel topbar is a second tap-opener: the title/background
+     area opens the nav sheet (buttons, links, inputs, and kbd chips keep
+     their own doors — origin-guard), mirroring the assistant strip's
+     tap-anywhere language.
    - The sidebar is inert + aria-hidden whenever it is not effectively
      visible (phone drawer closed in the panel shell), so keyboard focus and
      assistive tech never land in hidden chrome. In the assistant route on
@@ -318,6 +323,25 @@ export function initShell({ onPalette } = {}) {
   // the assistant route); the wiring is harmless everywhere else.
   const closeBtn = byId("sidebar-close");
   if (closeBtn) closeBtn.addEventListener("click", () => setDrawerOpen(false));
+
+  // Phones: the topbar joins the assistant strip's tap-anywhere language —
+  // tapping the bar's title/background area opens the navigation sheet.
+  // Buttons, links, inputs, and kbd chips belong to themselves (the same
+  // origin-guard pattern as the strip handler): the hamburger toggles
+  // itself, the palette and New sandbox keep their own doors. The topbar
+  // is display:none on the assistant route and for guests, so this
+  // handler is inert exactly where a drawer must never open.
+  const topbar = byId("topbar");
+  if (topbar) {
+    topbar.addEventListener("click", (event) => {
+      if (!modeAuthed || !isMobileViewport() || drawerOpen) return;
+      const origin = event.target;
+      if (origin && typeof origin.closest === "function" && origin.closest("button, a, input, kbd")) {
+        return;
+      }
+      setDrawerOpen(true);
+    });
+  }
 
   const trigger = byId("command-trigger");
   if (trigger) {
