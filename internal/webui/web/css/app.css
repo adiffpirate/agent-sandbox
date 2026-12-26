@@ -1955,9 +1955,10 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
   }
   .app-main { margin-left: 0; }
   .topbar .sidebar-toggle { display: inline-flex; }
-  /* The drawer's visible close (final-review m10): the sheet slides over the
-     content here, so the X rides the drawer head. Scoped to .sidebar so it
-     outranks the base hide (same specificity, later in the file). */
+  /* The drawer's visible close (final-review m10): the sheet drops over the
+     content here (keyframe entrance, both shells), so the X rides the drawer
+     head. Scoped to .sidebar so it outranks the base hide (same specificity,
+     later in the file). */
   .sidebar .sidebar-close { display: inline-flex; }
   /* On phones hover does not exist and a fixed LEFT rail would eat 56px of
      a ~390px screen: the assistant route's shared sidebar becomes a slim
