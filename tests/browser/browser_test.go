@@ -2239,10 +2239,13 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.waitExpr(`!document.querySelector('.modal-backdrop')`, "server modal gone after route change", 10*time.Second)
 
 	// Responsive (Task 8 + the Task 3.1 shell): at a phone viewport the
-	// sidebar leaves the layout and becomes an off-canvas drawer behind the
-	// topbar menu button; the nav and the primary action stay present, the
-	// drawer opens over the content and closes on Escape, and the page does
-	// not overflow horizontally. (Task 4.3 deepens the drawer/phone pins.)
+	// sidebar leaves the layout and becomes the shared full-width TOP-sheet
+	// drawer — opened by the topbar menu button OR a tap on the bar's title
+	// area — behind #home-drawer-backdrop; the nav and the primary action
+	// stay present, the drawer opens over the content and closes on Escape,
+	// and the page does not overflow horizontally. (Task 4.3 deepens the
+	// drawer/phone pins; the top-sheet unification adds the geometry +
+	// opener pins below.)
 	tab.setViewport(390, 844)
 	tab.navigate(fix.baseURL + "/")
 	// Guest-first boot: wait for the authenticated flip before pinning the
@@ -2284,6 +2287,14 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(`(function(){var bd=document.getElementById('home-drawer-backdrop');if(!bd)return 'NOBACKDROP';if(bd.hasAttribute('hidden'))return 'HIDDEN';var s=getComputedStyle(bd);if(s.display==='none')return 'DISPLAY-NONE';if(s.visibility==='hidden')return 'VIS-HIDDEN';if(bd.getClientRects().length===0)return 'NO-RECTS';return 'visible';})()`); got != "visible" {
 		t.Fatalf("open phone drawer backdrop = %q, want visible", got)
 	}
+	// The drawer is the shared FULL-WIDTH TOP sheet (both shells): at the
+	// top of the viewport, spanning it, height under the 85svh cap. A left
+	// drawer (width≈86vw at 390px) fails the width term — this pin is the
+	// unification made falsifiable. (Mid-drop-animation the transform is a
+	// translateY only, so L/T/W/H hold throughout the 0.22s entrance.)
+	if got := tab.jsStr(`(function(){var el=document.getElementById('sidebar');var r=el.getBoundingClientRect();var s=getComputedStyle(el);var code=[r.left<1?'L':'l',r.top<1?'T':'t',Math.abs(r.width-window.innerWidth)<2?'W':'w',r.height<window.innerHeight*0.9?'H':'h'].join('');var diag=' rect='+Math.round(r.width)+'x'+Math.round(r.height)+'@top'+Math.round(r.top)+' ih='+window.innerHeight+' maxh='+s.maxHeight+' btm='+s.bottom+' pos='+s.position;return code+diag;})()`); !strings.HasPrefix(got, "LTWH") {
+		t.Fatalf("open phone drawer geometry = %q — want LTWH prefix (left/top at the viewport edges, width = viewport, height under the cap): the phone drawer is the shared full-width top sheet, not the old left drawer", got)
+	}
 	// Coverage I-1: the 44px phone touch floor on the drawer chrome (toggle,
 	// visible close X, nav links).
 	if got := tab.jsStr(`(function(){var bad=[];var els=document.querySelectorAll('#sidebar-toggle, #sidebar-close, .nav-link');Array.from(els).forEach(function(el){var r=el.getBoundingClientRect();if(r.width===0&&r.height===0)return;var needW=(el.id==='sidebar-toggle'||el.id==='sidebar-close');if(r.height<44-0.5||(needW&&r.width<44-0.5))bad.push((el.id||el.className)+':'+Math.round(r.width)+'x'+Math.round(r.height));});return bad.length?bad.join(','):'OK';})()`); got != "OK" {
@@ -2313,6 +2324,28 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	if got := tab.jsStr(`String(document.getElementById('home-drawer-backdrop').hasAttribute('hidden'))`); got != "true" {
 		t.Fatal("closed phone drawer left the backdrop visible")
 	}
+	// The topbar's title area is a second opener on phones (the assistant
+	// strip's tap-anywhere language): tapping the bar — not a button — opens
+	// the sheet, and the hamburger announces the same state.
+	tab.call(`jsClick('#context-title')`, "e-phone-topbar-tap")
+	if got := tab.jsStr(`String(document.getElementById('app').classList.contains('drawer-open'))`); got != "true" {
+		t.Fatalf("tapping the topbar title area did not open the nav sheet (drawer-open: %s)", got)
+	}
+	if got := tab.jsStr(`document.getElementById('sidebar-toggle').getAttribute('aria-expanded')`); got != "true" {
+		t.Fatalf("topbar-tap open did not announce aria-expanded=true (%s)", got)
+	}
+	tab.js(`(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return 'OK';})()`)
+	if got := tab.jsStr(`String(document.getElementById('app').classList.contains('drawer-open'))`); got != "false" {
+		t.Fatalf("the topbar-tap sheet did not close on Escape (drawer-open: %s)", got)
+	}
+	// The guard: a topbar BUTTON belongs to itself — New sandbox opens the
+	// create overlay and must NOT also open the nav sheet behind it.
+	tab.clickText("button", "New sandbox", "e-phone-guard")
+	if got := tab.jsStr(`String(document.getElementById('app').classList.contains('drawer-open'))`); got != "false" {
+		t.Fatalf("clicking the New sandbox button also opened the nav sheet (drawer-open: %s) — topbar buttons must keep their own doors", got)
+	}
+	tab.wantText("Step 1 of 5 — Name", "e-phone-guard-overlay")
+	tab.clickText("button", "Cancel", "e-phone-guard-cancel")
 	// Final-review m10 (a second open/close cycle): the open drawer carries a
 	// VISIBLE close control — a touch device has no Escape, and the dim strip
 	// outside the sheet was the only way out. The X button paints in the

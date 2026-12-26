@@ -996,7 +996,7 @@ func galleryLeaveAssistant(tab *browserTab) {
 
 // galleryDrawerShot opens the navigation from its opener — the fixed LEFT
 // assistant sidebar expands on genuine hover (no arrow toggle), the topbar
-// toggle opens the phone panel drawer — shoots, and folds/closes it.
+// toggle opens the phone top-sheet drawer — shoots, and folds/closes it.
 func galleryDrawerShot(tab *browserTab, slug, opener string) {
 	if opener == "rail" {
 		// A genuine boundary crossing: leave the rail first (whatever the
