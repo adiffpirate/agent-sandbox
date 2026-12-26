@@ -777,8 +777,8 @@ func TestAssistantStageCSS(t *testing.T) {
 			t.Errorf("assistant .sidebar is missing %q — the sidebar must be fixed on the left folded to the narrow rail", want)
 		}
 	}
-	hoverRule := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar.rail-open,
-.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {`)
+	hoverRule := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar.rail-open:not(.drawer-open),
+.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible):not(.drawer-open) {`)
 	for _, want := range []string{"width: var(--sidebar-w)", "padding: 16px 14px 14px"} {
 		if !strings.Contains(hoverRule, want) {
 			t.Errorf("the hover/focus-expanded assistant sidebar is missing %q — expanded must use the exact homepage sidebar geometry", want)

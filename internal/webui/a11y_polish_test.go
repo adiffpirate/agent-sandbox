@@ -521,8 +521,22 @@ func TestFocusVisibleReducedMotionPhoneCSS(t *testing.T) {
 			t.Errorf(".app-shell[data-shell='assistant'] .sidebar is missing %q — the assistant sidebar must be a fixed left rail", want)
 		}
 	}
-	openSidebar := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar.rail-open,
-.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {`)
+	// The desktop rail-EXPANSION guard (hover/focus widening the folded
+	// rail) is NOT phone-gated, so on phones it outranks the shared
+	// top-sheet open rule (0,4,0 > 0,3,0): an open sheet whose focus lands
+	// inside would be squeezed back to the 260px rail width (the bug the
+	// phone assistant sheet-geometry pin caught). The guard describes the
+	// CLOSED folded rail, so it must yield to the open sheet — the same
+	// :not(.drawer-open) contract as the 899px strip guards above.
+	if !strings.Contains(css, `.app-shell[data-shell="assistant"] .sidebar.rail-open:not(.drawer-open),
+.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible):not(.drawer-open) {
+  width: var(--sidebar-w);
+  padding: 16px 14px 14px;
+}`) {
+		t.Errorf("the desktop rail-expansion guard does not yield to an open drawer (:not(.drawer-open) on both branches) — on phones it outranks the shared top-sheet open rule and squeezes the open sheet back to the 260px rail width")
+	}
+	openSidebar := cssBlock(t, css, `.app-shell[data-shell="assistant"] .sidebar.rail-open:not(.drawer-open),
+.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible):not(.drawer-open) {`)
 	for _, want := range []string{"width: var(--sidebar-w)", "padding: 16px 14px 14px"} {
 		if !strings.Contains(openSidebar, want) {
 			t.Errorf("hover/focus-expanded assistant sidebar is missing %q — expansion must use the exact homepage sidebar geometry", want)

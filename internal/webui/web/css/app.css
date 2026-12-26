@@ -589,8 +589,15 @@ main { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 20
   overflow-x: hidden;
   transition: width var(--dur-slow) var(--ease), padding var(--dur-slow) var(--ease);
 }
-.app-shell[data-shell="assistant"] .sidebar.rail-open,
-.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
+/* Rail-EXPANSION guard (hover-intent .rail-open / keyboard focus widen the
+   folded rail to the exact homepage sidebar). This guard is NOT
+   media-gated, so on phones it outranks the shared top-sheet open rule
+   (0,4,0 > 0,3,0) — an open sheet whose focus lands inside would be
+   squeezed back to the rail width. It describes the CLOSED folded rail, so
+   both branches yield to an open drawer (:not(.drawer-open)); on desktop
+   the drawer never opens and the guard is unchanged. */
+.app-shell[data-shell="assistant"] .sidebar.rail-open:not(.drawer-open),
+.app-shell[data-shell="assistant"] .sidebar:has(:focus-visible):not(.drawer-open) {
   width: var(--sidebar-w);
   padding: 16px 14px 14px;
 }
