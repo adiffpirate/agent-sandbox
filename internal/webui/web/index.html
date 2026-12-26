@@ -86,14 +86,16 @@ try {
 </svg>
 
 <!-- Homebase shell (Task 3.1, plan §1.8). ONE sidebar — on desktop it is
-     fixed chrome; on phones (max-width 899px) it becomes the same DOM sliding
-     in as an off-canvas drawer behind #home-drawer-backdrop; in the assistant
-     route on desktop the same DOM is fixed on the left as a narrow rail that
-     expands on hover/focus into the exact homepage sidebar, pushing the
-     framed agent beside it, and on phones it is a slim full-width TOP strip
-     (home glyph + wordmark + menu hint) whose whole surface opens the
-     navigation as a top-sheet drawer over the full-width framed agent. The
-     topbar carries the mobile menu button, the contextual title, the
+     fixed chrome; on phones (max-width 899px) it becomes the same DOM
+     opening as a full-width TOP sheet behind #home-drawer-backdrop (the
+     panel topbar's menu button OR a tap on the bar's title area opens it);
+     in the assistant route on desktop the same DOM is fixed on the left as
+     a narrow rail that expands on hover/focus into the exact homepage
+     sidebar, pushing the framed agent beside it, and on phones it is a slim
+     full-width TOP strip (home glyph + wordmark + menu hint) whose whole
+     surface opens the navigation as the SAME top-sheet drawer over the
+     full-width framed agent. The topbar carries the mobile menu button, the
+     contextual title, the
      command-palette trigger, and the one primary "New sandbox" action.
      data-shell flips to "assistant" and data-authed to "false" for guests via
      js/shell.js; the CSS keys off both, so a signed-out visitor never sees an
@@ -161,9 +163,9 @@ try {
 
   <div class="app-main">
     <header id="topbar" class="topbar">
-      <!-- Mobile drawer entry: hidden on desktop, the only door to the
-           panel-shell sidebar below 900px (the assistant route uses its
-           fixed left rail that expands on hover/focus). -->
+      <!-- Mobile drawer entry: hidden on desktop, the explicit door to the
+           phone nav sheet below 900px; a tap on the topbar's title area
+           also opens it (shell.js). -->
       <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Open navigation">
         <svg class="icon"><use href="#icon-menu"></use></svg>
       </button>

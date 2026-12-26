@@ -1923,9 +1923,11 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
 
 /* ------------------------------ responsive -------------------------------- */
 /* Phone is in scope (spec): the panel is used on the LAN from a phone.
-   Below 900px the panel-shell sidebar leaves the layout: it slides in as an
-   off-canvas drawer behind the topbar menu button (the assistant route keeps
-   its fixed left rail and expands in flow), the command trigger collapses to
+   Below 900px the panel-shell sidebar leaves the layout: it opens as a
+   full-width TOP sheet — the same geometry as the assistant route's sheet —
+   behind the topbar menu button OR a tap anywhere on the topbar's title
+   area (the assistant route keeps its fixed left rail and expands in flow
+   on desktop), the command trigger collapses to
    its icon (the label stays in the DOM and on the accessible name, and
    only the TRIGGER's kbd chip hides — the palette's Esc chip stays
    visible), and the main column takes the full width. Below 640px the grids go
@@ -1934,13 +1936,16 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
    horizontal overflow at 390px. */
 @media (max-width: 899px) {
   .sidebar {
-    width: min(320px, 86vw);
-    transform: translateX(-100%);
+    /* Closed phone drawer: parked ABOVE the viewport, never painted. The
+       drawer is the same full-width top sheet in BOTH shells (the shared
+       open rule below the strip); its entrance is the shared drop
+       keyframe, so no transform/visibility transition may morph one
+       geometry into the other — the same no-transition contract as the
+       assistant strip. */
+    transform: translateY(-100%);
     visibility: hidden;
-    box-shadow: var(--shadow-lg);
-    transition: transform var(--dur-slow) var(--ease), visibility var(--dur-slow);
+    transition: none;
   }
-  .app-shell.drawer-open .sidebar { transform: translateX(0); visibility: visible; }
   .app-main { margin-left: 0; }
   .topbar .sidebar-toggle { display: inline-flex; }
   /* The drawer's visible close (final-review m10): the sheet slides over the
@@ -1979,8 +1984,12 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
     flex: 1 1 auto;
     min-width: 0;
   }
-  .app-shell[data-shell="assistant"] .sidebar.rail-open,
-  .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible) {
+  /* Strip-geometry guards: a lingering desktop .rail-open or focus-visible
+     through a resize must not widen the CLOSED strip; :not(.drawer-open)
+     makes them yield to the OPEN sheet (a lingering rail-open or keyboard
+     focus inside the sheet must not collapse it to 48px). */
+  .app-shell[data-shell="assistant"] .sidebar.rail-open:not(.drawer-open),
+  .app-shell[data-shell="assistant"] .sidebar:has(:focus-visible):not(.drawer-open) {
     width: auto;
     height: var(--assistant-top-h);
     padding: 0 10px;
@@ -2000,12 +2009,19 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
     align-items: center;
     color: var(--sidebar-muted);
   }
-  /* Open: the strip morphs IN PLACE into a full-width top sheet (the
-     homepage's left drawer would cover the very bar that opened it),
-     capped by the dynamic-viewport stack and scrolling internally when
-     tall. The sheet's entrance is one short drop (collapsed under
-     prefers-reduced-motion by the universal rule at the foot of the file). */
-  .app-shell[data-shell="assistant"].drawer-open .sidebar {
+  /* Open: ONE full-width top sheet in BOTH shells — the panel drawer and
+     the assistant strip both open into it, capped by the dynamic-viewport
+     stack and scrolling internally when tall. This rule MUST stay after
+     the assistant strip rule above: same specificity (0-3-0), so source
+     order is the tie-break that lets the sheet override the strip's 48px
+     height. The entrance is one short drop (collapsed under
+     prefers-reduced-motion by the universal rule at the foot of the
+     file); closing snaps back, exactly as the assistant sheet always did. */
+  .app-shell.drawer-open .sidebar {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: auto;
     width: auto;
     height: auto;
     max-height: 85vh;
@@ -2016,7 +2032,11 @@ input.has-error:focus, select.has-error:focus, textarea.has-error:focus { border
     padding: 16px 14px 14px;
     overflow-x: hidden;
     overflow-y: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--sidebar-line);
     box-shadow: var(--shadow-lg);
+    transform: none;
+    visibility: visible;
     animation: assistant-sheet-drop 0.22s var(--ease);
   }
   .app-shell[data-shell="assistant"].drawer-open .sidebar .sidebar-strip-hint {
