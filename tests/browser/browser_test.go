@@ -53,6 +53,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -2144,6 +2145,43 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	}
 	tab.shot("e02-card-census")
 
+	// Branch-tracking upgrade surface (deploy-manifest flow): seed a manifest
+	// pointing at a local bare+clone pair (the clone's origin is on disk — no
+	// network), and walk the card: tracked line → Check branch → verdict →
+	// amber confirm opened and cancelled (never committed). The daemon reads
+	// the stamp live on every diagnostics call, so seeding mid-run is honest.
+	checkout, deployed := seedBranchUpgradeFixture(t, fix.stateDir)
+	tab.navigate(fix.baseURL + "/#/server")
+	// The tab already sits at this exact URL (reached by nav click): navigating
+	// to the identical URL-with-fragment is a same-document navigation, so a
+	// full reload is what makes the daemon re-read the manifest.
+	tab.reload()
+	tab.wantTextTimeout("Tracked branch: main @ "+deployed, "e-branch-tracked", 30*time.Second)
+	if got := tab.jsStr(`cardText('About & updates')`); !strings.Contains(got, "Not checked against the branch yet.") {
+		t.Fatalf("branch card before any check = %q, want the pre-check note", got)
+	}
+	if got := tab.jsStr(`(function(){var c=cardByTitle('About & updates');var b=matchEl(Array.from(c.querySelectorAll('button')),'Check branch',false);return b?String(b.disabled):'NOBTN';})()`); got != "false" {
+		t.Fatalf("Check branch button disabled = %q, want enabled", got)
+	}
+	tab.shot("e02b-branch-tracked")
+	tab.clickText("button", "Check branch", "e-branch-check")
+	tab.waitExpr(`(function(){var c=cardByTitle('About & updates');return c?/1 commit behind on origin\/main/.test(c.textContent):false;})()`, "e-branch-behind", 30*time.Second)
+	if got := tab.jsStr(`cardText('About & updates')`); !strings.Contains(got, "— this server runs "+deployed+".") {
+		t.Fatalf("branch verdict = %q, want the deployed commit named", got)
+	}
+	tab.shot("e02c-branch-behind")
+	tab.clickText("button", "Upgrade now", "e-branch-upgrade-open")
+	tab.wantTextTimeout("Upgrade from main", "e-branch-dialog", 20*time.Second)
+	tab.shot("e02d-branch-confirm")
+	tab.clickText("button", "Cancel", "e-branch-cancel")
+	tab.waitExpr(`!document.querySelector('.overlay-sheet')`, "e-branch-cancelled", 10*time.Second)
+	// The daemon never upgraded: the behind verdict stands and the panel is
+	// the same process (a real upgrade would restart it and drop the card).
+	if got := tab.jsStr(`cardText('About & updates')`); !strings.Contains(got, "1 commit behind on origin/main") {
+		t.Fatalf("after cancelling, branch card = %q, want the behind verdict intact", got)
+	}
+	_ = checkout
+
 	// System image built state (only when a real golden was seeded): the
 	// stamp line and the Rebuild door. The dialog is opened-and-cancelled
 	// below (coverage I-2), NEVER committed. The never-built door is (a)'s
@@ -2489,4 +2527,42 @@ func formEncodeQueryValue(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// seedBranchUpgradeFixture writes a deploy.stamp into the daemon's state dir
+// pointing at a local bare+clone pair whose clone sits exactly one commit
+// behind origin (the origin is on disk: git fetch needs no network). Returns
+// the checkout path and the deployed commit for the card's copy pins.
+func seedBranchUpgradeFixture(t *testing.T, stateDir string) (checkout, deployed string) {
+	t.Helper()
+	dir := t.TempDir()
+	bare := filepath.Join(dir, "bare.git")
+	clone := filepath.Join(dir, "clone")
+	git := func(d string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = d
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, d, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	id := func(d string, args ...string) string {
+		t.Helper()
+		return git(d, append([]string{"-c", "user.email=test@example.invalid", "-c", "user.name=Test"}, args...)...)
+	}
+	git(dir, "init", "--bare", "-b", "main", bare)
+	git(dir, "clone", bare, clone)
+	id(clone, "commit", "--allow-empty", "-m", "first")
+	deployed = git(clone, "rev-parse", "HEAD")
+	git(clone, "push", "-u", "origin", "main")
+	id(clone, "commit", "--allow-empty", "-m", "second")
+	git(clone, "push", "origin", "main")
+	stamp := "branch=main\ncommit=" + deployed + "\ncheckout=" + clone + "\ndeployed=2026-12-27T00:00:00Z\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "deploy.stamp"), []byte(stamp), 0o644); err != nil {
+		t.Fatalf("write deploy stamp: %v", err)
+	}
+	return clone, deployed
 }
