@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"syscall"
 	"time"
+
+	"github.com/adiffpirate/agent-sandbox/internal/update"
 )
 
 // prereqDTO is the stable, lower-case JSON shape of a prerequisite row.
@@ -26,6 +28,24 @@ type diagnosticsResponse struct {
 	// Update is the About card's version verdict (Task 8): always present,
 	// with latest/checkedAt filled only after a successful check job.
 	Update updateStateDTO `json:"update"`
+	// Branch is the About card's branch-tracking section: present only when
+	// a deploy manifest exists (install.sh --dev); verdict fields only after
+	// a successful branch check. Release deployments never see it.
+	Branch *branchStateDTO `json:"branch,omitempty"`
+}
+
+// branchStateDTO is the additive "branch" section of the diagnostics DTO.
+// Identity fields ride the manifest; the verdict fields ride a successful
+// check (an upgrade is never claimed on evidence the panel has not seen).
+type branchStateDTO struct {
+	Branch    string `json:"branch,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+	Checkout  string `json:"checkout,omitempty"`
+	Behind    int    `json:"behind,omitempty"`
+	Ahead     int    `json:"ahead,omitempty"`
+	Dirty     bool   `json:"dirty,omitempty"`
+	CheckedAt string `json:"checkedAt,omitempty"`
+	ErrText   string `json:"errText,omitempty"`
 }
 
 // updateStateDTO is the additive "update" section of the diagnostics DTO.
@@ -75,6 +95,20 @@ func (h *handler) diagnostics(w http.ResponseWriter, _ *http.Request) {
 		sessions = h.deps.Sessions
 	}
 
+	var branch *branchStateDTO
+	if stamp, err := update.ReadDeployStamp(deployStampPath(s.stateDir)); err == nil {
+		branch = &branchStateDTO{Branch: stamp.Branch, Commit: stamp.Commit, Checkout: stamp.Checkout}
+		s.branchMu.Lock()
+		if c := s.lastBranch; c != nil {
+			branch.CheckedAt = c.checkedAt.Format(time.RFC3339)
+			branch.ErrText = c.errText
+			if c.errText == "" {
+				branch.Behind, branch.Ahead, branch.Dirty = c.Behind, c.Ahead, c.Dirty
+			}
+		}
+		s.branchMu.Unlock()
+	}
+
 	update := updateStateDTO{Current: Version}
 	s.updateMu.Lock()
 	if c := s.lastUpdate; c.ok() {
@@ -92,5 +126,6 @@ func (h *handler) diagnostics(w http.ResponseWriter, _ *http.Request) {
 		MemAvailableMB: memMB,
 		Version:        Version,
 		Update:         update,
+		Branch:         branch,
 	})
 }

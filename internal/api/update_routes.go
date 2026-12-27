@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,6 +25,27 @@ type lastUpdateCheck struct {
 
 // ok reports whether this verdict came from a check that succeeded.
 func (c *lastUpdateCheck) ok() bool { return c != nil && c.errText == "" && c.latest != nil }
+
+// lastBranchCheck is the cached branch-tracking verdict, written by the
+// update-branch-check job and read by the upgrade gate and the diagnostics
+// DTO. A failed check overwrites a previous success: only a check that
+// succeeded can authorize an upgrade.
+type lastBranchCheck struct {
+	Behind    int
+	Ahead     int
+	Dirty     bool
+	Remote    string
+	checkedAt time.Time
+	errText   string
+}
+
+// ok reports whether this verdict came from a check that succeeded.
+func (c *lastBranchCheck) ok() bool { return c != nil && c.errText == "" }
+
+// deployStampPath is the manifest install.sh --dev writes into the daemon's
+// state dir (branch/commit/checkout/deployed). A daemon without one was not
+// installed from a branch checkout and has nothing to track.
+func deployStampPath(stateDir string) string { return filepath.Join(stateDir, "deploy.stamp") }
 
 // updateChannelURL resolves the configured override (config field
 // update_channel_url; tests and live rehearsals point it at a local server)
@@ -91,8 +114,47 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 		if j != nil {
 			writeJSON(w, http.StatusOK, withJob(j))
 		}
+	case "branch-check":
+		j := queueJob(w, h.srv.jobs, "update-branch-check", "", func(j *jobs.Job) error {
+			return h.srv.runBranchCheck(j)
+		})
+		if j != nil {
+			writeJSON(w, http.StatusOK, withJob(j))
+		}
+	case "branch-upgrade":
+		// The upgrade gate mirrors the install gate's honesty: no successful
+		// branch-check behind it → say so; a manifest-less server has no
+		// branch to upgrade from in the first place.
+		if h.srv.restartPending.Load() {
+			WriteError(w, http.StatusConflict, "restart_pending", "An update was installed — the server is restarting.")
+			return
+		}
+		stamp, err := update.ReadDeployStamp(deployStampPath(h.srv.stateDir))
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "no_deploy_manifest",
+				"This server has no deploy manifest — install it with ./install.sh --dev to track a branch.")
+			return
+		}
+		h.srv.branchMu.Lock()
+		last := h.srv.lastBranch
+		h.srv.branchMu.Unlock()
+		if !last.ok() {
+			WriteError(w, http.StatusBadRequest, "branch_check_first", "Check the tracked branch first.")
+			return
+		}
+		if last.Behind == 0 {
+			WriteError(w, http.StatusBadRequest, "branch_up_to_date",
+				"The deploy checkout is already up to date with the tracked branch.")
+			return
+		}
+		j := queueJob(w, h.srv.jobs, "update-branch-upgrade", "", func(j *jobs.Job) error {
+			return h.srv.runBranchUpgrade(j, stamp)
+		})
+		if j != nil {
+			writeJSON(w, http.StatusOK, withJob(j))
+		}
 	default:
-		WriteError(w, http.StatusBadRequest, "bad_request", `Use action "check" or "install".`)
+		WriteError(w, http.StatusBadRequest, "bad_request", `Use action "check", "install", "branch-check", or "branch-upgrade".`)
 	}
 }
 
@@ -145,6 +207,66 @@ func (s *serverService) runUpdateInstall(j *jobs.Job, channelURL string) error {
 		}
 	}
 	err := update.Install(context.Background(), channelURL, Version, logf)
+	if err == nil {
+		s.restartPending.Store(true)
+	}
+	return err
+}
+
+// runBranchCheck is the branch-check job body. It reads the deploy manifest
+// (install.sh --dev writes it), compares the deployed commit against
+// origin/<branch>, and caches the verdict. The job never mutates the checkout
+// beyond the fetch: the verdict only reports.
+func (s *serverService) runBranchCheck(j *jobs.Job) error {
+	j.AppendStep("Checking the tracked branch")
+	stamp, err := update.ReadDeployStamp(deployStampPath(s.stateDir))
+	if err != nil {
+		s.branchMu.Lock()
+		s.lastBranch = &lastBranchCheck{errText: err.Error(), checkedAt: time.Now().UTC()}
+		s.branchMu.Unlock()
+		return fmt.Errorf("no deploy manifest — this server was not installed with ./install.sh --dev: %w", err)
+	}
+	j.Log("Asking origin for " + stamp.Branch + "…")
+	v, err := update.CheckBranch(context.Background(), stamp)
+	s.branchMu.Lock()
+	if err != nil {
+		s.lastBranch = &lastBranchCheck{errText: err.Error(), checkedAt: time.Now().UTC()}
+	} else {
+		s.lastBranch = &lastBranchCheck{Behind: v.Behind, Ahead: v.Ahead, Dirty: v.Dirty, Remote: v.RemoteCommit, checkedAt: time.Now().UTC()}
+	}
+	s.branchMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if v.Behind == 0 {
+		j.Log("The deploy checkout is up to date with origin/" + stamp.Branch + ".")
+	} else {
+		j.Log(fmt.Sprintf("%d commits behind origin/%s.", v.Behind, stamp.Branch))
+	}
+	return nil
+}
+
+// runBranchUpgrade is the branch-upgrade job body: re-verify (dirty /
+// diverged / behind==0 all refuse inside the engine), fast-forward-pull,
+// rebuild, swap through the atomic staging+rename seam, and restart. On
+// success the restartPending latch stops further upgrade jobs from racing
+// the dying process, exactly like the release install.
+func (s *serverService) runBranchUpgrade(j *jobs.Job, stamp update.DeployStamp) error {
+	j.AppendStep("Checking the tracked branch")
+	logf := func(line string) {
+		j.Log(line)
+		switch {
+		case strings.HasPrefix(line, "Pulling"):
+			j.AppendStep("Pulling fast-forward")
+		case strings.HasPrefix(line, "Building"):
+			j.AppendStep("Building the daemon")
+		case strings.HasPrefix(line, "Swapping"):
+			j.AppendStep("Swapping the binary")
+		case strings.HasPrefix(line, "Installed "):
+			j.AppendStep(strings.TrimSuffix(line, ". Restarting…") + " — restarting")
+		}
+	}
+	err := update.UpgradeBranch(context.Background(), stamp, logf)
 	if err == nil {
 		s.restartPending.Store(true)
 	}

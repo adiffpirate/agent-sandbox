@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -366,5 +367,266 @@ func TestUpdateRejectsUnknownActions(t *testing.T) {
 	}
 	if n := mgr.Len(); n != 0 {
 		t.Errorf("bad update actions queued %d jobs, want 0", n)
+	}
+}
+
+/* ------------------------- branch-tracking upgrade ------------------------ */
+
+// seedBranchFixture writes a deploy.stamp into stateDir and returns the
+// clone path + deployed commit of a local bare+clone pair. behind=true pushes
+// one commit beyond the deployed commit (the deploy is 1 behind origin);
+// behind=false leaves origin at the deployed commit (up to date).
+func seedBranchFixture(t *testing.T, stateDir string, behind bool) (checkout, deployed string) {
+	t.Helper()
+	dir := t.TempDir()
+	bare := filepath.Join(dir, "bare.git")
+	clone := filepath.Join(dir, "clone")
+	git := func(d string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = d
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, d, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	id := func(d string, args ...string) string {
+		t.Helper()
+		return git(d, append([]string{"-c", "user.email=test@example.invalid", "-c", "user.name=Test"}, args...)...)
+	}
+	git(dir, "init", "--bare", "-b", "main", bare)
+	git(dir, "clone", bare, clone)
+	id(clone, "commit", "--allow-empty", "-m", "first")
+	deployed = git(clone, "rev-parse", "HEAD")
+	git(clone, "push", "-u", "origin", "main")
+	if behind {
+		id(clone, "commit", "--allow-empty", "-m", "second")
+		git(clone, "push", "origin", "main")
+	}
+	stamp := "branch=main\ncommit=" + deployed + "\ncheckout=" + clone + "\ndeployed=2026-12-27T00:00:00Z\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "deploy.stamp"), []byte(stamp), 0o644); err != nil {
+		t.Fatalf("write deploy stamp: %v", err)
+	}
+	return clone, deployed
+}
+
+func newBranchTestHandler(t *testing.T, stateDir string) (http.Handler, *jobs.Manager) {
+	t.Helper()
+	mgr := jobs.NewManager()
+	return NewHandler(Deps{Cfg: &config.ServerConfig{}, StateDir: stateDir, Jobs: mgr}), mgr
+}
+
+func branchDiag(t *testing.T, h http.Handler) map[string]any {
+	t.Helper()
+	rec := serverRequest(t, h, http.MethodGet, "/api/server/diagnostics", nil)
+	responseCode(t, rec, http.StatusOK)
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	section, ok := resp["branch"]
+	if !ok {
+		return nil
+	}
+	m, ok := section.(map[string]any)
+	if !ok {
+		t.Fatalf("diagnostics branch section = %#v, want an object", section)
+	}
+	return m
+}
+
+func TestUpdateServerBranchActionsRoute(t *testing.T) {
+	stateDir := t.TempDir()
+	h, mgr := newBranchTestHandler(t, stateDir)
+	checkout, deployed := seedBranchFixture(t, stateDir, true)
+
+	rec := serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-check"})
+	responseCode(t, rec, http.StatusOK)
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Job.Kind != "update-branch-check" || resp.Job.SandboxID != "" {
+		t.Errorf("job = {kind %q sandboxId %q}, want update-branch-check with an empty sandbox id", resp.Job.Kind, resp.Job.SandboxID)
+	}
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("branch-check job = %+v, want done", snap)
+	}
+	br := branchDiag(t, h)
+	if br == nil {
+		t.Fatal("diagnostics has no branch section after a successful branch check")
+	}
+	if br["branch"] != "main" || br["commit"] != deployed || br["checkout"] != checkout {
+		t.Errorf("branch section = %v, want main / %s / %s", br, deployed, checkout)
+	}
+	if br["behind"] != float64(1) {
+		t.Errorf("branch.behind = %v, want 1", br["behind"])
+	}
+	if _, ok := br["checkedAt"].(string); !ok {
+		t.Errorf("branch.checkedAt missing after a successful check: %v", br)
+	}
+
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-upgrade"})
+	responseCode(t, rec, http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Job.Kind != "update-branch-upgrade" || resp.Job.SandboxID != "" {
+		t.Errorf("job = {kind %q sandboxId %q}, want update-branch-upgrade with an empty sandbox id", resp.Job.Kind, resp.Job.SandboxID)
+	}
+}
+
+func TestUpdateServerBranchUpgradeGates(t *testing.T) {
+	// No manifest at all: the upgrade cannot even name a branch.
+	h, mgr := newBranchTestHandler(t, t.TempDir())
+	rec := serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-upgrade"})
+	responseCode(t, rec, http.StatusBadRequest)
+	if err := responseError(t, rec); err.Code != "no_deploy_manifest" {
+		t.Errorf("branch-upgrade with no manifest = %+v, want no_deploy_manifest", err)
+	}
+	if n := mgr.Len(); n != 0 {
+		t.Errorf("refused upgrade queued %d jobs, want 0", n)
+	}
+
+	// Manifest but no successful check behind it.
+	stateDir := t.TempDir()
+	h, _ = newBranchTestHandler(t, stateDir)
+	seedBranchFixture(t, stateDir, true)
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-upgrade"})
+	responseCode(t, rec, http.StatusBadRequest)
+	if err := responseError(t, rec); err.Code != "branch_check_first" {
+		t.Errorf("branch-upgrade with no check = %+v, want branch_check_first", err)
+	}
+
+	// A successful check saying up-to-date refuses the swap.
+	stateDir = t.TempDir()
+	h, mgr = newBranchTestHandler(t, stateDir)
+	seedBranchFixture(t, stateDir, false)
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-check"})
+	responseCode(t, rec, http.StatusOK)
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("branch-check job = %+v, want done", snap)
+	}
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-upgrade"})
+	responseCode(t, rec, http.StatusBadRequest)
+	if err := responseError(t, rec); err.Code != "branch_up_to_date" {
+		t.Errorf("branch-upgrade when up to date = %+v, want branch_up_to_date", err)
+	}
+
+	// restartPending latches further upgrade jobs out, like the install gate.
+	stateDir = t.TempDir()
+	mgr = jobs.NewManager()
+	srv := &serverService{cfg: &config.ServerConfig{}, stateDir: stateDir, jobs: mgr}
+	h = NewHandler(Deps{Cfg: srv.cfg, StateDir: stateDir, Jobs: mgr, server: srv})
+	seedBranchFixture(t, stateDir, true)
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-check"})
+	responseCode(t, rec, http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("branch-check job = %+v, want done", snap)
+	}
+	srv.restartPending.Store(true)
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-upgrade"})
+	responseCode(t, rec, http.StatusConflict)
+	if err := responseError(t, rec); err.Code != "restart_pending" {
+		t.Errorf("branch-upgrade while restart pending = %+v, want restart_pending", err)
+	}
+}
+
+func TestDiagnosticsBranchSection(t *testing.T) {
+	// No manifest: the section is absent entirely — the release-flow payload
+	// stays byte-identical for release deployments.
+	h, _ := newBranchTestHandler(t, t.TempDir())
+	if br := branchDiag(t, h); br != nil {
+		t.Errorf("branch section present without a manifest: %v", br)
+	}
+
+	// Manifest, no check yet: identity fields present, verdict fields absent.
+	stateDir := t.TempDir()
+	h, _ = newBranchTestHandler(t, stateDir)
+	_, deployed := seedBranchFixture(t, stateDir, true)
+	br := branchDiag(t, h)
+	if br == nil || br["branch"] != "main" || br["commit"] != deployed {
+		t.Fatalf("branch section = %v, want main / %s before any check", br, deployed)
+	}
+	if _, ok := br["behind"]; ok {
+		t.Errorf("branch.behind present before any check: %v", br)
+	}
+	if _, ok := br["checkedAt"]; ok {
+		t.Errorf("branch.checkedAt present before any check: %v", br)
+	}
+
+	// A failed check reports errText and clears the verdict.
+	gone := filepath.Join(stateDir, "deleted-clone")
+	if err := os.WriteFile(filepath.Join(stateDir, "deploy.stamp"),
+		[]byte("branch=main\ncommit=abc\ncheckout="+gone+"\ndeployed=2026-12-27T00:00:00Z\n"), 0o644); err != nil {
+		t.Fatalf("write stamp: %v", err)
+	}
+	mgr := jobs.NewManager()
+	h = NewHandler(Deps{Cfg: &config.ServerConfig{}, StateDir: stateDir, Jobs: mgr})
+	rec := serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-check"})
+	responseCode(t, rec, http.StatusOK)
+	var resp struct {
+		Job jobs.Snapshot `json:"job"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status == jobs.StatusDone {
+		t.Fatalf("branch-check with a gone checkout = %+v, want an errored job", snap)
+	}
+	br = branchDiag(t, h)
+	if br == nil {
+		t.Fatal("branch section vanished after a failed check")
+	}
+	if txt, _ := br["errText"].(string); txt == "" {
+		t.Errorf("branch.errText missing after a failed check: %v", br)
+	}
+	if _, ok := br["behind"]; ok {
+		t.Errorf("branch.behind present after a failed check: %v", br)
+	}
+
+	// A failed check overwrites a previous success.
+	stateDir = t.TempDir()
+	h, mgr = newBranchTestHandler(t, stateDir)
+	checkout, _ := seedBranchFixture(t, stateDir, true)
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-check"})
+	responseCode(t, rec, http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if snap := waitServerJob(t, mgr, resp.Job.ID); snap.Status != jobs.StatusDone {
+		t.Fatalf("branch-check job = %+v, want done", snap)
+	}
+	if br := branchDiag(t, h); br["behind"] != float64(1) {
+		t.Fatalf("branch.behind = %v, want 1 after a successful check", br)
+	}
+	if err := os.RemoveAll(checkout); err != nil {
+		t.Fatalf("remove checkout: %v", err)
+	}
+	rec = serverRequest(t, h, http.MethodPost, "/api/server/update", map[string]any{"action": "branch-check"})
+	responseCode(t, rec, http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	waitServerJob(t, mgr, resp.Job.ID)
+	br = branchDiag(t, h)
+	if _, ok := br["errText"].(string); !ok {
+		t.Errorf("branch.errText missing after the second (failed) check: %v", br)
+	}
+	if _, ok := br["behind"]; ok {
+		t.Errorf("branch.behind survived a failed check: %v", br)
 	}
 }

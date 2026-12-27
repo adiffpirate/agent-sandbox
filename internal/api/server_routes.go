@@ -75,6 +75,12 @@ type serverService struct {
 	updateMu   sync.Mutex
 	lastUpdate *lastUpdateCheck
 
+	// branchMu guards the cached branch-tracking verdict (the deploy-manifest
+	// flow): same honesty rule as the release verdict — only a check that
+	// succeeded can authorize an upgrade.
+	branchMu   sync.Mutex
+	lastBranch *lastBranchCheck
+
 	// restartPending latches once an update has been swapped in and a
 	// restart requested: from that moment every further update job is
 	// refused honestly until the restart lands (a fresh process starts
