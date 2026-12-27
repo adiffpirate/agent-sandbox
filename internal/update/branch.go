@@ -157,6 +157,13 @@ func UpgradeBranch(ctx context.Context, stamp DeployStamp, logf func(string)) er
 	if _, err := runGit(ctx, stamp.Checkout, "pull", "--ff-only", "origin", stamp.Branch); err != nil {
 		return fmt.Errorf("git pull --ff-only origin %s in %s: %w (the checkout was left as it was)", stamp.Branch, stamp.Checkout, err)
 	}
+	// The "Installed" subject names the commit the NEW binary is built from
+	// (post-pull HEAD), not the pre-upgrade stamp: an operator reading the
+	// log must not misread which commit is now running.
+	head, err := runGit(ctx, stamp.Checkout, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("read the post-pull head in %s: %w (the pull succeeded; the swap did not happen)", stamp.Checkout, err)
+	}
 
 	target, err := binaryPath()
 	if err != nil {
@@ -187,7 +194,7 @@ func UpgradeBranch(ctx context.Context, stamp DeployStamp, logf func(string)) er
 		return fmt.Errorf("swap %s into place over %s: %w (the running binary is untouched)", tmpName, target, err)
 	}
 
-	logf("Installed " + short(stamp.Commit) + ". Restarting…")
+	logf("Installed " + short(head) + ". Restarting…")
 	if err := spawnRestart(); err != nil {
 		return fmt.Errorf("Upgraded, but the restart failed. Restart the server yourself: systemctl --user restart %s (%v)", UnitName, err)
 	}

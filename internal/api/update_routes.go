@@ -47,6 +47,15 @@ func (c *lastBranchCheck) ok() bool { return c != nil && c.errText == "" }
 // installed from a branch checkout and has nothing to track.
 func deployStampPath(stateDir string) string { return filepath.Join(stateDir, "deploy.stamp") }
 
+// branchCheckTimeout / branchUpgradeTimeout bound the git/go work of the
+// branch jobs: a blackholed origin must not wedge the global job barrier
+// forever — the release flow bounds its download the same way (3 minutes).
+// The upgrade gets headroom for a real `go build` on slow hardware.
+var (
+	branchCheckTimeout   = 3 * time.Minute
+	branchUpgradeTimeout = 10 * time.Minute
+)
+
 // updateChannelURL resolves the configured override (config field
 // update_channel_url; tests and live rehearsals point it at a local server)
 // against the built-in default. The read rides cfgMu like every other
@@ -227,7 +236,9 @@ func (s *serverService) runBranchCheck(j *jobs.Job) error {
 		return fmt.Errorf("no deploy manifest — this server was not installed with ./install.sh --dev: %w", err)
 	}
 	j.Log("Asking origin for " + stamp.Branch + "…")
-	v, err := update.CheckBranch(context.Background(), stamp)
+	checkCtx, cancel := context.WithTimeout(context.Background(), branchCheckTimeout)
+	defer cancel()
+	v, err := update.CheckBranch(checkCtx, stamp)
 	s.branchMu.Lock()
 	if err != nil {
 		s.lastBranch = &lastBranchCheck{errText: err.Error(), checkedAt: time.Now().UTC()}
@@ -266,7 +277,9 @@ func (s *serverService) runBranchUpgrade(j *jobs.Job, stamp update.DeployStamp) 
 			j.AppendStep(strings.TrimSuffix(line, ". Restarting…") + " — restarting")
 		}
 	}
-	err := update.UpgradeBranch(context.Background(), stamp, logf)
+	upgradeCtx, cancel := context.WithTimeout(context.Background(), branchUpgradeTimeout)
+	defer cancel()
+	err := update.UpgradeBranch(upgradeCtx, stamp, logf)
 	if err == nil {
 		s.restartPending.Store(true)
 	}

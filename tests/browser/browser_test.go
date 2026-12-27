@@ -2174,7 +2174,9 @@ func TestServerChromeAndDialogs(t *testing.T) {
 	tab.wantTextTimeout("Upgrade from main", "e-branch-dialog", 20*time.Second)
 	tab.shot("e02d-branch-confirm")
 	tab.clickText("button", "Cancel", "e-branch-cancel")
-	tab.waitExpr(`!document.querySelector('.overlay-sheet')`, "e-branch-cancelled", 10*time.Second)
+	// The upgrade dialog is a .modal (the create wizard's .overlay-sheet is
+	// closed by then — waiting on its absence would be vacuous).
+	tab.waitExpr(`!document.querySelector('.modal')`, "e-branch-cancelled", 10*time.Second)
 	// The daemon never upgraded: the behind verdict stands and the panel is
 	// the same process (a real upgrade would restart it and drop the card).
 	if got := tab.jsStr(`cardText('About & updates')`); !strings.Contains(got, "1 commit behind on origin/main") {

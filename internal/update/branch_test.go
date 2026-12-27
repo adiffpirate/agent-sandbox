@@ -240,7 +240,8 @@ func TestUpgradeBranchHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpgradeBranch: %v", err)
 	}
-	// argv order: fetch, behind, ahead, dirty, origin head, pull --ff-only.
+	// argv order: fetch, behind, ahead, dirty, origin head, pull --ff-only,
+	// post-pull head.
 	want := [][]string{
 		{"fetch", "origin", "main"},
 		{"rev-list", "--count", fx.Head + "..origin/main"},
@@ -248,6 +249,7 @@ func TestUpgradeBranchHappyPath(t *testing.T) {
 		{"status", "--porcelain"},
 		{"rev-parse", "origin/main"},
 		{"pull", "--ff-only", "origin", "main"},
+		{"rev-parse", "HEAD"},
 	}
 	if len(argv) != len(want) {
 		t.Fatalf("argv = %v, want %v", argv, want)
@@ -269,6 +271,12 @@ func TestUpgradeBranchHappyPath(t *testing.T) {
 		if !strings.Contains(joinedLog, wantLine) {
 			t.Errorf("logf missing %q — the job's step captions ride these lines", wantLine)
 		}
+	}
+	// The "Installed" subject must name the commit the NEW binary was built
+	// from (post-pull HEAD), not the pre-upgrade stamp: an operator reading
+	// the log must not misread which commit is now running.
+	if !strings.Contains(joinedLog, short(fx.Next)) {
+		t.Errorf("logf = %q, want the Installed line to name the post-pull head %s", joinedLog, short(fx.Next))
 	}
 }
 
@@ -301,6 +309,7 @@ func TestUpgradeBranchGitArgvVectors(t *testing.T) {
 		"status --porcelain",
 		"rev-parse origin/main",
 		"pull --ff-only origin main",
+		"rev-parse HEAD",
 	}
 	if strings.Join(recorded, " | ") != strings.Join(want, " | ") {
 		t.Errorf("argv vectors = %v, want %v", recorded, want)

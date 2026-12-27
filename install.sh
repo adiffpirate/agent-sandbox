@@ -388,6 +388,9 @@ else
 		git_ref=$(git -C "$script_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "checkout")
 		git_sha=$(git -C "$script_dir" rev-parse --short HEAD 2>/dev/null || echo "?")
 		say "built from $git_ref@$git_sha: sha256 $(sha256sum "$tmp_bin" | cut -d' ' -f1)"
+		if [ "$git_ref" = "HEAD" ]; then
+			say "WARNING: this checkout is detached — the stamp records branch=HEAD; the panel tracks it, but upgrades refuse until you check out a branch."
+		fi
 	else
 		verify_sha256 "$tmp_bin" "$tmp/$SUMS_NAME"
 	fi

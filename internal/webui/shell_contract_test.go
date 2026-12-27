@@ -388,6 +388,7 @@ func TestAboutCardBranchCopy(t *testing.T) {
 		`"Check branch"`,
 		`"Upgrade now"`,
 		`"Upgrade from "`,
+		`"Branch check failed: "`,
 		`diag.branch`,
 		`"Development build`,
 		`"update-branch-check"`,

@@ -855,7 +855,7 @@ export function renderServer(ctx) {
     const body = [
       el("p", "card-desc", "Upgrade from " + br.branch + " in " + br.checkout + "."),
       el("p", "panel-note",
-        "The checkout is pulled fast-forward only and must be clean — uncommitted work is never touched. The daemon is rebuilt there and the new binary is swapped in atomically; a mismatch or a dirty tree changes nothing."),
+        "The checkout is pulled fast-forward only and must be clean — uncommitted work is never touched. The daemon is rebuilt there and the new binary is swapped in atomically; a dirty tree or a refused fast-forward changes nothing."),
       el("p", "panel-note",
         "The server restarts for a few seconds; sandboxes keep running — their VMs are separate processes. The panel reconnects them once the server is back."),
       el("p", "panel-note", "While the upgrade runs, rebuilds, pulls and sandbox start/stop wait."),

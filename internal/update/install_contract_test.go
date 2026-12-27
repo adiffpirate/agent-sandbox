@@ -218,4 +218,7 @@ func TestInstallScriptWritesDeployStamp(t *testing.T) {
 	if !strings.Contains(text, "Check branch / Upgrade now") {
 		t.Errorf("install.sh's closing dev narration must point at the panel button (Check branch / Upgrade now), not only the manual ritual")
 	}
+	if !strings.Contains(text, "WARNING: this checkout is detached") {
+		t.Errorf("install.sh must warn on a detached HEAD: the stamp would record branch=HEAD and every later upgrade would refuse — the operator deserves to hear it at install time")
+	}
 }
