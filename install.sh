@@ -380,6 +380,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
 		printf 'dry-run: verify sha256 of %s against %s (basename-exact line, refuse on mismatch)\n' "$ASSET_NAME" "$SUMS_NAME"
 	fi
 	printf 'dry-run: chmod 0755, then mv -f -> %s/%s (same-filesystem atomic swap)\n' "$USER_BIN" "$BINARY_NAME"
+	if [ "$DEV_BUILD" -eq 1 ]; then
+		printf 'dry-run: write %s/.local/share/agent-sandbox/deploy.stamp (branch/commit/checkout/deployed)\n' "$USER_HOME"
+	fi
 else
 	if [ "$DEV_BUILD" -eq 1 ]; then
 		git_ref=$(git -C "$script_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "checkout")
@@ -396,7 +399,17 @@ else
 	tmp_bin=""
 	say "Daemon binary: $old_version -> $new_version (installed as $USER_BIN/$BINARY_NAME)"
 	if [ "$DEV_BUILD" -eq 1 ]; then
-		say "Dev build: the panel's update card says \"Development build — update unavailable\" on purpose. Update with: git pull && ./install.sh --dev"
+		# The deploy manifest (internal/update/branch.go reads it): which
+		# branch this build came from, where the checkout lives, when. The
+		# panel's About card tracks it and the upgrade button acts on it.
+		# Written AFTER the successful swap: a failed build must not leave a
+		# stamp claiming a deploy.
+		stamp_dir="$USER_HOME/.local/share/agent-sandbox"
+		mkdir -p "$stamp_dir"
+		printf 'branch=%s\ncommit=%s\ncheckout=%s\ndeployed=%s\n' \
+			"$git_ref" "$git_sha" "$script_dir" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+			> "$stamp_dir/deploy.stamp"
+		say "Dev build: the panel's update card tracks this branch — Check branch / Upgrade now. Manual path: git pull && ./install.sh --dev"
 	fi
 fi
 

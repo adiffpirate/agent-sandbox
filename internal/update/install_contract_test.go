@@ -185,3 +185,37 @@ func TestInstallScriptNeverExecutesSudo(t *testing.T) {
 		}
 	}
 }
+
+// The dev deployment must record where and from which branch it was built:
+// the panel's branch-tracking upgrade (internal/update/branch.go) only works
+// because install.sh --dev writes this stamp. Pin the write's shape, its
+// placement AFTER the successful swap (a failed build must not leave a stamp
+// claiming a deploy), and the dry-run + panel narration.
+func TestInstallScriptWritesDeployStamp(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatalf("read the committed install.sh: %v", err)
+	}
+	text := string(data)
+	printf := `printf 'branch=%s\ncommit=%s\ncheckout=%s\ndeployed=%s\n'`
+	if !strings.Contains(text, printf) {
+		t.Errorf("install.sh must write the deploy stamp with exactly the keys the parser reads (branch/commit/checkout/deployed): missing %q", printf)
+	}
+	if !strings.Contains(text, `.local/share/agent-sandbox/deploy.stamp`) {
+		t.Errorf("install.sh must write the stamp into the daemon's default state dir (.local/share/agent-sandbox/deploy.stamp) — the daemon reads it from its own state dir")
+	}
+	if !strings.Contains(text, `mkdir -p "$stamp_dir"`) {
+		t.Errorf("install.sh must create the stamp dir before writing (a first install has no state dir yet)")
+	}
+	iStamp := strings.Index(text, printf)
+	iSwap := strings.Index(text, `mv -f "$tmp_bin" "$USER_BIN/$BINARY_NAME"`)
+	if iStamp < 0 || iSwap < 0 || iStamp < iSwap {
+		t.Errorf("the stamp write (offset %d) must come AFTER the successful swap (offset %d) — a failed build must not leave a stamp claiming a deploy", iStamp, iSwap)
+	}
+	if !strings.Contains(text, "dry-run: write") || !strings.Contains(text, "deploy.stamp (branch/commit/checkout/deployed)") {
+		t.Errorf("install.sh --dry-run must narrate the stamp write (hermetic dry-run contract)")
+	}
+	if !strings.Contains(text, "Check branch / Upgrade now") {
+		t.Errorf("install.sh's closing dev narration must point at the panel button (Check branch / Upgrade now), not only the manual ritual")
+	}
+}
