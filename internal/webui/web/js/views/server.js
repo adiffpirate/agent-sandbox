@@ -94,12 +94,16 @@ const JOB_HEAD = {
   pull: "Pulling a Docker image",
   "update-check": "Checking for updates",
   "update-install": "Installing the update",
+  "update-branch-check": "Checking the tracked branch",
+  "update-branch-upgrade": "Upgrading from the tracked branch",
 };
 const JOB_DONE = {
   build: "System image rebuilt.",
   pull: "Docker image pulled.",
   "update-check": "Update check finished.",
   "update-install": "Update installed \u2014 the server restarts.",
+  "update-branch-check": "Branch check finished.",
+  "update-branch-upgrade": "Upgrade installed \u2014 the server restarts.",
 };
 // Sandbox-owned jobs, for the honest "what else is happening here" strip.
 const SANDBOX_WORDS = {
@@ -359,7 +363,8 @@ export function renderServer(ctx) {
           catalog = null;
           loadCatalog(); // the pool changed
         }
-        if (job.kind === "update-check" || job.kind === "update-install") {
+        if (job.kind === "update-check" || job.kind === "update-install" ||
+            job.kind === "update-branch-check" || job.kind === "update-branch-upgrade") {
           loadDetails(); // the About card re-reads its verdict (and version)
         }
       }
@@ -700,9 +705,32 @@ export function renderServer(ctx) {
     const version = diag && diag.version ? diag.version : "unknown";
     const dev = !!(diag && diag.version === "dev");
     const upd = (diag && diag.update) || null;
+    // The branch-tracking surface rides the deploy manifest (install.sh
+    // --dev writes it): when present the card tracks THAT branch instead of
+    // the release channel — a dev build cannot compare itself against a
+    // release, but it can compare itself against origin/<tracked branch>.
+    const br = diag && diag.branch ? diag.branch : null;
+    const hasBranch = !!(br && br.branch);
     const extra = el("div");
     const line = errorLine();
-    if (dev) {
+    if (hasBranch) {
+      extra.appendChild(el("p", "panel-note", "Tracked branch: " + br.branch + " @ " + br.commit));
+      if (br.errText) {
+        extra.appendChild(el("p", "result-line", "Branch check failed: " + br.errText));
+      } else if (!br.checkedAt) {
+        extra.appendChild(el("p", "panel-note", "Not checked against the branch yet."));
+      } else if (!br.behind) {
+        const verdict = el("p", "result-line is-ok", "Up to date with origin/" + br.branch + ".");
+        verdict.setAttribute("role", "status");
+        extra.appendChild(verdict);
+      } else {
+        const verdict = el("p", "result-line",
+          (br.behind === 1 ? "1 commit behind on origin/" : br.behind + " commits behind on origin/") +
+          br.branch + " \u2014 this server runs " + br.commit + ".");
+        verdict.setAttribute("role", "status");
+        extra.appendChild(verdict);
+      }
+    } else if (dev) {
       extra.appendChild(el("p", "panel-note", "Development build \u2014 no update check."));
     } else if (upd && upd.latest) {
       if (upd.upToDate) {
@@ -723,33 +751,63 @@ export function renderServer(ctx) {
     extra.appendChild(line);
 
     const actions = [];
-    // M3 (Task 10): Check for updates is the update flow's affirmative
-    // verb — filled. (Install update on the card stays a door into its
-    // amber confirm; the confirm's commit is the filled verb there.)
-    const check = button("Check for updates", "btn-primary");
-    check.disabled = dev || serverJobRunning();
-    check.addEventListener("click", async () => {
-      check.disabled = true;
-      try {
-        await startJob("/api/server/update", { action: "check" });
-        if (!alive) return;
-        line.hidden = true;
-        loadState(); // the inline block narrates the job; the belt lands the verdict
-      } catch (err) {
-        if (!alive) return;
-        check.disabled = dev || serverJobRunning();
-        line.textContent = message(err);
-        line.hidden = false;
-        loadState();
+    if (hasBranch) {
+      // The branch flow's affirmative verb — filled, like the release flow's.
+      const checkBranch = button("Check branch", "btn-primary");
+      checkBranch.disabled = serverJobRunning();
+      checkBranch.addEventListener("click", async () => {
+        checkBranch.disabled = true;
+        try {
+          await startJob("/api/server/update", { action: "branch-check" });
+          if (!alive) return;
+          line.hidden = true;
+          loadState(); // the inline block narrates the job; the belt lands the verdict
+        } catch (err) {
+          if (!alive) return;
+          checkBranch.disabled = serverJobRunning();
+          line.textContent = message(err);
+          line.hidden = false;
+          loadState();
+        }
+      });
+      actions.push(checkBranch);
+      // The swap verb appears only on evidence: a successful check that found
+      // commits behind. Its commit lives behind an amber confirm (below).
+      if (br.checkedAt && br.behind > 0) {
+        const upgrade = button("Upgrade now", "btn-outline");
+        upgrade.disabled = serverJobRunning();
+        upgrade.addEventListener("click", () => upgradeDialog(br));
+        actions.push(upgrade);
       }
-    });
-    actions.push(check);
+    } else {
+      // M3 (Task 10): Check for updates is the update flow's affirmative
+      // verb — filled. (Install update on the card stays a door into its
+      // amber confirm; the confirm's commit is the filled verb there.)
+      const check = button("Check for updates", "btn-primary");
+      check.disabled = dev || serverJobRunning();
+      check.addEventListener("click", async () => {
+        check.disabled = true;
+        try {
+          await startJob("/api/server/update", { action: "check" });
+          if (!alive) return;
+          line.hidden = true;
+          loadState(); // the inline block narrates the job; the belt lands the verdict
+        } catch (err) {
+          if (!alive) return;
+          check.disabled = dev || serverJobRunning();
+          line.textContent = message(err);
+          line.hidden = false;
+          loadState();
+        }
+      });
+      actions.push(check);
 
-    if (!dev && upd && upd.latest && !upd.upToDate) {
-      const install = button("Install update", "btn-outline");
-      install.disabled = serverJobRunning();
-      install.addEventListener("click", () => installDialog(upd));
-      actions.push(install);
+      if (!dev && upd && upd.latest && !upd.upToDate) {
+        const install = button("Install update", "btn-outline");
+        install.disabled = serverJobRunning();
+        install.addEventListener("click", () => installDialog(upd));
+        actions.push(install);
+      }
     }
     return mgmtCard({
       icon: "info",
@@ -785,6 +843,34 @@ export function renderServer(ctx) {
     go.addEventListener("click", () =>
       runJob(dialog, "/api/server/update", { action: "install" }, line, [go]));
     dialog = openModal({ title: "Install the update", variant: "card-amber", body, actions: [cancel, go] });
+  }
+
+  /* Upgrade from the tracked branch: the same amber semantics as the release
+     install — a restart pause, not data loss. The engine's rails are said
+     out loud here: fast-forward only, a clean checkout required (your
+     uncommitted work is never touched), atomic swap, sandboxes keep
+     running across the restart. */
+  function upgradeDialog(br) {
+    const line = errorLine();
+    const body = [
+      el("p", "card-desc", "Upgrade from " + br.branch + " in " + br.checkout + "."),
+      el("p", "panel-note",
+        "The checkout is pulled fast-forward only and must be clean — uncommitted work is never touched. The daemon is rebuilt there and the new binary is swapped in atomically; a mismatch or a dirty tree changes nothing."),
+      el("p", "panel-note",
+        "The server restarts for a few seconds; sandboxes keep running — their VMs are separate processes. The panel reconnects them once the server is back."),
+      el("p", "panel-note", "While the upgrade runs, rebuilds, pulls and sandbox start/stop wait."),
+      line,
+    ];
+    let dialog = null;
+    // Inside the amber card only the commit verb wears amber-family weight:
+    // the commit is btn-primary like every other confirm; Cancel stays
+    // neutral (final-gate D1).
+    const cancel = button("Cancel", "btn-outline btn-cancel-neutral");
+    cancel.addEventListener("click", () => dialog.close());
+    const go = button("Upgrade now", "btn-primary");
+    go.addEventListener("click", () =>
+      runJob(dialog, "/api/server/update", { action: "branch-upgrade" }, line, [go]));
+    dialog = openModal({ title: "Upgrade from " + br.branch, variant: "card-amber", body, actions: [cancel, go] });
   }
 
   function chipBox(labels) {

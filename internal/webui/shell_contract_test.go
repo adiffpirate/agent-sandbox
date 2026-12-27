@@ -372,3 +372,34 @@ func TestSidebarSandboxListCSS(t *testing.T) {
 		t.Errorf("app.css still carries .sidebar-context styles — the keyed list replaced that slot")
 	}
 }
+
+// The About & updates card's branch surface (the deploy-manifest flow): the
+// card tracks the branch install.sh --dev recorded, offers Check branch and
+// (behind) an Upgrade confirm, and keeps the dev dead-end note for manifests-
+// less dev builds. Copy is a contract: the browser suite and the operator's
+// trust both read these sentences.
+func TestAboutCardBranchCopy(t *testing.T) {
+	server := readWebFile(t, "js/views/server.js")
+	for _, want := range []string{
+		`"Tracked branch: "`,
+		`"Not checked against the branch yet."`,
+		`"Up to date with origin/"`,
+		`commits behind on origin/`,
+		`"Check branch"`,
+		`"Upgrade now"`,
+		`"Upgrade from "`,
+		`diag.branch`,
+		`"Development build`,
+		`"update-branch-check"`,
+		`"update-branch-upgrade"`,
+	} {
+		if !strings.Contains(server, want) {
+			t.Errorf("js/views/server.js is missing %q — the About card's branch surface (tracked line, verdicts, verbs, job captions) is the operator's view of the upgrade flow", want)
+		}
+	}
+	// The branch surface must be gated on a manifest: a release deployment
+	// (no diag.branch) keeps today's card untouched, dead-end note included.
+	if !strings.Contains(server, "br && br.branch") {
+		t.Errorf("server.js does not gate the branch surface on the manifest (br && br.branch) — a release deployment must not see branch verbs")
+	}
+}
